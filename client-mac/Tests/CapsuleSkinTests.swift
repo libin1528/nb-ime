@@ -9,6 +9,30 @@ import Cocoa
 
     static func main() throws {
         _ = NSApplication.shared
+        let capsule = Capsule()
+        var switches = 0
+        capsule.show(.note("mic.slash", "没听到声音 · Wireless Mic Rx"), for: nil, switchMicrophone: { switches += 1 })
+        guard let panel = NSApp.windows.compactMap({ $0 as? NSPanel }).first(where: { $0.contentView is CapsuleSurface }),
+              let warningSurface = panel.contentView as? CapsuleSurface,
+              let button = warningSurface.content.subviews.compactMap({ $0 as? NSButton }).first else {
+            print("FAIL: 找不到静音提醒的切换按钮"); exit(1)
+        }
+        check(!panel.ignoresMouseEvents && panel.styleMask.contains(.nonactivatingPanel) && button.acceptsFirstMouse(for: nil),
+              "静音时可直接点按钮，浮窗不激活输入法")
+        for skin in CapsuleSkin.allCases {
+            warningSurface.skin = skin
+            panel.setContentSize(warningSurface.content.desiredSize())
+            panel.layoutIfNeeded()
+            check(warningSurface.content.bounds.contains(button.frame) && button.frame.minX > skin.contentX,
+                  "\(skin)：切换按钮完整显示在提示文字后")
+        }
+        button.performClick(nil)
+        check(switches == 1, "原生按钮执行一次切换")
+        capsule.resumeListening()
+        check(button.superview == nil && !button.isEnabled && panel.ignoresMouseEvents, "恢复收音立即收回切换入口，恢复鼠标穿透")
+        capsule.show(.note("mic.slash", "没听到声音"), for: 5)
+        check(panel.ignoresMouseEvents, "没有内建麦时提示不会截取鼠标")
+        capsule.hide()
         check(CapsuleSkin(storedValue: nil) == .intelligence, "旧配置保留 AI 流光")
         check(CapsuleSkin(storedValue: "unknown") == .intelligence, "未知皮肤安全回退")
         let surface = CapsuleSurface()

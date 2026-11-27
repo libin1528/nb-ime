@@ -8,7 +8,45 @@ import Foundation
     static func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         if ok() { passed += 1 } else { failed += 1; print("FAIL: \(name)") }
     }
+
+    static func countedPlaceholderTests() {
+        let label = "和 Codex 一起工作", value = label + "\n"
+        let zero = NSRange(location: 0, length: 0)
+        let sent = EditField(value: value, characterCount: 13, selection: zero)
+        for app in ["ChatGPT", "Codex"] {
+            // poll 遇到 nil 会结束观察，将上一帧确认为正文的 latest 交给改字记录。
+            for latest in ["原听写", "我已修正的正文"] {
+                check(sent.segment(head: "", tail: "", app: app, latest: latest) == nil, "\(app) 发送后保留最后的正文")
+            }
+            check(sent.segment(head: "", tail: "", app: app, latest: label) == value, "真实听写或已确认的同名正文")
+        }
+        let editing = EditField(value: value, characterCount: 13, selection: NSRange(location: label.utf16.count, length: 0))
+        check(editing.segment(head: "", tail: "", app: "ChatGPT", latest: "其他文字") == value, "用户手动改为同名正文，光标在末尾")
+        check(!sent.isEmpty(app: "其他编辑器", latest: "正文"), "其他应用同名内容不套用 Codex 提示")
+        for field in [
+            EditField(value: value, characterCount: 13),
+            EditField(value: value, characterCount: 13, selection: NSRange(location: 0, length: 2)),
+            EditField(value: value, characterCount: 12, selection: zero),
+            EditField(value: value, placeholder: "另一个提示", characterCount: 13, selection: zero),
+        ] {
+            check(!field.isEmpty(app: "ChatGPT", latest: "正文"), "保留缺少依据或属性矛盾的同名文字")
+        }
+        let custom = "🙂写点什么"
+        let explicit = EditField(value: custom + "\n", placeholder: custom, characterCount: custom.utf16.count + 1, selection: zero)
+        check(explicit.isEmpty(app: "其他编辑器", latest: "上一句"), "系统占位属性匹配带换行的 UTF-16 字数")
+    }
+
     static func main() {
+        countedPlaceholderTests()
+        check(EditField.insertedRange(of: "正文", in: "", caret: 2) == nil, "发送清空后仍读到旧光标")
+        let repeated: NSString = "前🙂字后🙂字"
+        let first = NSRange(location: 1, length: 3), last = NSRange(location: 5, length: 3)
+        check(EditField.insertedRange(of: "🙂字", in: repeated, caret: 4) == first, "同一句优先匹配光标处，按 UTF-16 计数")
+        for caret: Int? in [repeated.length, repeated.length + 1, NSNotFound, 0, nil, 5] {
+            check(EditField.insertedRange(of: "🙂字", in: repeated, caret: caret) == last, "末尾匹配或回查最后一次出现：\(String(describing: caret))")
+        }
+        check(EditField.insertedRange(of: "原来的长句", in: "短", caret: 100) == nil, "正文变短且已无匹配")
+        check(EditField.insertedRange(of: "", in: repeated, caret: 4) == nil, "空听写不开始观察")
         let zero = NSRange(location: 0, length: 0)
         let labels = ["发送消息", "随心输入", "和 Codex 一起工作", "Work with Codex"]
         for label in labels {

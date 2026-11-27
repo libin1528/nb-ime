@@ -78,6 +78,21 @@ private final class Harness {
             h.send(61, true, right); h.send(61, false)
             check(h.output.isEmpty && h.down == 1 && h.up == 1, "绑定右 Option 时同样隔离")
         }
+        do {
+            let h = Harness(); h.send(58, true, option)
+            h.hotkey.hitsLocalButton = { _ in true }
+            for kind: CGEventType in [.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+                let e = CGEvent(source: nil)!; e.type = kind; e.flags = CGEventFlags(rawValue: option)
+                h.send(e)
+                h.hotkey.hitsLocalButton = { _ in false }
+            }
+            check(h.output.map(\.type) == [.leftMouseDown, .leftMouseDragged, .leftMouseUp] && h.cancelled == 0,
+                  "按住远程 Option 点本机切麦按钮，拖动和松开不打断听写")
+            check(h.output.allSatisfy { $0.flags.rawValue & option == 0 }, "本机按钮点击不泄漏 Alt")
+            let outside = CGEvent(source: nil)!; outside.type = .leftMouseDown; outside.flags = CGEventFlags(rawValue: option)
+            h.send(outside); h.send(58, false)
+            check(h.cancelled == 1 && h.output[3].type == .flagsChanged, "下一次点击按钮以外仍保留 Option 组合操作")
+        }
         for kind: CGEventType in [.leftMouseDown, .rightMouseDown, .scrollWheel, .otherMouseDown] {
             let h = Harness(); h.send(58, true, option)
             let e = CGEvent(source: nil)!; e.type = kind; e.flags = CGEventFlags(rawValue: option)

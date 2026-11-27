@@ -8,7 +8,54 @@ import Foundation
     static func check(_ value: @autoclosure () -> Bool, _ name: String) {
         if value() { passed += 1 } else { failed += 1; print("FAIL: \(name)") }
     }
+    static func shortSentenceTests() {
+        let body = "请帮忙确认今晚发布任务已经结束" // 15 个汉字
+        for tail in ["。", "？", "！", "?", "!"] {
+            check(Polish.canSkipModel(String(body.dropLast()) + tail), "含句末标点共 15 字可直出")
+            check(!Polish.canSkipModel(body + tail), "含句末标点共 16 字继续润色")
+        }
+        for text in ["请确认明天上线", "请确认，明天上线。", "请确认明天上线？！", "请确认明天上线。\n",
+                     "请确认 P0 上线。", "请确认明天的3项。", "请确认 明天上线。", "准备工作做完了呢？",
+                     "请看看明天的日程。", "需要研究研究方案。", "先检查配置检查配置。"] {
+            check(!Polish.canSkipModel(text), "需模型处理：\(text)")
+        }
+        for opener in ["所以", "但是", "不过", "这样", "那么", "那", "的", "对了", "哇", "就是说"] {
+            check(!Polish.canSkipModel(opener + "明天再讨论。"), "保留连接起句：\(opener)")
+        }
+        for filler in ["嗯", "呃", "啊", "额", "那个", "这个", "就是", "然后", "其实", "我想说", "怎么说"] {
+            check(!Polish.canSkipModel("明天" + filler + "再讨论。"), "保留口语线索：\(filler)")
+        }
+        var output = "", note = ""
+        Polish.run("帮忙查帮忙查服务是否启动。", clean: .strong, format: .mid, hotwords: []) { output = $0; note = $1 }
+        check(output == "帮忙查服务是否启动。" && note.hasSuffix("短句直出"), "生产入口先做本机修正，再同步直出")
+        Polish.run("好的。", clean: .strong, format: .mid, hotwords: []) { output = $0; note = $1 }
+        check(output == "好的。" && note == "太短，不整理", "保留原有极短句路径")
+        Polish.run("帮忙查帮忙查服务是否启动。", clean: .off, format: .off, hotwords: []) { output = $0; note = $1 }
+        check(output == "帮忙查帮忙查服务是否启动。" && note == "没开", "关闭润色时保留原文")
+    }
+
+    static func identifierTests() {
+        for (raw, out) in [
+            ("P0 缺陷安排今晚修复。", "缺陷安排今晚修复。"),
+            ("先修P0再修P01。", "先修再修P01。"),
+            ("P0和P0都完成了。", "P0都完成了。"),
+            ("P0和P1都完成了。", "P1和P0都完成了。"),
+            ("准备发布v1.2.3。", "准备发布v1.2。"),
+            ("换成GPT-4o了吗？", "换成GPT-4了吗？"),
+            ("确认P0已经完成。", "确认p0已经完成。"),
+            ("确认BUG_123已经完成。", "确认BUG123已经完成。"),
+        ] {
+            for level in [Polish.Level.off, .mid, .strong] {
+                check(Polish.problem(raw: raw, out: out, clean: level, hotwords: []) == "改动了技术标识", "拒绝改动技术标识：\(raw)")
+            }
+        }
+        check(Polish.problem(raw: "嗯，P0和GPT-4o都完成了。", out: "P0 和 GPT-4o 都完成了！", clean: .strong, hotwords: []) == nil, "标识间可以整理空格、标点和语气词")
+        check(Polish.problem(raw: "今天，嗯，确认一下。", out: "今天确认一下。", clean: .strong, hotwords: []) == nil, "普通中文仍可润色")
+    }
+
     static func main() throws {
+        shortSentenceTests()
+        identifierTests()
         let echo = words.joined(separator: "，")
         check(HotwordEcho.resolve(echo, words: words, retry: false) == .reread, "带空格和连字符的完整热词表需要重认")
         check(HotwordEcho.runs(echo, words: words).first?.count == words.count, "Claude Code 和 develop-ui 不拆开")

@@ -34,6 +34,7 @@ final class Capsule {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.ignoresMouseEvents = true
+        panel.becomesKeyOnlyIfNeeded = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.contentView = surface
         applySkin()
@@ -58,6 +59,7 @@ final class Capsule {
     // MARK: 对外
 
     func showListening() {
+        clearAction()
         view.reset()
         view.mode = .listening
         place()
@@ -74,25 +76,33 @@ final class Capsule {
     }
 
     func showThinking() {
+        clearAction()
         view.mode = .thinking
         view.freeze()
         resize(animated: true)
         present()
     }
 
-    func show(_ mode: Mode, for seconds: Double) {
+    func show(_ mode: Mode, for seconds: Double?, switchMicrophone: (() -> Void)? = nil) {
+        clearAction()
+        if let switchMicrophone {
+            view.offerMicrophoneSwitch(switchMicrophone)
+            panel.ignoresMouseEvents = false
+        }
         view.mode = mode
         view.clearPreview()
         if !visible { place() }
         resize(animated: visible)
         present()
         hideWork?.cancel()
+        guard let seconds else { return }
         let work = DispatchWorkItem { [weak self] in self?.hide() }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     func hide() {
+        clearAction()
         hideWork?.cancel()
         guard visible else { return }
         visible = false
@@ -110,6 +120,25 @@ final class Capsule {
     }
 
     var isExpanded: Bool { view.expanded }
+
+    func hitsMicrophoneButton(at screenPoint: NSPoint) -> Bool {
+        guard visible, !panel.ignoresMouseEvents,
+              NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == panel.windowNumber else { return false }
+        return view.hitsMicrophoneButton(at: view.convert(panel.convertPoint(fromScreen: screenPoint), from: nil))
+    }
+
+    private func clearAction() {
+        view.removeMicrophoneSwitch()
+        panel.ignoresMouseEvents = true
+    }
+
+    /// 静音后恢复收音，接着显示同一次按住的计时。
+    func resumeListening() {
+        clearAction()
+        view.mode = .listening
+        resize(animated: true)
+        present()
+    }
 
     // MARK: 位置与大小
 
@@ -190,10 +219,14 @@ final class Capsule {
 
 // MARK: - 胶囊里面画的东西
 
+private final class MicrophoneSwitchButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 final class CapsuleView: NSView {
     var mode = Capsule.Mode.listening { didSet { needsDisplay = true } }
     // 「没听到声音」只在按下以后一直没出过人声时提示；说过话以后句间停顿不算
-    var target: Float = 0 { didSet { if target > 0.12 { heard = true } } }
+    var target: Float = 0 { didSet { if target > 0 { heard = true } } }
     private var level: Float = 0
     private var hist = [Float](repeating: 0, count: 80)
     private var frame_ = 0
@@ -221,6 +254,37 @@ final class CapsuleView: NSView {
     static let red = NSColor(hex: 0xff453a), green = NSColor(hex: 0x30d158), orange = NSColor(hex: 0xff9f0a)
 
     override var isFlipped: Bool { true }
+
+    private var switchButton: NSButton?
+
+    func offerMicrophoneSwitch(_ action: @escaping () -> Void) {
+        removeMicrophoneSwitch()
+        let button = MicrophoneSwitchButton(title: "切到内建麦克风", target: nil, action: nil)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.refusesFirstResponder = true
+        button.sizeToFit()
+        button.onAction { _ in action() }
+        switchButton = button
+        addSubview(button)
+        needsLayout = true
+    }
+
+    func removeMicrophoneSwitch() {
+        switchButton?.isEnabled = false
+        switchButton?.removeFromSuperview()
+        switchButton = nil
+    }
+
+    func hitsMicrophoneButton(at point: NSPoint) -> Bool { switchButton?.frame.contains(point) == true }
+
+    override func layout() {
+        super.layout()
+        if let button = switchButton {
+            button.setFrameOrigin(NSPoint(x: bounds.maxX - skin.trailingInset - button.frame.width,
+                                          y: (bounds.height - button.frame.height) / 2))
+        }
+    }
 
     func reset() {
         start = Date()
@@ -290,7 +354,7 @@ final class CapsuleView: NSView {
         case .done(let n): return width("已输入", skin.messageFont) + 6 + width("\(n) 字", skin.smallFont)
         case .miss: return width("没听清，再说一次", skin.messageFont)
         case .offline: return width("连不上识别服务", skin.messageFont) + 6 + width("正在重试", skin.smallFont)
-        case .note(_, let t): return width(t, skin.messageFont)
+        case .note(_, let t): return width(t, skin.messageFont) + (switchButton.map { 10 + $0.frame.width } ?? 0)
         }
     }
 

@@ -48,15 +48,8 @@ final class EditWatcher {
             if unreadable.insert(info.app).inserted { Log.w("改字记录：\(info.app) 读不到输入框的文字（焦点在 \(Self.role(el))），跳过") }
             return
         }
-        let v = value as NSString, t = info.typed as NSString
-        // 光标在刚粘进去的字后面；对不上就从后往前找这段字
-        var r = NSRange(location: NSNotFound, length: 0)
-        if let caret = Self.caret(el), caret >= t.length, v.substring(with: NSRange(location: caret - t.length, length: t.length)) == info.typed {
-            r = NSRange(location: caret - t.length, length: t.length)
-        } else {
-            r = v.range(of: info.typed, options: .backwards)
-        }
-        guard r.location != NSNotFound else {
+        let v = value as NSString
+        guard let r = EditField.insertedRange(of: info.typed, in: v, caret: Self.caret(el)) else {
             if unreadable.insert(info.app).inserted { Log.w("改字记录：\(info.app) 的输入框里找不到刚输入的字，跳过") }
             return
         }

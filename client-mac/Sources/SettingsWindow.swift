@@ -228,6 +228,10 @@ final class GeneralPane: Pane {
         NotificationCenter.default.addObserver(forName: .inputDevicesChanged, object: nil, queue: .main) { [weak self] _ in
             self?.reloadMics()
         }
+        NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.mic.selectedItem?.representedObject as? String != Settings.current.micUID else { return }
+            self.reloadMics()
+        }
         add(GroupView([
             UI.row("麦克风", "选的麦克风拔掉或没开时，先用系统默认的", mic),
             UI.row("说话时压低正在播放的声音", "平滑降到静音，结束后渐进恢复；播放进度继续",

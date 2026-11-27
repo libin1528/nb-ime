@@ -10,6 +10,8 @@ import Network
 final class Tunnel {
     private var proc: Process?
     private var stopped = false
+    var hasProcess: Bool { proc != nil }
+    var onRetry: ((TimeInterval) -> Void)?
     let s: Settings
     var onExit: ((String) -> Void)?   // ssh 退出时的报错，主线程回调
 
@@ -26,7 +28,7 @@ final class Tunnel {
     }
 
     func start() {
-        guard !s.tunnelHost.isEmpty, !stopped else { return }
+        guard !s.tunnelHost.isEmpty, !stopped, proc == nil else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         p.arguments = [
@@ -43,8 +45,12 @@ final class Tunnel {
         p.terminationHandler = { [weak self] pr in
             let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
             Log.w("隧道退出 code=\(pr.terminationStatus) \(msg.trimmingCharacters(in: .whitespacesAndNewlines))")
-            DispatchQueue.main.async { self?.onExit?(msg) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self?.start() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.stopped, self.proc === pr else { return }
+                self.proc = nil
+                self.onExit?(msg)
+                self.onRetry?(3)
+            }
         }
         do {
             try p.run()
@@ -52,13 +58,13 @@ final class Tunnel {
             Log.w("隧道启动 pid=\(p.processIdentifier) → \(s.tunnelHost)")
         } catch {
             Log.w("隧道启动失败 \(error)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.start() }
+            onRetry?(5)
         }
     }
 
     func stop() {
         stopped = true
-        proc?.terminate()
+        if let proc, proc.isRunning { proc.terminate() }
     }
 }
 
@@ -70,8 +76,8 @@ final class Tunnel {
 final class NetWatch {
     private let monitor = NWPathMonitor()
     private var last: String?
-    private var debounce: DispatchWorkItem?
-    var onChange: (() -> Void)?
+    var onPath: ((Bool) -> Void)?
+    var onWake: (() -> Void)?
 
     func start() {
         monitor.pathUpdateHandler = { [weak self] path in
@@ -79,26 +85,18 @@ final class NetWatch {
             let key = "\(path.status)|\(path.availableInterfaces.map(\.name).joined(separator: ","))|\(path.supportsIPv4)|\(path.supportsIPv6)"
             DispatchQueue.main.async { self?.update(key, satisfied: path.status == .satisfied) }
         }
-        monitor.start(queue: .global(qos: .utility))
+        monitor.start(queue: DispatchQueue(label: "NBIME.network-path"))
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Log.w("睡眠唤醒")
-            self?.fire()
+            self?.onWake?()
         }
     }
 
     private func update(_ key: String, satisfied: Bool) {
-        defer { last = key }
-        guard let last, last != key else { return }   // 第一次回调是启动时的现状，不算变化
-        Log.w("网络变了：\(key)")
-        if satisfied { fire() }
-    }
-
-    /// 网络刚变时常常连着来几次，等 2 秒稳定了再动
-    private func fire() {
-        debounce?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.onChange?() }
-        debounce = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: w)
+        guard last != key else { return }
+        Log.w(last == nil ? "初始网络：\(key)" : "网络变了：\(key)")
+        last = key
+        onPath?(satisfied)
     }
 }
 

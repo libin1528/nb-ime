@@ -22,6 +22,12 @@ final class Recorder {
     private var receivedSamples = false
     private var recoveries = 0
     private var recoveryAllowed = false
+    private(set) var input: InputDevice?
+    private var listeningSince: TimeInterval?
+    private var heardSignal = false
+    private var priorSilentUID: String?
+    private(set) var warnedAboutSilence = false
+    var onSilence: ((InputDevice) -> Void)?
     private(set) var running = false
     var onSamples: (([Float]) -> Void)?
     var onFailure: ((Error) -> Void)?
@@ -68,9 +74,14 @@ final class Recorder {
     func prepare() throws {
         guard !running else { return }
         guard let dev = currentDevice() else { throw Self.error("没有能录音的设备") }
+        try prepare(dev)
+    }
+
+    private func prepare(_ dev: InputDevice) throws {
         guard dev.id != engineDevice else { return }
         let old = engine
         engine = nil
+        engineDevice = nil
         old?.stop()
         // CoreAudio 可能仍在退出 IO 回调，且配置通知中不能同步释放引擎。
         later(2) { _ = old }
@@ -81,20 +92,49 @@ final class Recorder {
         engine = next
         builtFormat = format
         engineDevice = dev.id
+        if input?.uid != dev.uid {
+            if listeningSince != nil { listeningSince = now() }
+            warnedAboutSilence = false
+            heardSignal = false
+        }
+        input = dev
         Log.w("录音设备换成 \(dev.name)（\(Int(format.rate)) Hz \(format.channels) 声道）")
     }
 
     func start() throws {
         guard !running else { return }
         recoveries = 0
+        heardSignal = false
+        warnedAboutSilence = false
+        listeningSince = nil
         try beginCapture()
     }
 
-    private func beginCapture() throws {
-        try prepare()
+    /// 确认是按住听写后再计时；热键短按和组合键不会报静音。
+    func monitorSilence() { listeningSince = now() }
+
+    /// 在当前录音里换输入。新设备真正可用后，调用方才保存设置。
+    func switchInput(to device: InputDevice) throws {
+        let capturing = running, original = input
+        stop()
+        do {
+            if capturing { try beginCapture(using: device) }
+            else { try prepare(device) }
+        } catch {
+            if capturing, let original {
+                do { try beginCapture(using: original) }
+                catch { fail(error) }
+            }
+            throw error
+        }
+    }
+
+    private func beginCapture(using requested: InputDevice? = nil) throws {
+        guard let dev = requested ?? currentDevice() else { throw Self.error("没有能录音的设备") }
+        try prepare(dev)
         if engine?.format != builtFormat {
             engineDevice = nil
-            try prepare()
+            try prepare(dev)
         }
         guard let engine else { throw Self.error("拿不到麦克风") }
         generation += 1
@@ -106,6 +146,10 @@ final class Recorder {
                 guard let self, self.generation == token, !samples.isEmpty else { return }
                 self.lastSamplesAt = self.now()
                 self.receivedSamples = true  // 全零采样仍是正常收音，不是引擎断流。
+                if !self.heardSignal, Self.level(samples) > 0 {
+                    self.heardSignal = true
+                    self.priorSilentUID = nil
+                }
                 self.onSamples?(samples)
             }
             running = true
@@ -122,6 +166,12 @@ final class Recorder {
     private func watch(_ token: Int) {
         later(0.25) { [weak self] in
             guard let self, self.running, self.recoveryAllowed, self.generation == token else { return }
+            if let since = self.listeningSince, let device = self.input, !device.isBuiltIn,
+               !self.heardSignal, !self.warnedAboutSilence,
+               self.now() - since >= (self.priorSilentUID == device.uid ? 1 : 2) {
+                self.warnedAboutSilence = true
+                self.onSilence?(device)
+            }
             if self.engine?.isRunning != true || self.now() - self.lastSamplesAt >= Self.noDataTimeout {
                 self.recover("收不到音频数据")
             } else {
@@ -159,12 +209,17 @@ final class Recorder {
     }
 
     private func fail(_ error: Error) {
+        finish()  // 断流重建耗尽也算本次按住结束，下一次沿用该设备的静音记录。
         Log.w("录音恢复失败：\(error.localizedDescription)")
         onFailure?(error)
     }
 
     /// 松开后只收尾音，后台不再开新引擎。
-    func finish() { recoveryAllowed = false }
+    func finish() {
+        if listeningSince != nil, !heardSignal { priorSilentUID = input?.uid }
+        listeningSince = nil
+        recoveryAllowed = false
+    }
 
     func stop() {
         recoveryAllowed = false
@@ -200,6 +255,7 @@ struct InputDevice {
     let id: AudioDeviceID
     let uid: String
     let name: String
+    var isBuiltIn = false
 }
 
 enum InputDevices {
@@ -217,7 +273,12 @@ enum InputDevices {
             guard AudioObjectGetPropertyDataSize(id, &streams, 0, nil, &n) == noErr, n > 0,
                   let uid = string(id, kAudioDevicePropertyDeviceUID), let name = string(id, kAudioObjectPropertyName)
             else { return nil }
-            return InputDevice(id: id, uid: uid, name: name)
+            var transport = UInt32(0)
+            var type = address(kAudioDevicePropertyTransportType)
+            var bytes = UInt32(MemoryLayout.size(ofValue: transport))
+            let builtIn = AudioObjectGetPropertyData(id, &type, 0, nil, &bytes, &transport) == noErr
+                && transport == kAudioDeviceTransportTypeBuiltIn
+            return InputDevice(id: id, uid: uid, name: name, isBuiltIn: builtIn)
         }
     }
 

@@ -143,14 +143,14 @@ https://github.com/libin1528/nb-ime 是别人给自己做的 Mac 语音输入法
 |---|---|---|
 | 录音胶囊 | [`Capsule.swift`](client-mac/Sources/Capsule.swift) | 系统的 `NSGlassEffectView`（clear 玻璃，文字下垫一层反色薄底）；从一颗圆长成胶囊，状态之间整块连续变形；波形跟着音量跳，说话时向上展开实时出字 |
 | 全局快捷键 | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | 用 CGEventTap 同时听键盘和鼠标：单按修饰键、F 键、鼠标侧键都能当快捷键，可以设两个；系统停用钩子后按实际按键状态重新对齐；RustDesk 中绑定为录音键的 Option 单按不传给远端，组合键仍完整传递 |
-| 录音和麦克风 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`Recordings.swift`](client-mac/Sources/Recordings.swift) | 可以跟随系统或指定麦克风，插拔自动刷新；`AVAudioEngine` 只认建它时的设备，切换或唤醒后会重新准备；开麦后一秒收不到采样会自动重建。一直没声音（低于 -55 dB）就不送去识别；最近 20 段录音存成 wav，历史里能回听 |
+| 录音和麦克风 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`Recordings.swift`](client-mac/Sources/Recordings.swift) | 可以跟随系统或指定麦克风，插拔自动刷新；`AVAudioEngine` 只认建它时的设备，切换或唤醒后会重新准备；开麦后一秒收不到采样会自动重建。外接麦持续静音约 2 秒会在按住时提醒，同一支麦上一句也无声时约 1 秒提醒。可点「切到内建麦克风」继续听写，松键后入口保留 5 秒，只更改输入法的麦克风选择。一直没声音（低于 -55 dB）就不送去识别；最近 20 段录音存成 wav，历史里能回听 |
 | 实时预览 | [AppController.swift](client-mac/Sources/AppController.swift) | 语音只上传一次。打开「说话时显示预览」后，ITX 用同一模型识别最近一段；关闭后只做正式识别。 |
 | 热词和「一定替换」 | [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`Replace.swift`](client-mac/Sources/Replace.swift) | 热词页默认是可以点着改的列表，也能切成一行一个的文本；写 `错的=对的` 就是一定替换，按整词、长的先匹配、只换一遍，写错的规则当场标黄说为什么 |
 | 热词按读音纠正 | [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) | 模型写成「万三」，读音和热词「Wan3」一样就换回来；中文要声调也一样，挨着数字、量词的不换 |
 | 专名读音别名 | [`LocalNameCandidates.swift`](client-mac/Sources/LocalNameCandidates.swift) | 跨相邻英文词找热词的拼写变体。用 `you base~=NewBase` 或 `塞神~=session` 添加已确认的读音别名。有明确的专名语境或能确认是专名列表时才替换 |
 | 防模型抄热词表 | [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) | 整句或正文中出现可疑热词串就不带热词重认一次；空白或仍可疑时停止输入，不恢复旧结果；与预览共用匹配，支持词内空格和连字符 |
 | 句内明确释字纠错 | [`Spelling.swift`](client-mac/Sources/Spelling.swift) | 去口误开启时，依据紧邻名字的「某词的某字」纠正同音同调字；只改该名字与释字，不动热词、引述、否定或歧义内容；没有明确依据就保留 |
-| 识别后润色 | [`Polish.swift`](client-mac/Sources/Polish.swift) · [`DeterminerRestart.swift`](client-mac/Sources/DeterminerRestart.swift) · [`SentenceRestart.swift`](client-mac/Sources/SentenceRestart.swift) | 「去掉口误」「整理格式」各有关 / 中 / 强三档。同一句内一字不差的重说先用代码删掉，完整句边界两侧的重复词保留并保护；「这这个／那那个」只收掉多说的指示词，保留完整「这个／那个」，并防止模型继续删掉量词；不信任小模型的输出，过一遍「只删不加、热词都在、没删人称、没删太多」的检查，不过关就输入本机预处理后的文字 |
+| 识别后润色 | [`Polish.swift`](client-mac/Sources/Polish.swift) · [`DeterminerRestart.swift`](client-mac/Sources/DeterminerRestart.swift) · [`SentenceRestart.swift`](client-mac/Sources/SentenceRestart.swift) | 「去掉口误」「整理格式」各有关 / 中 / 强三档。本机预处理后，符合规则的纯中文短句（含句末标点最多 15 字）直接输入。有停顿、重说等线索的句子继续润色。模型须原样保留 P0、GPT-4o 等技术标识。同一句内一字不差的重说先用代码删掉，完整句边界两侧的重复词保留并保护；「这这个／那那个」只收掉多说的指示词，保留完整「这个／那个」，并防止模型继续删掉量词；不信任小模型的输出，过一遍「只删不加、热词都在、没删人称、没删太多」的检查，不过关就输入本机预处理后的文字 |
 | 粘贴前对焦点 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`RetypeFocus.swift`](client-mac/Sources/RetypeFocus.swift) | 按下快捷键时记下焦点；粘之前焦点换到了不能打字的地方，就等它回来（最多 4 秒）。菜单重新输入时，已确认的 RustDesk 会话、窗口和画面焦点未变则直接进入粘贴队列；等待中发生变化就取消，其他场景沿用原焦点判断 |
 | 远程粘贴 | [`Paster.swift`](client-mac/Sources/Paster.swift) | 读取当前 RustDesk 会话的平台与 Control／Command 置换设置，发送对应的完整粘贴按键；先等 0.7 秒供剪贴板同步，粘贴后保留 2 秒再恢复原剪贴板，连续两句排队输入。等待时切换远程会话会取消粘贴；需要开启剪贴板同步 |
 | 改字记录 | [`Edits.swift`](client-mac/Sources/Edits.swift) | 粘贴后用辅助功能接口盯着那个输入框，记下你把这段字改成了什么，只存本机，给以后的优化攒数据；密码框不读，Electron 应用先请它打开辅助功能树 |

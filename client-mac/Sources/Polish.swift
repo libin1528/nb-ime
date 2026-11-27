@@ -17,6 +17,20 @@ enum Polish {
     /// 短于这么多个字（不算标点）的不整理，比如「好的」「ClawChat」
     static let minChars = 6
 
+    private static let shortSentence = try! NSRegularExpression(pattern: #"^[\u3400-\u9fff]+[。！？!?]\z"#)
+    private static let shortDisfluency = try! NSRegularExpression(pattern: #"嗯|呃|啊|额|那个|这个|就是|然后|其实|我想说|怎么说|([\u3400-\u9fff]{1,4})\1"#)
+    private static let shortOpeners = ["所以", "但是", "不过", "这样", "那么", "那", "的", "对了", "哇", "就是说"]
+
+    /// 按本机预处理后的整句判断，句末标点也占一个字。
+    static func canSkipModel(_ text: String) -> Bool {
+        guard text.count <= 15 else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return shortSentence.firstMatch(in: text, range: range) != nil
+            && !text.dropLast().hasSuffix("呢")
+            && !shortOpeners.contains(where: text.hasPrefix)
+            && shortDisfluency.firstMatch(in: text, range: range) == nil
+    }
+
     // MARK: 调模型
 
     private static let session: URLSession = {
@@ -63,6 +77,7 @@ enum Polish {
         let prepared = prepare(raw, clean: clean, hotwords: hotwords)
         let text = prepared.text, pre = prepared.note
         guard content(text).count >= minChars else { return done(text, pre + "太短，不整理") }
+        if canSkipModel(text) { return done(text, pre + "短句直出") }
         let started = Date()
         var finished = false
         func finish(_ r: String, _ note: String) {
@@ -172,6 +187,8 @@ enum Polish {
         }) { return "删了本机修正后必须保留的文字" }
         let names = englishNames(raw), after = englishNames(out)
         if names.contains(where: { after[$0.key, default: 0] < $0.value }) { return "改了或删了 Claw/Cloud" }
+        let identifiers = technicalIdentifiers(raw)
+        if !identifiers.isEmpty && identifiers != technicalIdentifiers(out) { return "改动了技术标识" }
         let a = content(raw), b = content(out)
         let kept = align(a, b)
         // 只许删字。长句许补一两个字：识别出的半截词（「每个用的产」）模型会补成「每个用户使用的产品」
@@ -196,6 +213,16 @@ enum Polish {
 
     /// 说出来就是要打出来的词，模型却当口误删
     private static let spoken = ["更正", "纠正"]
+
+    // 以完整的 ASCII 词比较，保留字母数字混写的编号、型号和版本（如 P0、GPT-4o、v1.2.3）。
+    private static let asciiToken = try! NSRegularExpression(pattern: #"[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*"#)
+    private static func technicalIdentifiers(_ text: String) -> [String] {
+        let source = text as NSString
+        return asciiToken.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in
+            let token = source.substring(with: match.range)
+            return token.contains(where: \.isLetter) && token.contains(where: \.isNumber) ? token : nil
+        }
+    }
 
     private static let englishNamePattern = try! NSRegularExpression(pattern: "(?i)(?<![a-z0-9_])(Claw|Cloud)(?![a-z0-9_])")
     private static func englishNames(_ text: String) -> [String: Int] {

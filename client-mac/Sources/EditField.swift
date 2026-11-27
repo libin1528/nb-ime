@@ -11,20 +11,34 @@ struct EditField {
         "发送消息", "随心输入", "和 Codex 一起工作", "Work with Codex",
     ]
 
+    /// AX 分别返回正文和光标；发送或清空后，光标可能仍指向旧正文。
+    static func insertedRange(of text: String, in value: NSString, caret: Int?) -> NSRange? {
+        let length = text.utf16.count
+        guard length > 0 else { return nil }
+        if let caret, caret >= length, caret <= value.length {
+            let range = NSRange(location: caret - length, length: length)
+            if value.substring(with: range) == text { return range }
+        }
+        let range = value.range(of: text, options: .backwards)
+        return range.location == NSNotFound ? nil : range
+    }
+
     /// 只有正文为空的证据才结束观察；属性缺失或互相矛盾时保留文字。
     func isEmpty(app: String, latest: String) -> Bool {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return true }
-        // 真正说出或已观察到的同名正文不当占位；非零字数或选区也说明仍有正文。
+        // 上一帧已经确认的正文，即使恰好与占位提示同名也保留。
         if text == latest.trimmingCharacters(in: .whitespacesAndNewlines) { return false }
-        if let characterCount, characterCount > 0 { return false }
         guard selection == NSRange(location: 0, length: 0) else { return false }
         if characterCount == 0 { return true }
-        if let placeholder, !placeholder.isEmpty {
-            return text == placeholder.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let characterCount, characterCount > 0 {
+            // 有些编辑器将占位文字和结尾换行一并计入 AXNumberOfCharacters。
+            guard value == text + "\n", characterCount == value.utf16.count else { return false }
         }
-        // ChatGPT 的部分输入框不提供占位属性，且发送后 AXValue 会返回这些空态提示。
-        return app == "ChatGPT" && Self.chatGPTPlaceholders.contains(text)
+        if let hint = placeholder?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+            return text == hint
+        }
+        return (app == "ChatGPT" || app == "Codex") && Self.chatGPTPlaceholders.contains(text)
     }
 
     /// nil 表示发送、清空或锚点消失；调用方结束观察，保留上一次正文。

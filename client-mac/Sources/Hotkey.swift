@@ -18,6 +18,7 @@ final class Hotkey {
     var onDown: (() -> Void)?
     var onUp: (() -> Void)?
     var onOtherKey: (() -> Void)?    // 按住热键时又按了别的键
+    var hitsLocalButton: ((CGPoint) -> Bool)?
     var onRepeatPrepare: (() -> Void)?
     var onRepeat: (() -> Void)?
     var tapThreshold: () -> TimeInterval = { 0.3 }
@@ -150,7 +151,7 @@ final class Hotkey {
         }
         let isOption = event.type == .flagsChanged && [58, 61].contains(Int(event.getIntegerValueField(.keyboardEventKeycode)))
         let routed = remoteOption.route(event, enabled: !paused && capture == nil, codes: codes,
-                                        remote: isOption && remote())
+                                        remote: isOption && remote(), hitsLocalButton: hitsLocalButton)
         if routed.beganCombination { repeatTap.cancel(); onOtherKey?() }
         if let original = routed.replay { replay(original) }
         if routed.swallow || routed.combination, event.type == .flagsChanged {

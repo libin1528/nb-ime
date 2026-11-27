@@ -65,6 +65,9 @@ final class RecorderHarness {
     func feed(_ values: [Float] = [0]) { engines.last?.callback?(values) }
     func change() { notifications.post(name: .inputDevicesChanged, object: nil); clock.advance(0) }
     func wake() { workspace.post(name: NSWorkspace.didWakeNotification, object: nil); clock.advance(0) }
+    func quietTicks(_ count: Int) {
+        for _ in 0..<count { feed(); clock.advance(0.25) }
+    }
 }
 
 @main enum RecorderTests {
@@ -73,6 +76,71 @@ final class RecorderHarness {
         if value() { passed += 1 } else { failed += 1; print("FAIL: \(name)") }
     }
     static func main() throws {
+        let builtIn = InputDevice(id: 2, uid: "mac", name: "内建麦克风", isBuiltIn: true)
+        do {
+            let h = RecorderHarness()
+            var warnings: [String] = []
+            h.recorder.onSilence = { warnings.append($0.uid) }
+            try h.start(); h.quietTicks(9)
+            check(warnings.isEmpty, "尚未确认按住听写时不提醒")
+            h.recorder.monitorSilence(); h.quietTicks(7)
+            check(warnings.isEmpty, "首轮持续静音未满两秒不提示")
+            h.quietTicks(9)
+            check(warnings == ["one"], "持续全零采样在按住期间提醒一次")
+            h.recorder.finish(); h.recorder.stop()
+            try h.start(); h.recorder.monitorSilence(); h.quietTicks(3)
+            check(warnings.count == 1, "同一设备连续静音仍给开口时间")
+            h.quietTicks(1)
+            check(warnings == ["one", "one"], "上次静音的同一设备一秒即提示")
+            let wireless = h.engines.last!
+            try h.recorder.switchInput(to: builtIn)
+            check(h.recorder.running && h.engines.last?.selected == 2 && h.recorder.input?.uid == "mac", "按住不松手即可换到内建麦")
+            let n = h.samples.count
+            wireless.callback?([0.9]); h.feed([0.2])
+            check(Array(h.samples.dropFirst(n)) == [0.2], "切换点仅接收新麦克风的声音")
+            h.quietTicks(12)
+            check(warnings.count == 2, "已切内建麦没有重复切换提示")
+            h.recorder.stop()
+        }
+        do {
+            let h = RecorderHarness()
+            var warnings = 0
+            h.recorder.onSilence = { _ in warnings += 1 }
+            try h.start(); h.feed([0.003]); h.recorder.monitorSilence(); h.quietTicks(16)
+            check(warnings == 0, "已收到很轻的声音，句间停顿也不报无声")
+            h.recorder.finish(); h.recorder.stop()
+            try h.start(); h.recorder.monitorSilence(); h.quietTicks(3)
+            h.recorder.finish(); h.quietTicks(8)
+            check(warnings == 0, "已松开的尾音期不弹实时提醒")
+            h.recorder.stop()
+            try h.recorder.switchInput(to: builtIn)
+            check(!h.recorder.running && h.engines.last?.starts == 0 && h.recorder.input?.isBuiltIn == true, "松开后选择内建麦只准备，不自行录音")
+        }
+        do {
+            let h = RecorderHarness()
+            try h.start(); h.recorder.monitorSilence()
+            h.setup = { e in e.startFailure = true; h.setup = nil }
+            do { try h.recorder.switchInput(to: builtIn); check(false, "失败不能报告切换成功") }
+            catch {
+                check(h.recorder.running && h.engines.last?.selected == 1 && h.failures == 0, "新麦开不了时原麦恢复当前录音")
+            }
+            h.recorder.stop()
+        }
+        do {
+            let h = RecorderHarness()
+            var warnings = 0; h.recorder.onSilence = { _ in warnings += 1 }
+            try h.start(); h.recorder.monitorSilence(); h.clock.advance(2.25)
+            check(warnings == 1 && h.recorder.running, "完全没有回调时持续计时，同时保留引擎自恢复")
+            h.clock.advance(1)
+            check(h.failures == 1 && !h.recorder.running, "持续断流在原有上限停止录音")
+            try h.start(); h.recorder.monitorSilence(); h.quietTicks(4)
+            check(warnings == 2, "断流已自动结束，下次同一麦克风仍提前提醒")
+            h.recorder.finish(); h.recorder.stop()
+            h.device = InputDevice(id: 3, uid: "other", name: "另一个外置麦")
+            try h.start(); h.recorder.monitorSilence(); h.quietTicks(4)
+            check(warnings == 2, "新外置设备不继承上一支的连续静音")
+            h.recorder.stop()
+        }
         do {
             let h = RecorderHarness(); try h.start()
             h.clock.advance(0.75)

@@ -11,9 +11,11 @@ final class RemoteOption {
     private var deferred: CGEvent?
     private var activeCode: UInt16?
     private var forwarding = false
+    private var localButtonDown = false
     private var keysDown = Set<UInt16>()
 
-    func route(_ event: CGEvent, enabled: Bool, codes: [UInt16], remote: Bool) -> Route {
+    func route(_ event: CGEvent, enabled: Bool, codes: [UInt16], remote: Bool,
+               hitsLocalButton: ((CGPoint) -> Bool)? = nil) -> Route {
         let type = event.type
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags.rawValue
@@ -25,11 +27,16 @@ final class RemoteOption {
             let mask = Hotkey.modifierMasks[active]!
             if type == .flagsChanged, code == active, flags & mask == 0 {
                 let result = Route(swallow: !forwarding, combination: forwarding)
-                deferred = nil; activeCode = nil; forwarding = false
+                deferred = nil; activeCode = nil; forwarding = false; localButtonDown = false
                 return result
             }
             // 鼠标移动也携带 Option 标志；录音期间去掉它，避免远端合成 Alt 按下。
-            if type == .mouseMoved {
+            if type == .leftMouseDown {
+                localButtonDown = !forwarding && hitsLocalButton?(event.unflippedLocation) == true
+            }
+            // 胶囊上的本机按钮由 AppKit 接收。拖出按钮和松开仍属于这次点击。
+            if type == .mouseMoved || (localButtonDown && [.leftMouseDown, .leftMouseDragged, .leftMouseUp].contains(type)) {
+                if type == .leftMouseUp { localButtonDown = false }
                 if !forwarding { event.flags = CGEventFlags(rawValue: flags & ~mask & ~CGEventFlags.maskAlternate.rawValue) }
                 return Route(combination: forwarding)
             }
@@ -57,7 +64,7 @@ final class RemoteOption {
     func resync(flags: UInt64, keyDown: (UInt16) -> Bool) {
         keysDown = keysDown.filter(keyDown)
         if let code = activeCode, flags & Hotkey.modifierMasks[code]! == 0 {
-            deferred = nil; activeCode = nil; forwarding = false
+            deferred = nil; activeCode = nil; forwarding = false; localButtonDown = false
         }
     }
 }

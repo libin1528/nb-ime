@@ -11,6 +11,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var draft = DictationPreview(enabled: false)
     private var connKey = ""
     private let netWatch = NetWatch()
+    private let reconnect = TunnelReconnect()
     /// ssh 报 No route to host：多半是系统设置里没允许 NB 输入法访问本地网络
     private var localNetworkBlocked = false
     private let recorder = Recorder()
@@ -29,6 +30,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var startTime = 0.0
     private var pending: [Float] = []
     private var peakLevel: Float = 0
+    private var showingMicWarning = false
+    private var switchAfterRelease: InputDevice?
     private var frontApp = ""
     private var frontFocus: AXUIElement?      // 开始说话时的焦点，粘贴前对一下
     private var taskAudio: [String: [Float]] = [:]
@@ -77,21 +80,47 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             runEditTest(typed)
             return
         }
+        reconnect.isBusy = { [weak self] in
+            guard let self, self.tunnel?.hasProcess == true else { return false }
+            return self.phase != .idle || !self.releasedAt.isEmpty || self.polishing > 0 || self.waiting != nil
+        }
+        reconnect.perform = { [weak self] rebuild in
+            guard let self, let tunnel = self.tunnel else { return }
+            if rebuild, tunnel.hasProcess {
+                Log.w("换了网络，重开隧道")
+                self.connect()
+            } else {
+                tunnel.start()
+            }
+        }
+        if testFile == nil, demo == nil {
+            netWatch.onPath = { [weak self] in self?.reconnect.pathChanged(online: $0) }
+            netWatch.onWake = { [weak self] in self?.reconnect.woke() }
+            netWatch.start()
+        } else {
+            reconnect.pathChanged(online: true)
+        }
         connect()
-        netWatch.onChange = { [weak self] in self?.reconnectAfterNetworkChange() }
-        if testFile == nil, demo == nil { netWatch.start() }
         if let testFile {
             runFileTest(testFile)
             return
         }
         setupMenuBar()
         recorder.onSamples = { [weak self] in self?.handleSamples($0) }
+        recorder.onSilence = { [weak self] device in
+            guard let self, self.phase == .recording, self.peakLevel == 0 else { return }
+            Log.w("按住时未收到声音：\(device.name)")
+            self.showMicWarning(device)
+        }
         recorder.onFailure = { [weak self] error in
             guard let self else { return }
+            let silentInput = self.phase == .recording && self.peakLevel == 0 ? self.recorder.input : nil
             self.cancelRecording("麦克风恢复失败")
-            self.capsule.show(.note("mic.slash", error.localizedDescription), for: 3)
+            if let device = silentInput, !device.isBuiltIn { self.showMicWarning(device) }
+            else { self.capsule.show(.note("mic.slash", error.localizedDescription), for: 3) }
         }
         InputDevices.watch()
+        hotkey.hitsLocalButton = { [weak self] point in self?.capsule.hitsMicrophoneButton(at: point) == true }
         try? recorder.prepare()
         hotkey.onDown = { [weak self] in self?.hotkeyDown() }
         hotkey.onUp = { [weak self] in self?.hotkeyUp() }
@@ -139,6 +168,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private func connect() {
+        reconnect.cancelPending()
         tunnel?.stop()
         client?.stop()
         let s = Settings.current
@@ -151,9 +181,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 let blocked = msg.contains("No route to host")
                 if blocked != self.localNetworkBlocked { self.localNetworkBlocked = blocked; self.refreshStatus() }
             }
+            t.onRetry = { [weak self] in self?.reconnect.retry(after: $0) }
             t.killStale()
-            t.start()
             tunnel = t
+            if reconnect.online { t.start() }
         }
         client = ASRClient(url: s.url, name: "识别")
         client.onState = { [weak self] in
@@ -166,18 +197,6 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         DispatchQueue.main.asyncAfter(deadline: .now() + (tunnel == nil ? 0 : 1)) {
             c.connect()
         }
-    }
-
-    /// 换了网络就重开隧道，让 ssh 重新选局域网还是公网那条路。正在说话、等结果、润色时先不动，2 秒后再看，最多等 30 秒
-    private func reconnectAfterNetworkChange(waited: Int = 0) {
-        guard tunnel != nil else { return }   // 局域网直连不经 ssh，没得选
-        let busy = phase != .idle || !releasedAt.isEmpty || polishing > 0 || waiting != nil
-        if busy, waited < 30 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.reconnectAfterNetworkChange(waited: waited + 2) }
-            return
-        }
-        Log.w("换了网络，重开隧道")
-        connect()
     }
 
     private static func portOpen(_ port: Int) -> Bool {
@@ -222,7 +241,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
                 p.arguments = ["-n", Bundle.main.bundlePath]
+                reconnect.cancelPending()
                 tunnel?.stop()
+                tunnel = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     try? p.run()
                     NSApp.terminate(nil)
@@ -266,6 +287,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             return
         }
         phase = .holding
+        if showingMicWarning { capsule.hide(); showingMicWarning = false }
+        switchAfterRelease = nil
         mediaDuck.begin(enabled: Settings.current.pauseMedia)
         edits.finish()   // 又要说下一句了，上一句改成什么样就按现在的记
         taskId = UUID().uuidString
@@ -291,10 +314,12 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             guard let self, self.taskId == id, self.phase == .holding else { return }
             self.pasteWaiting()   // 确认是按住说话才续上等待的上一句，短按连击不提前粘贴
             self.phase = .recording
+            self.recorder.monitorSilence()
             self.startPreview()
             self.flush()
             self.mediaDuck.playStartSound { Sounds.start() }
             self.capsule.showListening()
+            self.capsule.setLevel(self.peakLevel)
             self.refreshStatus()
         }
     }
@@ -329,17 +354,27 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         guard taskId == id, phase == .finishing else { return }
         flush()
         phase = .idle
+        defer {
+            if let source = switchAfterRelease {
+                switchAfterRelease = nil
+                switchToBuiltIn(from: source)
+            }
+        }
         let recorded = taskAudio.removeValue(forKey: id) ?? []
         let audio = recorded + pending
         pending = []
         let secs = Double(audio.count) / 16000
-        let mic = Recorder.deviceName
+        let mic = recorder.input?.name ?? Recorder.deviceName
         let file = testFile == nil ? Recordings.save(audio, id: id) : nil
         guard !recorded.isEmpty else {
             // 从头到尾没声音（无线麦的发射器没开、休眠、离太远都会这样）：一个字节都没送，送了模型也只会抄热词表
             Log.w("没声音 \(id.prefix(8)) 时长 \(String(format: "%.1f", secs))s 麦克风 \(mic)，不送去识别")
             if testFile != nil { print("RESULT 没声音"); NSApp.terminate(nil) }
-            if secs >= 0.2 { capsule.show(.note("mic.slash", "没听到声音 · \(mic)"), for: 2.6) } else { capsule.hide() }
+            if testFile == nil, let device = recorder.input, !device.isBuiltIn,
+               secs >= 0.2 || recorder.warnedAboutSilence {
+                showMicWarning(device)
+            } else if secs >= 0.2 { capsule.show(.note("mic.slash", "没听到声音 · \(mic)"), for: 2.6) }
+            else { capsule.hide() }
             refreshStatus()
             return
         }
@@ -380,6 +415,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     private func cancelRecording(_ why: String) {
         Log.w("取消录音：\(why)")
+        showingMicWarning = false
+        switchAfterRelease = nil
         draft.stop()
         mediaDuck.end()
         recorder.stop()
@@ -397,9 +434,49 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         guard phase != .idle else { return }
         let v = Recorder.level(samples)
         peakLevel = max(peakLevel, v)
+        if showingMicWarning, v > 0 {
+            showingMicWarning = false
+            if phase == .recording { capsule.resumeListening() }
+            else { capsule.hide() }
+        }
         capsule.setLevel(v)
         pending += samples
         if phase != .holding, pending.count >= 1600 { flush() }
+    }
+
+    private func showMicWarning(_ source: InputDevice, message: String? = nil) {
+        showingMicWarning = true
+        let id = taskId
+        let action: (() -> Void)? = InputDevices.all().contains(where: \.isBuiltIn) ? { [weak self] in
+            guard let self, self.taskId == id, self.showingMicWarning else { return }
+            if self.phase == .finishing { self.switchAfterRelease = source }
+            else { self.switchToBuiltIn(from: source) }
+        } : nil
+        capsule.show(.note("mic.slash", message ?? "没听到声音 · \(source.name)"),
+                     for: phase == .recording ? nil : 5, switchMicrophone: action)
+    }
+
+    private func switchToBuiltIn(from source: InputDevice) {
+        showingMicWarning = false
+        guard recorder.input?.uid == source.uid, let device = InputDevices.all().first(where: \.isBuiltIn) else {
+            capsule.show(.note("mic.slash", "输入设备已变化"), for: 2)
+            return
+        }
+        do {
+            try recorder.switchInput(to: device)
+            var settings = Settings.current
+            settings.micUID = device.uid
+            settings.micName = device.name
+            Settings.current = settings
+            if phase == .recording {
+                pending.removeAll()  // 只有从未收到声音时才提供切换，旧麦的静音不要发给识别。
+                capsule.resumeListening()
+            } else { capsule.show(.note("mic", "已切到内建麦克风"), for: 2) }
+            Log.w("已切到内建麦克风：\(device.name)")
+        } catch {
+            Log.w("切到内建麦克风失败：\(error.localizedDescription)")
+            showMicWarning(source, message: "内建麦克风未能打开")
+        }
     }
 
     /// 保留音频以便重认，有声音了再连前面攒下的一起发。
