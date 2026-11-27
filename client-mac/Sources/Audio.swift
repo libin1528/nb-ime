@@ -4,13 +4,18 @@ import AVFoundation
 import Cocoa
 import CoreAudio
 
-/// 所有状态都在主线程修改；音频线程只负责转换并把采样送回主线程。
+/// 录音引擎和状态都归麦克风串行队列；通知、计时器与采样也回到同一队列。
 final class Recorder {
     private var engine: RecordingEngine?
     private var engineDevice: AudioDeviceID?
     private var builtFormat = RecordingFormat(rate: 0, channels: 0)
     private let makeEngine: () -> RecordingEngine
-    private let currentDevice: () -> InputDevice?
+    private let currentDevice: (String) -> InputDevice?
+    var preferredUID = ""
+    var mayOpen = { true }
+    var onInput: ((InputDevice) -> Void)?
+    private let deliver: (@escaping () -> Void) -> Void
+    private var changes = 0
     private let now: () -> TimeInterval
     private let later: (TimeInterval, @escaping () -> Void) -> Void
     private let notifications: NotificationCenter
@@ -35,32 +40,30 @@ final class Recorder {
     static let recoveryLimit = 2
 
     init(makeEngine: @escaping () -> RecordingEngine = { SystemRecordingEngine() },
-         currentDevice: @escaping () -> InputDevice? = { InputDevices.current() },
+         currentDevice: @escaping (String) -> InputDevice? = InputDevices.current,
+         deliver: @escaping (@escaping () -> Void) -> Void,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         later: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
-             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-         }, notifications: NotificationCenter = .default,
+         later: @escaping (TimeInterval, @escaping () -> Void) -> Void,
+         notifications: NotificationCenter = .default,
          workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter) {
         self.makeEngine = makeEngine
         self.currentDevice = currentDevice
+        self.deliver = deliver
         self.now = now
         self.later = later
         self.notifications = notifications
         self.workspaceNotifications = workspaceNotifications
-        observers.append(notifications.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] n in
-            guard let self, let engine = self.engine, n.object as AnyObject? === engine.notificationObject else { return }
-            // 同采样率的配置变化也可能停掉引擎；刚初始化时发的通知则不该反复重建。
-            if !engine.isRunning || engine.format != self.builtFormat { self.engineDevice = nil }
+        observers.append(notifications.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] n in
+            deliver { [weak self] in
+                guard let self, let engine = self.engine, n.object as AnyObject? === engine.notificationObject else { return }
+                if !engine.isRunning || engine.format != self.builtFormat { self.engineDevice = nil }
+            }
         })
-        observers.append(notifications.addObserver(forName: .inputDevicesChanged, object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            self.engineDevice = nil
-            self.refreshAfterChange("输入设备变化")
+        observers.append(notifications.addObserver(forName: .inputDevicesChanged, object: nil, queue: nil) { [weak self] _ in
+            deliver { [weak self] in self?.refreshAfterChange("输入设备变化") }
         })
-        wakeObserver = workspaceNotifications.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            self.engineDevice = nil
-            self.refreshAfterChange("睡眠唤醒")
+        wakeObserver = workspaceNotifications.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+            deliver { [weak self] in self?.refreshAfterChange("睡眠唤醒") }
         }
     }
 
@@ -73,7 +76,7 @@ final class Recorder {
     /// 启动时和设备变化时先建好引擎，免得第一次按热键时才等待硬件。
     func prepare() throws {
         guard !running else { return }
-        guard let dev = currentDevice() else { throw Self.error("没有能录音的设备") }
+        guard let dev = currentDevice(preferredUID) else { throw Self.error("没有能录音的设备") }
         try prepare(dev)
     }
 
@@ -98,6 +101,7 @@ final class Recorder {
             heardSignal = false
         }
         input = dev
+        onInput?(dev)
         Log.w("录音设备换成 \(dev.name)（\(Int(format.rate)) Hz \(format.channels) 声道）")
     }
 
@@ -115,7 +119,7 @@ final class Recorder {
 
     /// 在当前录音里换输入。新设备真正可用后，调用方才保存设置。
     func switchInput(to device: InputDevice) throws {
-        let capturing = running, original = input
+        let capturing = running && mayOpen(), original = input
         stop()
         do {
             if capturing { try beginCapture(using: device) }
@@ -130,27 +134,22 @@ final class Recorder {
     }
 
     private func beginCapture(using requested: InputDevice? = nil) throws {
-        guard let dev = requested ?? currentDevice() else { throw Self.error("没有能录音的设备") }
+        guard let dev = requested ?? currentDevice(preferredUID) else { throw Self.error("没有能录音的设备") }
         try prepare(dev)
         if engine?.format != builtFormat {
             engineDevice = nil
             try prepare(dev)
         }
+        guard mayOpen() else { throw CancellationError() }
         guard let engine else { throw Self.error("拿不到麦克风") }
         generation += 1
         let token = generation
         lastSamplesAt = now()
         receivedSamples = false
         do {
-            try engine.start { [weak self] samples in
-                guard let self, self.generation == token, !samples.isEmpty else { return }
-                self.lastSamplesAt = self.now()
-                self.receivedSamples = true  // 全零采样仍是正常收音，不是引擎断流。
-                if !self.heardSignal, Self.level(samples) > 0 {
-                    self.heardSignal = true
-                    self.priorSilentUID = nil
-                }
-                self.onSamples?(samples)
+            let deliver = self.deliver
+            try engine.start(mayOpen: mayOpen) { [weak self] samples in
+                deliver { [weak self] in self?.receive(samples, token: token) }
             }
             running = true
             recoveryAllowed = true
@@ -161,6 +160,17 @@ final class Recorder {
             generation += 1
             throw error
         }
+    }
+
+    private func receive(_ samples: [Float], token: Int) {
+        guard generation == token, running, !samples.isEmpty else { return }
+        lastSamplesAt = now()
+        receivedSamples = true
+        if !heardSignal, Self.level(samples) > 0 {
+            heardSignal = true
+            priorSilentUID = nil
+        }
+        onSamples?(samples)
     }
 
     private func watch(_ token: Int) {
@@ -182,9 +192,12 @@ final class Recorder {
 
     private func refreshAfterChange(_ reason: String) {
         // 离开硬件通知栈再拆旧引擎。延迟任务必须确认录音还是原来那次。
+        engineDevice = nil
+        changes += 1
+        let change = changes
         let token = generation
         later(0) { [weak self] in
-            guard let self, self.generation == token else { return }
+            guard let self, self.generation == token, self.changes == change else { return }
             if self.running { self.recover(reason) }
             else {
                 do { try self.prepare() }
@@ -229,11 +242,17 @@ final class Recorder {
         if !receivedSamples { engineDevice = nil } // 短按还没到 watchdog 时，下次也不复用断流引擎。
     }
 
+    /// 在硬件队列释放引擎，已经排队的通知与恢复任务都失效。
+    func shutdown() {
+        generation += 1
+        stop()
+        engine = nil
+    }
+
     private static func error(_ message: String) -> NSError {
         NSError(domain: "NBIME", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    static var deviceName: String { InputDevices.current()?.name ?? "麦克风" }
 
     /// 一段采样的音量，映射到 0…1（-55 dB 以下算 0，-15 dB 以上算 1）。
     static func level(_ samples: [Float]) -> Float {
@@ -282,27 +301,49 @@ enum InputDevices {
         }
     }
 
-    static var systemDefault: InputDevice? {
+    static var defaultID: AudioDeviceID? {
         var addr = address(kAudioHardwarePropertyDefaultInputDevice)
         var id = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr else { return nil }
-        return all().first { $0.id == id }
+        return id
     }
 
     /// 录音实际用的：设置里选了而且还连着就用它，否则用系统默认的
-    static func current() -> InputDevice? {
-        let uid = Settings.current.micUID
-        return (uid.isEmpty ? nil : all().first { $0.uid == uid }) ?? systemDefault
+    static func current(preferredUID uid: String) -> InputDevice? {
+        let devices = all()
+        if !uid.isEmpty, let selected = devices.first(where: { $0.uid == uid }) { return selected }
+        let id = defaultID
+        return devices.first { $0.id == id }
     }
 
     /// 插拔设备、系统换默认麦克风时发 .inputDevicesChanged
     static func watch() {
-        for sel in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
-            var addr = address(sel)
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main) { _, _ in
-                NotificationCenter.default.post(name: .inputDevicesChanged, object: nil)
+        queue.async {
+            for sel in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
+                var addr = address(sel)
+                AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue) { _, _ in
+                    DispatchQueue.main.async { NotificationCenter.default.post(name: .inputDevicesChanged, object: nil) }
+                    refreshCatalog()
+                }
             }
+            refreshCatalog()
+        }
+    }
+
+    // 菜单和设置窗口只读最近一次完成的快照，打开菜单不会向硬件查询。
+    private static let queue = DispatchQueue(label: "NBIME.input-devices")
+    private(set) static var devices: [InputDevice] = []
+    private(set) static var defaultName: String?
+    static let catalogChanged = Notification.Name("NBInputDeviceCatalogChanged")
+
+    private static func refreshCatalog() {
+        let devices = all(), id = defaultID
+        let name = devices.first { $0.id == id }?.name
+        DispatchQueue.main.async {
+            self.devices = devices
+            self.defaultName = name
+            NotificationCenter.default.post(name: catalogChanged, object: nil)
         }
     }
 

@@ -14,7 +14,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private let reconnect = TunnelReconnect()
     /// ssh 报 No route to host：多半是系统设置里没允许 NB 输入法访问本地网络
     private var localNetworkBlocked = false
-    private let recorder = Recorder()
+    private let recorder: MicrophoneCapture
     private let mediaDuck = MediaDuck()
     private var hotkey: Hotkey!
     private let recentRepeat = RecentRepeat()
@@ -62,6 +62,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private func arg(_ name: String) -> String? {
         guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
         return args[i + 1]
+    }
+
+    init(recorder: MicrophoneCapture = MicrophoneCapture()) {
+        self.recorder = recorder
+        super.init()
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -121,7 +126,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         InputDevices.watch()
         hotkey.hitsLocalButton = { [weak self] point in self?.capsule.hitsMicrophoneButton(at: point) == true }
-        try? recorder.prepare()
+        recorder.prepare()
         hotkey.onDown = { [weak self] in self?.hotkeyDown() }
         hotkey.onUp = { [weak self] in self?.hotkeyUp() }
         hotkey.tapThreshold = { Settings.current.holdThreshold }
@@ -153,8 +158,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        recorder.shutdown()
         mediaDuck.shutdown()
-        recorder.stop()
         releasedAt.removeAll()
         retryClients.values.forEach { $0.stop() }
         tunnel?.stop()
@@ -227,7 +232,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             draft.stop()
             if phase == .recording { capsule.setPreview("") }
         }
-        try? recorder.prepare()   // 换了麦克风的话先把引擎建好
+        recorder.prepare()   // 换了麦克风的话先把引擎建好
         refreshStatus()
     }
 
@@ -296,19 +301,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         pending = []
         peakLevel = 0
         frontApp = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
-        let t0 = Date()
-        do {
-            try recorder.start()
-            let ms = Int(Date().timeIntervalSince(t0) * 1000)
-            if ms > 300 { Log.w("开麦克风用了 \(ms)ms") }
-            frontFocus = EditWatcher.focused()
-        } catch {
-            phase = .idle
-            mediaDuck.end()
-            capsule.show(.note("mic.slash", "麦克风打不开"), for: 2)
-            Log.w("录音失败 \(error.localizedDescription)")
-            return
-        }
+        recorder.start()
+        frontFocus = EditWatcher.focused()
         let id = taskId
         DispatchQueue.main.asyncAfter(deadline: .now() + Settings.current.holdThreshold) { [weak self] in
             guard let self, self.taskId == id, self.phase == .holding else { return }
@@ -364,7 +358,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let audio = recorded + pending
         pending = []
         let secs = Double(audio.count) / 16000
-        let mic = recorder.input?.name ?? Recorder.deviceName
+        let mic = recorder.input?.name ?? InputDevices.defaultName ?? "麦克风"
         let file = testFile == nil ? Recordings.save(audio, id: id) : nil
         guard !recorded.isEmpty else {
             // 从头到尾没声音（无线麦的发射器没开、休眠、离太远都会这样）：一个字节都没送，送了模型也只会抄热词表
@@ -447,7 +441,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private func showMicWarning(_ source: InputDevice, message: String? = nil) {
         showingMicWarning = true
         let id = taskId
-        let action: (() -> Void)? = InputDevices.all().contains(where: \.isBuiltIn) ? { [weak self] in
+        let action: (() -> Void)? = InputDevices.devices.contains(where: \.isBuiltIn) ? { [weak self] in
             guard let self, self.taskId == id, self.showingMicWarning else { return }
             if self.phase == .finishing { self.switchAfterRelease = source }
             else { self.switchToBuiltIn(from: source) }
@@ -458,12 +452,18 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     private func switchToBuiltIn(from source: InputDevice) {
         showingMicWarning = false
-        guard recorder.input?.uid == source.uid, let device = InputDevices.all().first(where: \.isBuiltIn) else {
+        guard recorder.input?.uid == source.uid, let device = InputDevices.devices.first(where: \.isBuiltIn) else {
             capsule.show(.note("mic.slash", "输入设备已变化"), for: 2)
             return
         }
-        do {
-            try recorder.switchInput(to: device)
+        let id = taskId
+        recorder.switchInput(to: device) { [weak self] result in
+            guard let self, self.taskId == id else { return }
+            if case .failure(let error) = result {
+                Log.w("切到内建麦克风失败：\(error.localizedDescription)")
+                self.showMicWarning(source, message: "内建麦克风未能打开")
+                return
+            }
             var settings = Settings.current
             settings.micUID = device.uid
             settings.micName = device.name
@@ -473,9 +473,6 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 capsule.resumeListening()
             } else { capsule.show(.note("mic", "已切到内建麦克风"), for: 2) }
             Log.w("已切到内建麦克风：\(device.name)")
-        } catch {
-            Log.w("切到内建麦克风失败：\(error.localizedDescription)")
-            showMicWarning(source, message: "内建麦克风未能打开")
         }
     }
 
@@ -954,7 +951,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         case "done": capsule.show(.done(55), for: 600)
         case "miss": capsule.show(.miss, for: 600)
         case "offline": capsule.show(.offline, for: 600)
-        case "nosound": capsule.show(.note("mic.slash", "没听到声音 · \(Recorder.deviceName)"), for: 600)
+        case "nosound": capsule.show(.note("mic.slash", "没听到声音 · \(InputDevices.defaultName ?? "麦克风")"), for: 600)
         case "morph":
             // 录屏看变形：长出来 → 展开 → 识别中 → 已输入 → 缩回去
             capsule.showListening(); wobble()

@@ -216,6 +216,21 @@ final class TestClock {
         }
         processChecks()
         check(Log.lines.contains { $0.hasPrefix("压低音量：") } && Log.lines.contains { $0.hasPrefix("恢复音量：") }, "日志前缀正确")
+        do {
+            let (m, a, _) = make()
+            let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            a.activity = { _ in
+                entered.signal()
+                _ = release.wait(timeout: .now() + 5)
+                return []
+            }
+            m.begin()
+            check(entered.wait(timeout: .now() + 2) == .success, "模拟输出设备查询已进入")
+            let start = ProcessInfo.processInfo.systemUptime
+            m.shutdown()
+            check(ProcessInfo.processInfo.systemUptime - start < 2, "输出设备无响应时退出有上限")
+            release.signal()
+        }
         print("MediaDuck: \(passed) checks passed")
     }
 

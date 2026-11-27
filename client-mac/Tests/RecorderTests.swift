@@ -36,7 +36,7 @@ final class FakeRecordingEngine: RecordingEngine {
         if selectFailure { throw NSError(domain: "test", code: 1) }
         selected = id
     }
-    func start(_ onSamples: @escaping ([Float]) -> Void) throws {
+    func start(mayOpen: () -> Bool, _ onSamples: @escaping ([Float]) -> Void) throws {
         starts += 1
         if startFailure { throw NSError(domain: "test", code: 2) }
         callback = onSamples; isRunning = true
@@ -55,7 +55,7 @@ final class RecorderHarness {
     lazy var recorder: Recorder = {
         let r = Recorder(makeEngine: { [unowned self] in
             let e = FakeRecordingEngine(); self.setup?(e); self.engines.append(e); return e
-        }, currentDevice: { [unowned self] in self.device }, now: { [unowned self] in self.clock.now },
+        }, currentDevice: { [unowned self] _ in self.device }, deliver: { $0() }, now: { [unowned self] in self.clock.now },
         later: clock.later, notifications: notifications, workspaceNotifications: workspace)
         r.onSamples = { [weak self] in self?.samples += $0 }
         r.onFailure = { [weak self] _ in self?.failures += 1 }

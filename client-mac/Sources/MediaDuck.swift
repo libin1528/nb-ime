@@ -276,7 +276,14 @@ final class MediaDuck {
             self.clear()
         }
         if DispatchQueue.getSpecific(key: queueKey) == true { cleanup() }
-        else { queue.sync(execute: cleanup) }
+        else {
+            // 正常退出先归还音量；若 CoreAudio 连输出设备也卡住，不能把退出无限挂起。
+            let work = DispatchWorkItem(block: cleanup)
+            queue.async(execute: work)
+            if work.wait(timeout: .now() + 0.5) == .timedOut {
+                Log.w("退出时音量设备未响应")
+            }
+        }
     }
 }
 

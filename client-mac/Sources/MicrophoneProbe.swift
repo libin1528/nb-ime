@@ -3,7 +3,7 @@ import Cocoa
 
 enum MicrophoneProbe {
     static func run() {
-        let recorder = Recorder()
+        let recorder = MicrophoneCapture()
         var frames = 0, blocks = 0, failed = false
         recorder.onSamples = { frames += $0.count; blocks += 1 }
         recorder.onFailure = { error in
@@ -16,11 +16,10 @@ enum MicrophoneProbe {
             if step == 2 { NotificationCenter.default.post(name: .inputDevicesChanged, object: nil) }
             // 让设备变化的准备任务先离开通知栈。
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                do { try recorder.start() }
-                catch { print("MIC FAIL: \(error.localizedDescription)"); exit(1) }
+                recorder.start()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     recorder.stop()
-                    print("MIC round=\(step) device=\(Recorder.deviceName) blocks=\(blocks) samples=\(frames)")
+                    print("MIC round=\(step) device=\(recorder.input?.name ?? "麦克风") blocks=\(blocks) samples=\(frames)")
                     if frames == 0 { failed = true }
                     if step < 2 { round(step + 1) }
                     else { print(failed ? "MIC FAIL" : "MIC PASS"); exit(failed ? 1 : 0) }

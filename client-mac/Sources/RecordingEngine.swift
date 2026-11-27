@@ -13,8 +13,8 @@ protocol RecordingEngine: AnyObject {
     var isRunning: Bool { get }
     var notificationObject: AnyObject { get }
     func selectDevice(_ id: AudioDeviceID) throws
-    /// 回调在主线程；包括静音采样，用于区分安静与断流。
-    func start(_ onSamples: @escaping ([Float]) -> Void) throws
+    /// 在音频回调中交付采样，由调用方切换到录音队列。
+    func start(mayOpen: () -> Bool, _ onSamples: @escaping ([Float]) -> Void) throws
     func stop()
 }
 
@@ -31,7 +31,7 @@ final class SystemRecordingEngine: RecordingEngine {
 
     func selectDevice(_ id: AudioDeviceID) throws {
         // 默认设备交给引擎建立输入/输出组合，不把共享 IO 单元改绑到仅输入的设备。
-        guard id != InputDevices.systemDefault?.id else { return }
+        guard id != InputDevices.defaultID else { return }
         guard let unit = engine.inputNode.audioUnit else {
             throw NSError(domain: "NBIME", code: 1, userInfo: [NSLocalizedDescriptionKey: "拿不到麦克风音频单元"])
         }
@@ -41,11 +41,12 @@ final class SystemRecordingEngine: RecordingEngine {
         guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 
-    func start(_ onSamples: @escaping ([Float]) -> Void) throws {
+    func start(mayOpen: () -> Bool, _ onSamples: @escaping ([Float]) -> Void) throws {
         let hw = engine.inputNode.inputFormat(forBus: 0)
         guard hw.sampleRate > 0, hw.channelCount > 0 else {
             throw NSError(domain: "NBIME", code: 1, userInfo: [NSLocalizedDescriptionKey: "拿不到麦克风"])
         }
+        guard mayOpen() else { throw CancellationError() }
         let out = out
         let box = ConverterBox()
         // 用输入设备自己的采样率，避免混入输出设备格式导致 installTap 崩溃。
@@ -66,11 +67,14 @@ final class SystemRecordingEngine: RecordingEngine {
             }
             guard error == nil, dst.frameLength > 0, let channel = dst.floatChannelData else { return }
             let samples = Array(UnsafeBufferPointer(start: channel[0], count: Int(dst.frameLength)))
-            DispatchQueue.main.async { onSamples(samples) }
+            onSamples(samples)
         }
         tapped = true
         engine.prepare()
-        do { try engine.start() }
+        do {
+            guard mayOpen() else { throw CancellationError() }
+            try engine.start()
+        }
         catch { stop(); throw error }
     }
 

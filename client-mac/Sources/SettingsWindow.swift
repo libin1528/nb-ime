@@ -221,11 +221,11 @@ final class GeneralPane: Pane {
             guard let self, let uid = self.mic.selectedItem?.representedObject as? String else { return }
             var s = Settings.current
             s.micUID = uid
-            s.micName = InputDevices.all().first { $0.uid == uid }?.name ?? ""
+            s.micName = InputDevices.devices.first { $0.uid == uid }?.name ?? ""
             Settings.current = s
         }
         reloadMics()
-        NotificationCenter.default.addObserver(forName: .inputDevicesChanged, object: nil, queue: .main) { [weak self] _ in
+        NotificationCenter.default.addObserver(forName: InputDevices.catalogChanged, object: nil, queue: .main) { [weak self] _ in
             self?.reloadMics()
         }
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
@@ -271,13 +271,13 @@ final class GeneralPane: Pane {
     /// 第一项跟随系统（括号里是系统现在用的），下面是所有能录音的设备；选过的拔掉了也留一项，标上没连上
     private func reloadMics() {
         let s = Settings.current
-        let devices = InputDevices.all()
+        let devices = InputDevices.devices
         mic.removeAllItems()
         func item(_ title: String, _ uid: String) {
             mic.addItem(withTitle: title)
             mic.lastItem?.representedObject = uid
         }
-        item("跟随系统（\(InputDevices.systemDefault?.name ?? "没有")）", "")
+        item("跟随系统（\(InputDevices.defaultName ?? "没有")）", "")
         mic.menu?.addItem(.separator())
         for d in devices { item(d.name, d.uid) }
         if !s.micUID.isEmpty, !devices.contains(where: { $0.uid == s.micUID }) {
