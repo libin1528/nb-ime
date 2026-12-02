@@ -36,16 +36,29 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private var tracking = false
     private let recentEntries: () -> [HistoryEntry]
     private let hotkeys: () -> [UInt16]
-    private let editedCount: () -> Int
+    private let tuningHint: () -> (text: String, due: Bool)?
     private let retypeAction: RetypeAction
 
     init(recentEntries: @escaping () -> [HistoryEntry] = { History.items },
          hotkeys: @escaping () -> [UInt16] = { Settings.current.hotkeyCodes },
-         editedCount: @escaping () -> Int = { Tuning.since(Tuning.lastTuned()).edited },
+         editedCount: (() -> Int)? = nil,
+         tuningHint: (() -> (text: String, due: Bool)?)? = nil,
          retypeAction: RetypeAction = RetypeAction()) {
         self.recentEntries = recentEntries
         self.hotkeys = hotkeys
-        self.editedCount = editedCount
+        if let tuningHint {
+            self.tuningHint = tuningHint
+        } else if let editedCount {
+            self.tuningHint = {
+                let n = editedCount()
+                return n > 0 ? ("已攒 \(n) 处改字", n >= 15) : nil
+            }
+        } else {
+            self.tuningHint = {
+                let st = Tuning.status()
+                return st.menuHint.map { ($0, st.isDue) }
+            }
+        }
         self.retypeAction = retypeAction
         super.init()
         menu.delegate = self
@@ -127,11 +140,15 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let pause = item("暂停语音输入", "") { [weak self] in self?.onPause?() }
         pause.state = state.status == .paused ? .on : .off
         menu.addItem(pause)
-        // 和 Agent 一起调优：右边提示上次调完又攒了几处改字，攒多了就该再调一次
-        let tune = item("和 Agent 一起调优…", "") { [weak self] in self?.onTune?() }
-        let edited = editedCount()
-        if edited > 0 { hint(tune, "又攒了 \(edited) 处改字", at: 260) }
-        tune.toolTip = "复制一段提示词，粘给你的 agent：它读本机的日志和改字记录，找出老出错的地方，跟你商量着改热词或代码"
+        // 和 Agent 迭代一轮：达到节奏时高亮提醒，点一下直接复制提示词
+        let tune = item("和 Agent 迭代一轮…", "") { [weak self] in self?.onTune?() }
+        if let badge = tuningHint() {
+            let color: NSColor = badge.due
+                ? UI.dynamic(light: NSColor(hex: 0x1A73E8), dark: NSColor(hex: 0x669DF6))
+                : .tertiaryLabelColor
+            hint(tune, badge.text, at: 268, color: color, bold: badge.due)
+        }
+        tune.toolTip = "复制一段提示词粘给你的 Agent：它会读本机改字记录、词库和配置，帮你一起迭代输入法"
         menu.addItem(tune)
         menu.addItem(item("设置…", ",") { [weak self] in self?.onSettings?() })
         menu.addItem(.separator())
@@ -161,13 +178,14 @@ final class MenuBar: NSObject, NSMenuDelegate {
         return m
     }
 
-    /// 标题右边靠右放一段浅色小字
-    private func hint(_ m: NSMenuItem, _ hint: String, at x: CGFloat) {
+    /// 标题右边靠右放一段提示小字
+    private func hint(_ m: NSMenuItem, _ hint: String, at x: CGFloat, color: NSColor = .tertiaryLabelColor, bold: Bool = false) {
         let ps = NSMutableParagraphStyle()
         ps.tabStops = [NSTextTab(textAlignment: .right, location: x)]
         let s = NSMutableAttributedString(string: m.title, attributes: [.font: NSFont.menuFont(ofSize: 0), .paragraphStyle: ps])
+        let font = bold ? NSFont.systemFont(ofSize: 11.5, weight: .medium) : NSFont.menuFont(ofSize: 12)
         s.append(NSAttributedString(string: "\t" + hint, attributes: [
-            .font: NSFont.menuFont(ofSize: 12), .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: ps,
+            .font: font, .foregroundColor: color, .paragraphStyle: ps,
         ]))
         m.attributedTitle = s
     }

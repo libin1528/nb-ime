@@ -66,15 +66,17 @@ enum EditLearner {
 
     /// 统计 JSONL 文本中的高频局部纠错，过滤已有热词/替换规则与用户忽略项。
     static func suggestions(jsonl: String, existingLines: [String], ignored: Set<String> = [],
-                            minCount: Int = 2, limit: Int = 5) -> [Suggestion] {
+                            since: Date? = nil, minCount: Int = 2, limit: Int = 5) -> [Suggestion] {
+        let iso = ISO8601DateFormatter()
         var counts: [String: (wrong: String, right: String, count: Int)] = [:]
         for line in jsonl.split(whereSeparator: \.isNewline) {
             guard let row = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   row["changed"] as? Bool == true,
                   let typed = row["typed"] as? String,
-                  let final = row["final"] as? String,
-                  let pair = extractCorrection(typed: typed, final: final) else { continue }
-            let key = "\(pair.wrong.lowercased())=>\(pair.right)"
+                  let final = row["final"] as? String else { continue }
+            if let since, let t = (row["time"] as? String).flatMap(iso.date), t < since { continue }
+            guard let pair = extractCorrection(typed: typed, final: final) else { continue }
+            let key = "\(pair.wrong.lowercased())=>\(pair.right.lowercased())"
             if var existing = counts[key] {
                 existing.count += 1
                 counts[key] = existing
@@ -84,15 +86,16 @@ enum EditLearner {
         }
 
         let rules = existingLines.compactMap(ReplaceRule.parse)
-        let coveredPairs = Set(rules.flatMap { r in r.from.map { "\($0.lowercased())=>\(r.to)" } })
-        let exactWords = Set(existingLines.filter { !ReplaceRule.isRule($0) })
+        let coveredPairs = Set(rules.flatMap { r in r.from.map { "\($0.lowercased())=>\(r.to.lowercased())" } })
+        let exactWords = Set(existingLines.filter { !ReplaceRule.isRule($0) }.map { $0.lowercased() })
+        let ignoredLower = Set(ignored.map { $0.lowercased() })
 
         return counts.values
             .filter { item in
                 guard item.count >= minCount else { return false }
-                let key = "\(item.wrong.lowercased())=>\(item.right)"
-                if ignored.contains(key) || coveredPairs.contains(key) { return false }
-                if item.wrong.lowercased() == item.right.lowercased(), exactWords.contains(item.right) { return false }
+                let key = "\(item.wrong.lowercased())=>\(item.right.lowercased())"
+                if ignoredLower.contains(key) || coveredPairs.contains(key) { return false }
+                if item.wrong.lowercased() == item.right.lowercased(), exactWords.contains(item.right.lowercased()) { return false }
                 return true
             }
             .map { Suggestion(wrong: $0.wrong, right: $0.right, count: $0.count) }
@@ -104,15 +107,16 @@ enum EditLearner {
             .map { $0 }
     }
 
-    /// 将「wrong=right」合并进现有热词行：若已有指向同一 `right` 的替换规则，直接追加到左侧。
+    /// 将「wrong=right」合并进现有热词行：若已有指向同一 `right` 的替换规则（不区分大小写），直接追加到左侧。
     static func mergeRule(wrong: String, right: String, into lines: [String]) -> (lines: [String], added: String) {
         var out = lines
         for (i, line) in out.enumerated() {
-            guard let rule = ReplaceRule.parse(line), !rule.isPronunciationAlias, rule.to == right else { continue }
+            guard let rule = ReplaceRule.parse(line), !rule.isPronunciationAlias,
+                  rule.to.caseInsensitiveCompare(right) == .orderedSame else { continue }
             if rule.from.contains(where: { $0.caseInsensitiveCompare(wrong) == .orderedSame }) {
                 return (out, line)
             }
-            let merged = (rule.from + [wrong]).joined(separator: "、") + "=" + right
+            let merged = (rule.from + [wrong]).joined(separator: "、") + "=" + rule.to
             out[i] = merged
             return (out, merged)
         }
@@ -121,9 +125,10 @@ enum EditLearner {
         return (out, line)
     }
 
-    static func loadSuggestions(minCount: Int = 2) -> [Suggestion] {
+    static func loadSuggestions(since: Date? = nil, minCount: Int = 2, limit: Int = 5) -> [Suggestion] {
         guard let text = try? String(contentsOf: EditLog.url, encoding: .utf8) else { return [] }
-        return suggestions(jsonl: text, existingLines: Settings.hotwordLines(), ignored: loadIgnored(), minCount: minCount)
+        return suggestions(jsonl: text, existingLines: Settings.hotwordLines(), ignored: loadIgnored(),
+                           since: since, minCount: minCount, limit: limit)
     }
 
     static func loadIgnored() -> Set<String> {

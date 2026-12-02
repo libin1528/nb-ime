@@ -153,10 +153,12 @@ struct Settings {
         return lines
     }
 
-    /// 交给模型、读音纠正、润色用的热词：普通的行，加上替换规则等号右边的词
+    /// 交给模型、读音纠正、润色用的热词：普通的行，加上替换规则等号右边的词（忽略大小写去重）
     static func hotwordList() -> [String] {
         var seen = Set<String>()
-        return hotwordLines().compactMap { ReplaceRule.isRule($0) ? ReplaceRule.parse($0)?.to : $0 }.filter { seen.insert($0).inserted }
+        return hotwordLines()
+            .compactMap { ReplaceRule.isRule($0) ? ReplaceRule.parse($0)?.to : $0 }
+            .filter { seen.insert($0.lowercased()).inserted }
     }
 
     /// 「错的=对的」这样的行

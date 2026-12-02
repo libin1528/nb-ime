@@ -54,7 +54,7 @@ import Cocoa
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             window.contentView = surface
             for size in [NSSize(width: skin.rowHeight, height: skin.rowHeight),
-                         NSSize(width: skin.expandedWidth, height: skin.rowHeight + skin.topInset + 3 * skin.lineHeight + 2)] {
+                         NSSize(width: skin.expandedWidth, height: skin.rowHeight + skin.topInset + 3 * skin.lineHeight + skin.previewBottomGap)] {
                 window.setContentSize(size)
                 window.layoutIfNeeded()
                 check(view.frame.size == size, "\(skin)：浮窗从圆点展开时内容同步扩展（实际 \(view.frame.size)，期望 \(size)）")
@@ -67,7 +67,7 @@ import Cocoa
             check(collapsed.height == skin.rowHeight, "\(skin)：收起高度")
             view.setPreview(String(repeating: "很长的识别文字🙂，", count: 40))
             let expanded = view.desiredSize()
-            check(expanded.height <= skin.rowHeight + skin.topInset + 3 * skin.lineHeight + 2, "\(skin)：长文本最多三行")
+            check(expanded.height <= skin.rowHeight + skin.topInset + 3 * skin.lineHeight + skin.previewBottomGap, "\(skin)：长文本最多三行")
             view.freeze()
             view.mode = .thinking
             check(view.desiredSize() == expanded, "\(skin)：识别中保留原尺寸和文字")
@@ -93,6 +93,35 @@ import Cocoa
                 check((max(text, surface) + 0.05) / (min(text, surface) + 0.05) >= 4.5,
                       "浮窗与下方窗口外观相同或相反时，文字都有足够对比")
             }
+        }
+        check(CapsuleSkin(storedValue: "antigravity") == .antigravity, "Antigravity 皮肤可从配置恢复")
+        check(CapsuleSkin.antigravity.hasPanelShadow, "Antigravity 皮肤带悬浮阴影")
+        check(CapsuleSkin.antigravity.badgeX == (CapsuleSkin.antigravity.rowHeight - CapsuleSkin.antigravity.badgeSize) / 2,
+              "Antigravity 严格满足上下左同心边距")
+        check(CapsuleSkin.antigravity.waveWidth == 0, "Antigravity 移除波形图，由底部光束独担音量指示")
+        view.skin = .antigravity; view.mode = .listening; view.clearPreview()
+        let agCollapsedW = view.desiredSize().width
+        view.skin = .glass; view.mode = .listening; view.clearPreview()
+        let glassCollapsedW = view.desiredSize().width
+        check(agCollapsedW < glassCollapsedW, "Antigravity 无波形收音胶囊更紧凑（\(agCollapsedW) < \(glassCollapsedW)）")
+        surface.skin = .glass
+        check(surface.subviews.contains(where: { $0 is NSVisualEffectView }), "通透玻璃使用原生 NSVisualEffectView 实时磨砂底")
+        check(CapsuleSkin.glass.glassSecondaryInk(dark: true).alphaComponent < 1 && CapsuleSkin.glass.glassSecondaryInk(dark: false).alphaComponent < 1,
+              "通透玻璃主次文案拉开层级")
+        check(CapsuleSkin.minimal.badgeX == CapsuleSkin.minimal.trailingInset && !CapsuleSkin.minimal.hasPanelShadow,
+              "极简平面保持左右对称边距且无浮窗阴影")
+        for dark in [false, true] {
+            let bg = CapsuleSkin.antigravity.background(dark: dark, reduceTransparency: true).usingColorSpace(.sRGB)!
+            let palette = CapsuleSkin.googlePalette(dark: dark)
+            let ink = palette.ink.usingColorSpace(.sRGB)!
+            func lum(_ c: NSColor) -> CGFloat {
+                func ch(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+                return 0.2126 * ch(c.redComponent) + 0.7152 * ch(c.greenComponent) + 0.0722 * ch(c.blueComponent)
+            }
+            let ratio = (max(lum(ink), lum(bg)) + 0.05) / (min(lum(ink), lum(bg)) + 0.05)
+            check(ratio >= 10.0, "Antigravity 皮肤在\(dark ? "深" : "浅")色模式下文字对比度充足（\(String(format: "%.1f", ratio))）")
+            check(palette.spectrum.count == 4, "Antigravity 包含完整的谷歌四色光谱")
+            check(CapsuleSkin.minimal.minimalBorder(dark: dark).alphaComponent > 0.08, "极简平面保留 1px 精密边界")
         }
         check(CapsuleSkin.minimal.textFont.pointSize < CapsuleSkin.glass.textFont.pointSize, "平面字号比玻璃小")
         check(CapsuleSkin.minimal.rowHeight < CapsuleSkin.glass.rowHeight, "平面状态条比玻璃小")

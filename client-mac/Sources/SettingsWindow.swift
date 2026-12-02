@@ -1,4 +1,5 @@
-// 设置窗口：通用 / 快捷键 / 热词 / 润色 / 历史 / 识别服务 / 关于（design/mockup.html 第 4 节；润色是后加的）。
+// 设置窗口：极简工具风格双栏布局（无边框透明标题栏 + 浅灰侧栏 + 1pt 细分割线 + 面包屑顶栏 + 纯白内容区）。
+// 全程使用显式 Auto Layout 约束，彻底杜绝侧栏遮挡正文的问题。
 
 import Cocoa
 import ServiceManagement
@@ -19,23 +20,37 @@ protocol SettingsHost: AnyObject {
 }
 
 final class SettingsWindow: NSObject, NSWindowDelegate {
-    static let width: CGFloat = 680
-    static let height: CGFloat = 520
+    static let sidebarWidth: CGFloat = 172
+    static let headerHeight: CGFloat = 46
+    static let width: CGFloat = 588
+    static let height: CGFloat = 512
     static let inner: CGFloat = width - 56
 
     private var window: NSWindow?
-    private var navigation: [NSButton] = []
-    private var tabs: NSTabViewController?
+    private var navItems: [SidebarNavItem] = []
+    private var panes: [Pane] = []
+    private var pageHost: NSView?
+    private var activePane: Pane?
+    private let breadcrumbTitle = UI.label("", size: 13, weight: .medium, color: UI.titleInk)
     private weak var host: SettingsHost?
 
     init(host: SettingsHost) { self.host = host }
 
-    enum Tab: Int { case general, hotkey, words, polish, history, conn, about, appearance }
+    enum Tab: Int { case tuning, general, appearance, history, service }
+
+    private static let tabTitles: [Tab: String] = [
+        .tuning: "AI 调优",
+        .general: "常用",
+        .appearance: "外观",
+        .history: "历史",
+        .service: "服务",
+    ]
 
     func show(_ tab: Tab? = nil) {
         if window == nil { build() }
         if let tab { select(tab.rawValue) }
         Settings.reloadHotwords()
+        refreshTuningBadge()
         NotificationCenter.default.post(name: .hotwordsChanged, object: nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -45,82 +60,262 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     private func build() {
         guard let host else { return }
-        let tc = NSTabViewController()
-        tc.tabStyle = .unspecified
-        tc.transitionOptions = []
-        let items: [(String, String, NSViewController)] = [
-            ("通用", "gearshape", GeneralPane()),
-            ("快捷键", "keyboard", HotkeyPane(host: host)),
-            ("热词", "text.badge.star", WordsPane()),
-            ("润色", "wand.and.stars", PolishPane()),
-            ("历史", "clock", HistoryPane()),
-            ("识别服务", "desktopcomputer", ConnPane(host: host)),
-            ("关于", "info.circle", AboutPane()),
-            ("外观", "paintpalette", AppearancePane()),
+        let specs: [(Tab, String, String, Pane)] = [
+            (.tuning, "AI 调优", "wand.and.stars", WordsPane()),
+            (.general, "常用", "slider.horizontal.3", GeneralPane(host: host)),
+            (.appearance, "外观", "paintpalette", AppearancePane()),
+            (.history, "历史", "clock", HistoryPane()),
+            (.service, "服务", "desktopcomputer", ServicePane(host: host)),
         ]
-        for (title, symbol, vc) in items {
-            let item = NSTabViewItem(viewController: vc)
-            item.label = title
-            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-            vc.title = title
-            tc.addTabViewItem(item)
-        }
-        let root = NSViewController()
-        let canvas = NSView(frame: NSRect(x: 0, y: 0, width: Self.width + 152, height: Self.height))
-        root.view = canvas
-        root.addChild(tc)
-        tc.tabView.tabViewType = .noTabsNoBorder
-        let content = tc.view
-        content.frame = NSRect(x: 152, y: 0, width: Self.width, height: Self.height)
-        canvas.addSubview(content)
-        let sidebar = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 152, height: Self.height))
-        sidebar.material = .sidebar
+        panes = specs.map(\.3)
+
+        let totalW = Self.sidebarWidth + 1 + Self.width
+        let totalH = Self.headerHeight + Self.height
+
+        let canvas = NSView(frame: NSRect(x: 0, y: 0, width: totalW, height: totalH))
+
+        // 1. 左侧极简侧栏
+        let sidebar = SolidView(color: UI.sidebarBG)
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
         canvas.addSubview(sidebar)
-        let nav = UI.vstack([], spacing: 4)
+
+        let nav = UI.vstack([], spacing: 2)
         nav.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(nav)
-        NSLayoutConstraint.activate([nav.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
-                                     nav.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
-                                     nav.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 18)])
-        let groups: [(String, [Tab])] = [("语音输入", [.general, .hotkey, .appearance]),
-                                          ("文字", [.polish, .words, .history]), ("服务", [.conn, .about])]
-        for (title, pages) in groups {
-            nav.addArrangedSubview(UI.sectionTitle(title))
-            for page in pages {
-                let (label, symbol, _) = items[page.rawValue]
-                let button = NSButton(title: "  " + label, target: nil, action: nil)
-                button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-                button.imagePosition = .imageLeading
-                button.alignment = .left
-                button.bezelStyle = .recessed
-                button.setButtonType(.pushOnPushOff)
-                button.tag = page.rawValue
-                button.onAction { [weak self] _ in self?.select(page.rawValue) }
-                nav.addArrangedSubview(button)
-                button.widthAnchor.constraint(equalTo: nav.widthAnchor).isActive = true
-                button.heightAnchor.constraint(equalToConstant: 34).isActive = true
-                navigation.append(button)
-            }
-            if let last = nav.arrangedSubviews.last { nav.setCustomSpacing(18, after: last) }
+
+        navItems = specs.map { tab, title, symbol, _ in
+            let item = SidebarNavItem(title: title, symbol: symbol)
+            item.tagValue = tab.rawValue
+            item.onClick = { [weak self] in self?.select(tab.rawValue) }
+            nav.addArrangedSubview(item)
+            item.widthAnchor.constraint(equalTo: nav.widthAnchor).isActive = true
+            item.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            return item
         }
+
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2"
+        let sidebarFoot = UI.label("NB 输入法 · v\(version)", size: 11, color: UI.subtleInk)
+        sidebarFoot.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(sidebarFoot)
+
+        // 2. 1pt 竖向分割线
+        let vDivider = SolidView(color: UI.hairline)
+        vDivider.translatesAutoresizingMaskIntoConstraints = false
+        canvas.addSubview(vDivider)
+
+        // 3. 右侧主区域（顶栏面包屑 + 正文容器）
+        let rightPane = BackgroundView()
+        rightPane.translatesAutoresizingMaskIntoConstraints = false
+        canvas.addSubview(rightPane)
+
+        let topBar = NSView()
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        rightPane.addSubview(topBar)
+
+        let rootCrumb = UI.label("设置", size: 13, weight: .regular, color: UI.mutedInk)
+        let slash = UI.label("/", size: 12.5, weight: .regular, color: UI.subtleInk)
+        let crumbs = UI.hstack([rootCrumb, slash, breadcrumbTitle], spacing: 7)
+        crumbs.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(crumbs)
+
+        let hDivider = SolidView(color: UI.hairline)
+        hDivider.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(hDivider)
+
+        let hostView = NSView()
+        hostView.translatesAutoresizingMaskIntoConstraints = false
+        rightPane.addSubview(hostView)
+        pageHost = hostView
+
+        NSLayoutConstraint.activate([
+            sidebar.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+            sidebar.topAnchor.constraint(equalTo: canvas.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
+
+            nav.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
+            nav.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
+            nav.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 48),
+
+            sidebarFoot.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
+            sidebarFoot.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -14),
+
+            vDivider.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            vDivider.topAnchor.constraint(equalTo: canvas.topAnchor),
+            vDivider.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+            vDivider.widthAnchor.constraint(equalToConstant: 1),
+
+            rightPane.leadingAnchor.constraint(equalTo: vDivider.trailingAnchor),
+            rightPane.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
+            rightPane.topAnchor.constraint(equalTo: canvas.topAnchor),
+            rightPane.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+
+            topBar.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
+            topBar.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
+            topBar.topAnchor.constraint(equalTo: rightPane.topAnchor),
+            topBar.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+
+            crumbs.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 28),
+            crumbs.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            hDivider.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            hDivider.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            hDivider.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            hDivider.heightAnchor.constraint(equalToConstant: 1),
+
+            hostView.leadingAnchor.constraint(equalTo: rightPane.leadingAnchor),
+            hostView.trailingAnchor.constraint(equalTo: rightPane.trailingAnchor),
+            hostView.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            hostView.bottomAnchor.constraint(equalTo: rightPane.bottomAnchor),
+
+            canvas.widthAnchor.constraint(equalToConstant: totalW),
+            canvas.heightAnchor.constraint(equalToConstant: totalH),
+        ])
+
+        let root = NSViewController()
+        root.view = canvas
+        for p in panes { root.addChild(p) }
+
         let w = NSWindow(contentViewController: root)
-        w.title = "NB 输入法设置"
-        w.styleMask = [.titled, .closable]
+        w.title = "NB 输入法"
+        w.styleMask = [.titled, .closable, .fullSizeContentView]
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
         w.delegate = self
-        w.setContentSize(canvas.frame.size)
+        w.setContentSize(NSSize(width: totalW, height: totalH))
         w.center()
         window = w
-        tabs = tc
-        select(Tab.general.rawValue)
+
+        select(Tab.tuning.rawValue)
+        refreshTuningBadge()
+        NotificationCenter.default.addObserver(forName: .hotwordsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshTuningBadge()
+        }
+        NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshTuningBadge()
+        }
+    }
+
+    private func refreshTuningBadge() {
+        navItems.first?.showsBadge = Tuning.status().isDue
     }
 
     private func select(_ index: Int) {
-        tabs?.selectedTabViewItemIndex = index
-        for button in navigation { button.state = button.tag == index ? .on : .off }
+        guard panes.indices.contains(index), let hostView = pageHost else { return }
+        let next = panes[index]
+        if activePane !== next {
+            activePane?.viewWillDisappear()
+            activePane?.view.removeFromSuperview()
+            let nextView = next.view
+            nextView.translatesAutoresizingMaskIntoConstraints = false
+            hostView.addSubview(nextView)
+            NSLayoutConstraint.activate([
+                nextView.leadingAnchor.constraint(equalTo: hostView.leadingAnchor),
+                nextView.trailingAnchor.constraint(equalTo: hostView.trailingAnchor),
+                nextView.topAnchor.constraint(equalTo: hostView.topAnchor),
+                nextView.bottomAnchor.constraint(equalTo: hostView.bottomAnchor),
+            ])
+            next.viewWillAppear()
+            next.viewDidAppear()
+            activePane = next
+        }
+        if let tab = Tab(rawValue: index) {
+            breadcrumbTitle.stringValue = Self.tabTitles[tab] ?? ""
+        }
+        for item in navItems { item.selected = (item.tagValue == index) }
     }
 
     func windowWillClose(_ n: Notification) { host?.cancelHotkeyCapture() }
+}
+
+// MARK: - 极简侧栏导航项（未选中透明，悬停微灰，选中纯白浮起白卡 + 细边框）
+
+private final class SidebarNavItem: NSView {
+    var tagValue = 0
+    var onClick: (() -> Void)?
+    var selected = false { didSet { needsDisplay = true } }
+    var showsBadge = false { didSet { needsDisplay = true } }
+    private var hover = false { didSet { needsDisplay = true } }
+    private let title: String
+    private let symbol: String
+
+    private static let selectedBG = UI.dynamic(light: .white, dark: NSColor(hex: 0x262830))
+    private static let selectedBorder = UI.dynamic(light: NSColor(hex: 0xE5E7EB), dark: NSColor(white: 1, alpha: 0.11))
+    private static let hoverBG = UI.dynamic(light: NSColor(white: 0, alpha: 0.04), dark: NSColor(white: 1, alpha: 0.05))
+    private static let idleText = UI.dynamic(light: NSColor(hex: 0x4B5563), dark: NSColor(hex: 0x9CA3AF))
+    private static let idleIcon = UI.dynamic(light: NSColor(hex: 0x6B7280), dark: NSColor(hex: 0x8B92A0))
+    private static let badgeBlue = UI.dynamic(light: NSColor(hex: 0x4285F4), dark: NSColor(hex: 0x669DF6))
+
+    init(title: String, symbol: String) {
+        self.title = title
+        self.symbol = symbol
+        super.init(frame: .zero)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirty: NSRect) {
+        let r = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7)
+        if selected {
+            Self.selectedBG.setFill()
+            path.fill()
+            Self.selectedBorder.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        } else if hover {
+            Self.hoverBG.setFill()
+            path.fill()
+        }
+
+        let iconColor = selected ? UI.titleInk : Self.idleIcon
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: selected ? .medium : .regular)
+            .applying(.init(paletteColors: [iconColor]))
+        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?.withSymbolConfiguration(cfg) {
+            let s = img.size
+            let iconBoxCenterX: CGFloat = 20
+            img.draw(in: NSRect(x: iconBoxCenterX - s.width / 2, y: (bounds.height - s.height) / 2, width: s.width, height: s.height),
+                     from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+
+        let attr: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: selected ? .medium : .regular),
+            .foregroundColor: selected ? UI.titleInk : Self.idleText,
+        ]
+        let sz = (title as NSString).size(withAttributes: attr)
+        (title as NSString).draw(at: NSPoint(x: 36, y: (bounds.height - sz.height) / 2), withAttributes: attr)
+
+        if showsBadge {
+            Self.badgeBlue.setFill()
+            NSBezierPath(ovalIn: NSRect(x: bounds.width - 16, y: (bounds.height - 6) / 2, width: 6, height: 6)).fill()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hover = true }
+    override func mouseExited(with event: NSEvent) { hover = false }
+    override func mouseDown(with event: NSEvent) { onClick?() }
+}
+
+private final class SolidView: NSView {
+    private let color: NSColor
+    init(color: NSColor) {
+        self.color = color
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirty: NSRect) { color.setFill(); bounds.fill() }
 }
 
 // MARK: - 每个标签页的底子
@@ -141,15 +336,12 @@ class Pane: NSViewController {
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 28),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -28),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
-            v.widthAnchor.constraint(equalToConstant: SettingsWindow.width),
-            v.heightAnchor.constraint(equalToConstant: SettingsWindow.height),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
         ])
         if scrollsContent {
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -22).isActive = true
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24).isActive = true
         }
         view = v
-        preferredContentSize = v.frame.size
         build()
     }
 
@@ -159,6 +351,7 @@ class Pane: NSViewController {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
         let content = PaneDocumentView()
         content.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = content
@@ -171,7 +364,6 @@ class Pane: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        // 切到这一页时不要自动把光标放进第一个输入框
         view.window?.makeFirstResponder(nil)
     }
 
@@ -190,39 +382,72 @@ private final class PaneDocumentView: NSView {
 final class BackgroundView: NSView {
     override func draw(_ dirty: NSRect) {
         UI.windowBG.setFill()
-        dirty.fill()
+        bounds.fill()
     }
 }
 
-// MARK: - 通用
+// MARK: - 常用
 
 final class GeneralPane: Pane {
+    override var scrollsContent: Bool { true }
+
+    private weak var host: SettingsHost?
     private var loginSwitch: NSSwitch!
     private let mic = NSPopUpButton()
-    override var scrollsContent: Bool { true }
+    private let caps = [KeyCap("", size: 12, pad: 9), KeyCap("", size: 12, pad: 9)]
+    private var changeButtons: [NSButton] = []
+    private var clearButton: NSButton!
+    private var recordingSlot: Int?
+    private let hotkeyHint = UI.label("", size: 11.5, color: UI.mutedInk)
+    private var hotkeyHintBox: NSView!
+    private let polishDot = NSView()
+    private let polishStatus = UI.label("", size: 11.5, color: UI.mutedInk)
+
+    init(host: SettingsHost) {
+        self.host = host
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     override func build() {
         let s = Settings.current
-        loginSwitch = UI.toggle(SMAppService.mainApp.status == .enabled) { on in
-            AppController.setLoginItem(on)
+
+        add(UI.sectionTitle("快捷键"), after: 8)
+        changeButtons = (0..<2).map { i in
+            let b = UI.button("更换") { [weak self] in self?.startCapture(i) }
+            b.controlSize = .small
+            return b
         }
-        add(UI.sectionTitle("听写"), after: 6)
-        add(GroupView([
-            UI.row("提示框位置", "「跟着光标」在拿不到光标位置的应用里会退回到屏幕底部",
-                   UI.segmented(["屏幕底部", "跟着光标"], selected: s.hudPosition == "caret" ? 1 : 0) {
-                       Settings.current.hudPosition = $0 == 1 ? "caret" : "bottom"
-                   }),
-            UI.row("说话时显示预览", "关闭后只显示收音状态，ITX 只处理正式识别",
-                   UI.toggle(s.streamPreview) { Settings.current.streamPreview = $0 }),
-        ]))
-        add(UI.sectionTitle("声音"), after: 6)
+        clearButton = UI.button("清除") { [weak self] in
+            Settings.current.hotkeyCode2 = nil
+            self?.hotkeyHint.stringValue = "已清除备用快捷键"
+            self?.hotkeyHint.textColor = UI.mutedInk
+            self?.hotkeyHintBox.isHidden = false
+            self?.refreshHotkeys()
+        }
+        clearButton.controlSize = .small
+        let hotkeyGroup = GroupView([
+            UI.row("按住说话", "支持修饰键、F 键和鼠标侧键；三连短按重贴上一句",
+                   UI.hstack([caps[0], changeButtons[0]], spacing: 8), detailWidth: 275),
+            UI.row("备用快捷键", "可选，效果与主快捷键一致",
+                   UI.hstack([caps[1], changeButtons[1], clearButton], spacing: 6), detailWidth: 245),
+        ])
+        hotkeyHintBox = UI.pad(hotkeyHint, NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4))
+        hotkeyHintBox.isHidden = true
+        let hotkeyBlock = UI.vstack([hotkeyGroup, hotkeyHintBox], spacing: 6)
+        hotkeyGroup.widthAnchor.constraint(equalTo: hotkeyBlock.widthAnchor).isActive = true
+        add(hotkeyBlock, after: 18)
+        refreshHotkeys()
+
+        add(UI.sectionTitle("声音"), after: 8)
         mic.controlSize = .regular
         mic.onAction { [weak self] _ in
             guard let self, let uid = self.mic.selectedItem?.representedObject as? String else { return }
-            var s = Settings.current
-            s.micUID = uid
-            s.micName = InputDevices.devices.first { $0.uid == uid }?.name ?? ""
-            Settings.current = s
+            var cur = Settings.current
+            cur.micUID = uid
+            cur.micName = InputDevices.devices.first { $0.uid == uid }?.name ?? ""
+            Settings.current = cur
         }
         reloadMics()
         NotificationCenter.default.addObserver(forName: InputDevices.catalogChanged, object: nil, queue: .main) { [weak self] _ in
@@ -233,184 +458,44 @@ final class GeneralPane: Pane {
             self.reloadMics()
         }
         add(GroupView([
-            UI.row("麦克风", "选的麦克风拔掉或没开时，先用系统默认的", mic),
-            UI.row("说话时压低正在播放的声音", "平滑降到静音，结束后渐进恢复；播放进度继续",
+            UI.row("麦克风", nil, mic),
+            UI.row("说话时压低媒体声音", "平滑静音，松开后自动恢复",
                    UI.toggle(s.pauseMedia) { Settings.current.pauseMedia = $0 }),
-            UI.row("开始和结束时的提示音", "压低声音时跳过开始提示音，结束提示音照常播放", UI.toggle(s.sounds) { Settings.current.sounds = $0 }),
-        ]))
-        add(UI.sectionTitle("输入结果"), after: 6)
-        let lang = NSPopUpButton()
-        lang.controlSize = .regular
-        let langs = [("自动（中英混说）", "auto"), ("中文", "chinese"), ("英文", "english")]
-        lang.addItems(withTitles: langs.map(\.0))
-        lang.selectItem(at: langs.firstIndex { $0.1 == s.language } ?? 0)
-        lang.onAction { _ in Settings.current.language = langs[lang.indexOfSelectedItem].1 }
+            UI.row("开始和结束提示音", nil, UI.toggle(s.sounds) { Settings.current.sounds = $0 }),
+        ]), after: 18)
+
+        add(UI.sectionTitle("润色与系统"), after: 8)
+        polishDot.wantsLayer = true
+        polishDot.layer?.cornerRadius = 3.5
+        polishDot.widthAnchor.constraint(equalToConstant: 7).isActive = true
+        polishDot.heightAnchor.constraint(equalToConstant: 7).isActive = true
+        let provider = UI.segmented(["本地 Q4", "Flash"], selected: s.polishProvider == .local ? 0 : 1) { [weak self] idx in
+            Settings.current.polishProvider = idx == 0 ? .local : .flash
+            self?.checkPolishProvider()
+        }
+        let levels = Polish.Level.allCases
+        let clean = UI.segmented(levels.map(\.name), selected: levels.firstIndex(of: s.polishClean) ?? 1) { i in
+            Settings.current.polishClean = levels[i]
+        }
+        loginSwitch = UI.toggle(SMAppService.mainApp.status == .enabled) { on in
+            AppController.setLoginItem(on)
+        }
+        let providerAccessory = UI.hstack([polishDot, polishStatus, provider], spacing: 6)
         add(GroupView([
-            UI.row("识别语言", nil, lang),
-            UI.row("短句去掉末尾的句号", "12 个字以内，比如「好的」「收到」",
-                   UI.toggle(s.stripShortTrailingPeriod) { Settings.current.stripShortTrailingPeriod = $0 }),
-            UI.row("接着说时补逗号", "上一句末尾没标点、光标还跟在它后面，这一句开头加「，」",
-                   UI.toggle(s.commaBetween) { Settings.current.commaBetween = $0 }),
-            UI.row("输入后恢复剪贴板", "文字是借剪贴板粘进去的，粘完把你原来复制的东西放回去",
-                   UI.toggle(s.restoreClipboard) { Settings.current.restoreClipboard = $0 }),
-        ]))
-        add(UI.sectionTitle("使用偏好"), after: 6)
-        add(GroupView([
+            UI.row("润色引擎", "本地 Q4 离线处理；Flash 经 ITX 调用 DeepSeek", providerAccessory, detailWidth: 265),
+            UI.row("去口误力度", "清理重复、改口与语气词", clean, detailWidth: 280),
             UI.row("登录时自动启动", nil, loginSwitch),
-            UI.row("记下我改了哪些字", "输入后记下你改成了什么，只存本机，密码框不读",
-                   UI.toggle(s.trackEdits) { Settings.current.trackEdits = $0 }),
-        ]))
+        ]), after: 12)
+
+        add(UI.footnote("其余细节参数（标点、语言、尾音时长、剪贴板恢复、改字追踪等）默认启用并由 Agent 在迭代时统一调优，可在「服务 › 配置文件」查看。", width: SettingsWindow.inner - 4), after: 0)
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
         loginSwitch.state = SMAppService.mainApp.status == .enabled ? .on : .off
         reloadMics()
-    }
-
-    /// 第一项跟随系统（括号里是系统现在用的），下面是所有能录音的设备；选过的拔掉了也留一项，标上没连上
-    private func reloadMics() {
-        let s = Settings.current
-        let devices = InputDevices.devices
-        mic.removeAllItems()
-        func item(_ title: String, _ uid: String) {
-            mic.addItem(withTitle: title)
-            mic.lastItem?.representedObject = uid
-        }
-        item("跟随系统（\(InputDevices.defaultName ?? "没有")）", "")
-        mic.menu?.addItem(.separator())
-        for d in devices { item(d.name, d.uid) }
-        if !s.micUID.isEmpty, !devices.contains(where: { $0.uid == s.micUID }) {
-            item("\(s.micName.isEmpty ? "选过的麦克风" : s.micName)（没连上）", s.micUID)
-        }
-        mic.selectItem(at: mic.indexOfItem(withRepresentedObject: s.micUID))
-    }
-}
-
-// MARK: - 快捷键
-
-final class HotkeyPane: Pane {
-    private weak var host: SettingsHost?
-    private let line = NSStackView()
-    private let hint = UI.label("修饰键（Option、Command、Control、Shift、Fn）、F1–F19 这类单键、鼠标侧键都可以", size: 12, color: .secondaryLabelColor)
-    // 两个快捷键各一行：键帽、更换；第二个还能清掉
-    private let caps = [KeyCap("", size: 13, pad: 10), KeyCap("", size: 13, pad: 10)]
-    private var changeButtons: [NSButton] = []
-    private var clearButton: NSButton!
-    private var recordingSlot: Int?
-
-    init(host: SettingsHost) {
-        self.host = host
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func build() {
-        line.orientation = .horizontal
-        line.spacing = 10
-        let hero = UI.vstack([line, hint], spacing: 12, align: .centerX)
-        hero.edgeInsets = NSEdgeInsets(top: 18, left: 0, bottom: 22, right: 0)
-        add(hero)
-        changeButtons = (0..<2).map { i in UI.button("更换") { [weak self] in self?.startCapture(i) } }
-        clearButton = UI.button("清掉") { [weak self] in
-            Settings.current.hotkeyCode2 = nil
-            self?.hint.stringValue = "第二个快捷键清掉了"
-            self?.hint.textColor = .secondaryLabelColor
-            self?.refresh()
-        }
-        add(GroupView([
-            UI.row("快捷键", nil, UI.hstack([caps[0], changeButtons[0]], spacing: 8)),
-            UI.row("第二个快捷键", "可以不设；两个都能按住说话，效果一样",
-                   UI.hstack([caps[1], changeButtons[1], clearButton], spacing: 8)),
-        ]))
-        let s = Settings.current
-        add(GroupView([
-            UI.row("按住多久才开始录音", "太短容易误触，太长开头会慢",
-                   slider(s.holdThreshold, 0.1, 0.8) { Settings.current.holdThreshold = $0 }),
-            UI.row("松开后多录一会儿", "免得吞掉最后一个字",
-                   slider(s.tailSeconds, 0, 0.6) { Settings.current.tailSeconds = $0 }),
-        ]), after: 10)
-        add(UI.footnote("按住快捷键时又按了别的键，算你在用组合快捷键，这次不录音。鼠标侧键录不上的话，看看罗技 Options+ 这类鼠标驱动是不是把它改成了别的功能。"))
-        refresh()
-    }
-
-    /// 按当前设置重画：上面一句「按住 A 或 B 说话」，下面两行键帽
-    private func refresh() {
-        let codes = Settings.current.hotkeyCodes
-        line.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        line.addArrangedSubview(UI.label("按住", size: 15))
-        for (i, c) in codes.enumerated() {
-            if i > 0 { line.addArrangedSubview(UI.label("或", size: 15)) }
-            line.addArrangedSubview(KeyCap(Hotkey.keyLabel(c), size: 15, pad: 14))
-        }
-        line.addArrangedSubview(UI.label("说话，松开就输入", size: 15))
-        let second = Settings.current.hotkeyCode2
-        for i in 0..<2 where recordingSlot != i {
-            caps[i].recording = false
-            caps[i].text = i == 0 ? Hotkey.keyLabel(Settings.current.hotkeyCode) : second.map(Hotkey.keyLabel) ?? "没设"
-        }
-        caps[1].alphaValue = second == nil && recordingSlot != 1 ? 0.5 : 1
-        changeButtons[1].title = second == nil ? "设置" : "更换"
-        changeButtons.forEach { $0.isEnabled = recordingSlot == nil }
-        clearButton.isHidden = second == nil
-        clearButton.isEnabled = recordingSlot == nil
-    }
-
-    private func slider(_ v: Double, _ lo: Double, _ hi: Double, _ f: @escaping (Double) -> Void) -> NSView {
-        let s = NSSlider(value: v, minValue: lo, maxValue: hi, target: nil, action: nil)
-        s.controlSize = .regular
-        s.numberOfTickMarks = Int(((hi - lo) / 0.05).rounded()) + 1
-        s.allowsTickMarkValuesOnly = true
-        s.tickMarkPosition = .below
-        s.widthAnchor.constraint(equalToConstant: 150).isActive = true
-        let val = UI.label(String(format: "%.2f 秒", v), color: .secondaryLabelColor)
-        val.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        val.alignment = .right
-        val.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        s.onAction { c in
-            let x = ((c as! NSSlider).doubleValue * 20).rounded() / 20
-            val.stringValue = String(format: "%.2f 秒", x)
-            f(x)
-        }
-        return UI.hstack([s, val], spacing: 8)
-    }
-
-    private func startCapture(_ slot: Int) {
-        guard let host else { return }
-        guard host.captureHotkey({ [weak self] code in self?.captured(code) }) else {
-            hint.stringValue = "要先在「系统设置 › 隐私与安全性 › 辅助功能」里打开 NB 输入法"
-            return
-        }
-        recordingSlot = slot
-        caps[slot].recording = true
-        caps[slot].text = "按下新的键…"
-        caps[slot].alphaValue = 1
-        hint.stringValue = "按下键盘上的键或鼠标侧键；按 Esc 取消"
-        hint.textColor = .secondaryLabelColor
-        refresh()
-    }
-
-    private func captured(_ code: UInt16?) {
-        guard let slot = recordingSlot else { return }
-        recordingSlot = nil
-        if let code {
-            // 两个不能是同一个键
-            let other = slot == 0 ? Settings.current.hotkeyCode2 : Settings.current.hotkeyCode
-            if code == other {
-                hint.stringValue = "\(Hotkey.keyName(code))已经是\(slot == 0 ? "第二个" : "第一个")快捷键了，换一个"
-                hint.textColor = .systemRed
-                NSSound.beep()
-                refresh()
-                return
-            }
-            if slot == 0 { Settings.current.hotkeyCode = code } else { Settings.current.hotkeyCode2 = code }
-            hint.stringValue = "已改成\(Hotkey.keyName(code))"
-        } else {
-            hint.stringValue = "没改"
-        }
-        hint.textColor = .secondaryLabelColor
-        refresh()
+        refreshHotkeys()
+        checkPolishProvider()
     }
 
     override func viewWillDisappear() {
@@ -420,83 +505,87 @@ final class HotkeyPane: Pane {
             captured(nil)
         }
     }
-}
 
-// MARK: - 润色
-
-/// 识别后、输入前用小模型整理一遍：去掉口误、整理格式各三档。下面一段例子跟着档位变：「说的」里删掉的字划掉，「输入」是整理后的样子
-final class PolishPane: Pane {
-    private let status = UI.label("", size: 12, color: .secondaryLabelColor)
-    private let dot = NSView()
-    private var cleanDetail: NSTextField?
-    private var formatDetail: NSTextField?
-
-    /// 每一档做什么，跟着选的档变
-    private static let cleanSays: [Polish.Level: String] = [
-        .off: "识别出什么就是什么", .mid: "删掉重复的、说错改口的、呃嗯这类语气词", .strong: "再删掉「那个」「就是说」这类口头禅",
-    ]
-    private static let formatSays: [Polish.Level: String] = [
-        .off: "标点、换行照原样", .mid: "补标点；说了第一、第二就列成清单，长的分段", .strong: "并列的几件事也列成清单，分段更勤",
-    ]
-
-    /// UI.row 里那行小字
-    private static func detailLabel(_ row: NSView) -> NSTextField? {
-        ((row as? NSStackView)?.arrangedSubviews.first as? NSStackView)?.arrangedSubviews.last as? NSTextField
-    }
-
-    override func build() {
-        let s = Settings.current
-        add(UI.sectionTitle("润色模型"), after: 6)
-        let provider = UI.segmented(["ITX · Q4", "DeepSeek Flash"], selected: s.polishProvider == .local ? 0 : 1) { [weak self] index in
-            Settings.current.polishProvider = index == 0 ? .local : .flash
-            self?.checkProvider()
-        }
-        add(GroupView([UI.row("处理位置", nil, provider)]), after: 8)
-        add(UI.footnote("Q4 在 ITX 上整理文字。选择 Flash 后，ITX 会将本次听写文字发送给 DeepSeek。"))
-        add(UI.sectionTitle("整理程度"), after: 6)
-        let levels = Polish.Level.allCases
-        let cleanRow = UI.row("去掉口误", " ", UI.segmented(levels.map(\.name), selected: levels.firstIndex(of: s.polishClean)!) { [weak self] i in
-            Settings.current.polishClean = levels[i]
-            self?.refresh()
-        })
-        let formatRow = UI.row("整理格式", " ", UI.segmented(levels.map(\.name), selected: levels.firstIndex(of: s.polishFormat)!) { [weak self] i in
-            Settings.current.polishFormat = levels[i]
-            self?.refresh()
-        })
-        cleanDetail = Self.detailLabel(cleanRow)
-        formatDetail = Self.detailLabel(formatRow)
-        add(GroupView([cleanRow, formatRow]))
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = 3.5
-        dot.widthAnchor.constraint(equalToConstant: 7).isActive = true
-        dot.heightAnchor.constraint(equalToConstant: 7).isActive = true
-        add(UI.pad(UI.hstack([dot, status], spacing: 6), NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)))
-        refresh()
-    }
-
-    override func viewWillAppear() {
-        super.viewWillAppear()
-        checkProvider()
-    }
-
-    private func checkProvider() {
+    private func checkPolishProvider() {
         let provider = Settings.current.polishProvider
-        status.stringValue = "正在检查连接…"
-        dot.layer?.backgroundColor = NSColor.tertiaryLabelColor.cgColor
+        polishStatus.stringValue = ""
+        polishDot.layer?.backgroundColor = NSColor.tertiaryLabelColor.cgColor
         Polish.ping { [weak self] ok in
             guard provider == Settings.current.polishProvider else { return }
-            self?.status.stringValue = provider == .local
-                ? (ok ? "ITX 上的 Q4 已就绪" : "Q4 未连接，暂用原文")
-                : (ok ? "Flash 密钥已在 ITX 配置" : "无法连接 Flash 服务或密钥未配置，暂用原文")
-            self?.dot.layer?.backgroundColor = (ok ? UI.green : UI.orange).cgColor
+            self?.polishStatus.stringValue = ok ? "就绪" : "未连接"
+            self?.polishDot.layer?.backgroundColor = (ok ? UI.green : UI.orange).cgColor
         }
     }
 
-    private func refresh() {
+    private func reloadMics() {
         let s = Settings.current
-        cleanDetail?.stringValue = Self.cleanSays[s.polishClean]!
-        formatDetail?.stringValue = Self.formatSays[s.polishFormat]!
+        let devices = InputDevices.devices
+        mic.removeAllItems()
+        func item(_ title: String, _ uid: String) {
+            mic.addItem(withTitle: title)
+            mic.lastItem?.representedObject = uid
+        }
+        item("跟随系统（\(InputDevices.defaultName ?? "无")）", "")
+        mic.menu?.addItem(.separator())
+        for d in devices { item(d.name, d.uid) }
+        if !s.micUID.isEmpty, !devices.contains(where: { $0.uid == s.micUID }) {
+            item("\(s.micName.isEmpty ? "选过的麦克风" : s.micName)（未连接）", s.micUID)
+        }
+        mic.selectItem(at: mic.indexOfItem(withRepresentedObject: s.micUID))
+    }
 
+    private func refreshHotkeys() {
+        let second = Settings.current.hotkeyCode2
+        for i in 0..<2 where recordingSlot != i {
+            caps[i].recording = false
+            caps[i].text = i == 0 ? Hotkey.keyLabel(Settings.current.hotkeyCode) : second.map(Hotkey.keyLabel) ?? "未设"
+        }
+        caps[1].alphaValue = second == nil && recordingSlot != 1 ? 0.5 : 1
+        changeButtons[1].title = second == nil ? "设置" : "更换"
+        changeButtons.forEach { $0.isEnabled = recordingSlot == nil }
+        clearButton.isHidden = second == nil
+        clearButton.isEnabled = recordingSlot == nil
+    }
+
+    private func startCapture(_ slot: Int) {
+        guard let host else { return }
+        guard host.captureHotkey({ [weak self] code in self?.captured(code) }) else {
+            hotkeyHint.stringValue = "请先在「系统设置 › 隐私与安全性 › 辅助功能」打开 NB 输入法"
+            hotkeyHint.textColor = .systemOrange
+            hotkeyHintBox.isHidden = false
+            return
+        }
+        recordingSlot = slot
+        caps[slot].recording = true
+        caps[slot].text = "按下新键…"
+        caps[slot].alphaValue = 1
+        hotkeyHint.stringValue = "按下键盘按键或鼠标侧键；按 Esc 取消"
+        hotkeyHint.textColor = UI.mutedInk
+        hotkeyHintBox.isHidden = false
+        refreshHotkeys()
+    }
+
+    private func captured(_ code: UInt16?) {
+        guard let slot = recordingSlot else { return }
+        recordingSlot = nil
+        if let code {
+            let other = slot == 0 ? Settings.current.hotkeyCode2 : Settings.current.hotkeyCode
+            if code == other {
+                hotkeyHint.stringValue = "\(Hotkey.keyName(code)) 已经是另一个快捷键了，请换一个"
+                hotkeyHint.textColor = .systemRed
+                hotkeyHintBox.isHidden = false
+                NSSound.beep()
+                refreshHotkeys()
+                return
+            }
+            if slot == 0 { Settings.current.hotkeyCode = code } else { Settings.current.hotkeyCode2 = code }
+            hotkeyHint.stringValue = "已设为 \(Hotkey.keyName(code))"
+            hotkeyHint.textColor = UI.mutedInk
+            hotkeyHintBox.isHidden = false
+        } else {
+            hotkeyHintBox.isHidden = true
+        }
+        refreshHotkeys()
     }
 }
 
@@ -505,17 +594,18 @@ final class PolishPane: Pane {
 final class HistoryPane: Pane, NSTableViewDataSource, NSTableViewDelegate {
     private let table = NSTableView()
     private let search = NSSearchField()
-    private let empty = UI.label("还没有记录", color: .tertiaryLabelColor)
+    private let empty = UI.label("还没有记录", color: UI.subtleInk)
     private var rows: [HistoryEntry] = []
 
     override func build() {
-        search.placeholderString = "搜索"
-        search.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        search.placeholderString = "搜索历史记录"
+        search.widthAnchor.constraint(equalToConstant: 240).isActive = true
         search.onAction { [weak self] _ in self?.reload() }
         let clear = UI.button("清空历史") { [weak self] in self?.confirmClear() }
+        clear.controlSize = .small
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        add(UI.hstack([search, spacer, clear], spacing: 8), after: 10)
+        add(UI.hstack([search, spacer, clear], spacing: 8), after: 12)
 
         let col = NSTableColumn(identifier: .init("c"))
         table.addTableColumn(col)
@@ -532,14 +622,15 @@ final class HistoryPane: Pane, NSTableViewDataSource, NSTableViewDelegate {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        scroll.heightAnchor.constraint(equalToConstant: 300).isActive = true
+        scroll.scrollerStyle = .overlay
+        scroll.heightAnchor.constraint(equalToConstant: 382).isActive = true
         let group = GroupView([scroll])
         empty.translatesAutoresizingMaskIntoConstraints = false
         group.addSubview(empty)
         empty.centerXAnchor.constraint(equalTo: group.centerXAnchor).isActive = true
         empty.centerYAnchor.constraint(equalTo: group.centerYAnchor).isActive = true
         add(group, after: 10)
-        add(UI.footnote("保留最近 \(History.limit) 条，最近 \(Recordings.limit) 条可以回听录音。都只存在这台 Mac 上。"))
+        add(UI.footnote("保留最近 \(History.limit) 条记录与 \(Recordings.limit) 段录音，仅存本机。手动改过的句子会自动供 Agent 调优分析。", width: SettingsWindow.inner - 4), after: 0)
         reload()
         NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in self?.reload() }
     }
@@ -547,7 +638,7 @@ final class HistoryPane: Pane, NSTableViewDataSource, NSTableViewDelegate {
     private func reload() {
         let q = search.stringValue.trimmingCharacters(in: .whitespaces)
         rows = q.isEmpty ? History.items : History.items.filter { $0.text.localizedCaseInsensitiveContains(q) || $0.app.localizedCaseInsensitiveContains(q) }
-        empty.stringValue = q.isEmpty ? "还没有记录" : "没找到"
+        empty.stringValue = q.isEmpty ? "还没有记录" : "没找到匹配记录"
         empty.isHidden = !rows.isEmpty
         table.reloadData()
     }
@@ -556,7 +647,7 @@ final class HistoryPane: Pane, NSTableViewDataSource, NSTableViewDelegate {
         guard !History.items.isEmpty, let w = view.window else { return }
         let a = NSAlert()
         a.messageText = "清空全部 \(History.items.count) 条识别历史？"
-        a.informativeText = "清空后找不回来。"
+        a.informativeText = "清空后无法恢复。"
         a.addButton(withTitle: "清空")
         a.addButton(withTitle: "取消")
         a.buttons[0].hasDestructiveAction = true
@@ -577,7 +668,6 @@ final class HistoryPane: Pane, NSTableViewDataSource, NSTableViewDelegate {
 }
 
 private final class HistoryCell: NSTableCellView {
-    /// 鼠标移上去才露出来的按钮：回听（录音还在的话）、复制
     let buttons: [NSButton]
     private static var player: (name: String, sound: NSSound)?
 
@@ -585,7 +675,6 @@ private final class HistoryCell: NSTableCellView {
         var bs = [UI.button("复制") { Paster.copy(e.text) }]
         if let name = e.audio, FileManager.default.fileExists(atPath: Recordings.url(name).path) {
             bs.insert(UI.button("回听") {
-                // 正在放的这段再点一下就停
                 let stopOnly = Self.player?.name == name && Self.player?.sound.isPlaying == true
                 Self.player?.sound.stop()
                 Self.player = nil
@@ -596,28 +685,28 @@ private final class HistoryCell: NSTableCellView {
         }
         buttons = bs
         super.init(frame: .zero)
-        let text = UI.wrapping(e.text, size: 13, color: .labelColor, width: width - 180)
+        let text = UI.wrapping(e.text, size: 13, color: UI.titleInk, width: width - 160)
         text.isSelectable = true
         var meta = History.when(e.date) + " · " + String(format: "%.1f 秒", e.seconds)
         if !e.app.isEmpty { meta += " · " + e.app }
         var lines: [NSView] = [text]
         if let edited = e.edited {
-            // 输入以后在输入框里被改成了这样
-            let after = UI.wrapping("改成了：" + (edited.isEmpty ? "（删掉了）" : edited), size: 12, color: .secondaryLabelColor, width: width - 180)
+            let after = UI.wrapping("改成了：" + (edited.isEmpty ? "（已删除）" : edited), size: 12, color: UI.mutedInk, width: width - 160)
             after.isSelectable = true
             lines.append(after)
+            meta += " · 已改字"
         }
-        lines.append(UI.label(meta, size: 11, color: .tertiaryLabelColor))
-        let left = UI.vstack(lines, spacing: 2)
+        lines.append(UI.label(meta, size: 11, color: UI.subtleInk))
+        let left = UI.vstack(lines, spacing: 2.5)
         for b in buttons {
-            b.controlSize = .regular
+            b.controlSize = .small
             b.alphaValue = 0
         }
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let h = NSStackView(views: [left, spacer] + buttons)
         h.alignment = .top
-        h.edgeInsets = NSEdgeInsets(top: 9, left: 14, bottom: 9, right: 14)
+        h.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
         h.translatesAutoresizingMaskIntoConstraints = false
         addSubview(h)
         NSLayoutConstraint.activate([
@@ -629,7 +718,6 @@ private final class HistoryCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// 鼠标移上去才露出「回听」「复制」；行与行之间一条细线
 private final class HistoryRowView: NSTableRowView {
     var last = false
 
@@ -645,19 +733,21 @@ private final class HistoryRowView: NSTableRowView {
 
     override func drawBackground(in dirtyRect: NSRect) {
         guard !last else { return }
-        NSColor.separatorColor.setFill()
-        NSRect(x: 14, y: bounds.maxY - 1, width: bounds.width - 28, height: 1 / (window?.backingScaleFactor ?? 2)).fill()
+        UI.rowDivider.setFill()
+        NSRect(x: 16, y: bounds.maxY - 1, width: bounds.width - 32, height: 1 / (window?.backingScaleFactor ?? 2)).fill()
     }
 }
 
-// MARK: - 识别服务
+// MARK: - 服务
 
-final class ConnPane: Pane {
+final class ServicePane: Pane {
+    override var scrollsContent: Bool { true }
+
     private weak var host: SettingsHost?
     private let badge = NSImageView()
     private let badgeBG = NSView()
-    private let titleLabel = UI.label("", weight: .semibold)
-    private let sub = UI.label("", size: 12, color: .secondaryLabelColor)
+    private let titleLabel = UI.label("", size: 13.5, weight: .semibold, color: UI.titleInk)
+    private let sub = UI.label("", size: 12, color: UI.mutedInk)
     private var sshRows: [NSView] = []
 
     init(host: SettingsHost) {
@@ -669,32 +759,33 @@ final class ConnPane: Pane {
 
     override func build() {
         badgeBG.wantsLayer = true
-        badgeBG.layer?.cornerRadius = 10
+        badgeBG.layer?.cornerRadius = 9
         badgeBG.translatesAutoresizingMaskIntoConstraints = false
         badge.translatesAutoresizingMaskIntoConstraints = false
         badgeBG.addSubview(badge)
         NSLayoutConstraint.activate([
-            badgeBG.widthAnchor.constraint(equalToConstant: 40), badgeBG.heightAnchor.constraint(equalToConstant: 40),
+            badgeBG.widthAnchor.constraint(equalToConstant: 36), badgeBG.heightAnchor.constraint(equalToConstant: 36),
             badge.centerXAnchor.constraint(equalTo: badgeBG.centerXAnchor), badge.centerYAnchor.constraint(equalTo: badgeBG.centerYAnchor),
         ])
-        let test = UI.button("测试一下") { [weak self] in
-            self?.sub.stringValue = "正在测…"
+        let test = UI.button("测试连接") { [weak self] in
+            self?.sub.stringValue = "正在检测…"
             self?.host?.testConnection { _ in self?.refresh() }
         }
+        test.controlSize = .small
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let card = UI.hstack([badgeBG, UI.vstack([titleLabel, sub], spacing: 2), spacer, test], spacing: 14)
-        card.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
-        add(GroupView([card]))
+        let card = UI.hstack([badgeBG, UI.vstack([titleLabel, sub], spacing: 2), spacer, test], spacing: 12)
+        card.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        add(GroupView([card]), after: 18)
 
         let s = Settings.current
-        add(UI.sectionTitle("连接方式"), after: 6)
+        add(UI.sectionTitle("识别服务"), after: 8)
         let viaSSH = !s.tunnelHost.isEmpty
         let sshHost = field(viaSSH ? s.tunnelHost : "winrig") { Settings.current.tunnelHost = $0 }
-        let host = field(s.serverHost) { Settings.current.serverHost = $0 }
+        let hostField = field(s.serverHost) { Settings.current.serverHost = $0 }
         let port = field(String(s.serverPort)) { if let p = Int($0) { Settings.current.serverPort = p } }
-        let sshRow = UI.row("SSH 主机", "~/.ssh/config 里的名字，要能免密登录", sshHost)
-        let hostRow = UI.row("服务器", nil, host)
+        let sshRow = UI.row("SSH 主机", "~/.ssh/config 中的主机名（需免密登录）", sshHost, detailWidth: 270)
+        let hostRow = UI.row("服务器", nil, hostField)
         sshRows = [sshRow]
         let mode = UI.segmented(["SSH 隧道", "局域网直连"], selected: viaSSH ? 0 : 1) { [weak self] i in
             Settings.current.tunnelHost = i == 0 ? (sshHost.stringValue.isEmpty ? "winrig" : sshHost.stringValue) : ""
@@ -702,10 +793,31 @@ final class ConnPane: Pane {
         }
         sshRow.isHidden = !viaSSH
         add(GroupView([
-            UI.row("方式", "SSH 隧道不用在 ITX 上开防火墙；局域网直连要服务端对局域网开放", mode),
+            UI.row("连接方式", "SSH 隧道无需开放防火墙，切换网络自动重连", mode, detailWidth: 265),
             sshRow, hostRow, UI.row("端口", nil, port),
-        ]), after: 10)
-        add(UI.footnote("识别在你自己的 ITX 上完成，录音不经过别人的服务器。走 SSH 隧道时在外面也能用：ssh 按 ~/.ssh/config 选局域网还是公网入口，换了网络会自动重连。"))
+        ]), after: 18)
+
+        add(UI.sectionTitle("关于与数据"), after: 8)
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2"
+        let meta = UI.vstack([
+            UI.label("NB 输入法 \(v)", size: 13, weight: .semibold, color: UI.titleInk),
+            UI.label("Newbase Lab · CapsWriter 2.6 · 隐私本地流转", size: 11.5, color: UI.mutedInk),
+        ], spacing: 2)
+        let aboutGap = NSView()
+        aboutGap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let actions = UI.hstack([
+            UI.button("日志") { NSWorkspace.shared.open(Log.url) },
+            UI.button("配置") { NSWorkspace.shared.open(Settings.configURL) },
+            UI.button("目录") { NSWorkspace.shared.open(Settings.dir) },
+        ], spacing: 6)
+        actions.arrangedSubviews.compactMap { $0 as? NSButton }.forEach { $0.controlSize = .small }
+        let aboutRow = UI.hstack([icon, meta, aboutGap, actions], spacing: 12)
+        aboutRow.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        add(GroupView([aboutRow]), after: 0)
+
         refresh()
         NotificationCenter.default.addObserver(forName: .connectionChanged, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
     }
@@ -721,7 +833,7 @@ final class ConnPane: Pane {
         t.alignment = .right
         t.bezelStyle = .roundedBezel
         t.controlSize = .regular
-        t.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        t.widthAnchor.constraint(equalToConstant: 162).isActive = true
         t.cell?.sendsActionOnEndEditing = true
         t.onAction { c in
             let v = (c as! NSTextField).stringValue.trimmingCharacters(in: .whitespaces)
@@ -735,43 +847,17 @@ final class ConnPane: Pane {
         let ok = host.isConnected
         let sym = ok ? "checkmark" : "exclamationmark"
         badge.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 17, weight: .bold))
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .bold))
         badge.contentTintColor = ok ? NSColor(hex: 0x16a34a) : UI.orange
-        badgeBG.layer?.backgroundColor = (ok ? UI.green : UI.orange).withAlphaComponent(0.15).cgColor
+        badgeBG.layer?.backgroundColor = (ok ? UI.green : UI.orange).withAlphaComponent(0.14).cgColor
         titleLabel.stringValue = ok ? "已连接 ITX" : "连不上 ITX"
         if ok {
             let ms = host.latency.map { "延迟 \(Int($0.rounded())) 毫秒 · " } ?? ""
-            sub.stringValue = ms + "模型 Qwen3-ASR-1.7B · 显卡加速"
+            sub.stringValue = ms + "Qwen3-ASR-1.7B · 显卡加速"
         } else {
             sub.stringValue = host.needsLocalNetwork
-                ? "要在「系统设置 › 隐私与安全性 › 本地网络」里打开 NB 输入法"
-                : "正在重试；看看 ITX 开着没有、网络通不通"
+                ? "请在「系统设置 › 隐私与安全性 › 本地网络」打开 NB 输入法"
+                : "正在重试；请检查 ITX 电源与网络"
         }
-    }
-}
-
-// MARK: - 关于
-
-final class AboutPane: Pane {
-    override func build() {
-        let icon = NSImageView(image: NSApp.applicationIconImage)
-        icon.widthAnchor.constraint(equalToConstant: 88).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 88).isActive = true
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2"
-        let buttons = UI.hstack([
-            UI.button("查看日志") { NSWorkspace.shared.open(Log.url) },
-            UI.button("打开数据文件夹") { NSWorkspace.shared.open(Settings.dir) },
-        ], spacing: 8)
-        let hero = UI.vstack([
-            icon,
-            UI.label("NB 输入法", size: 17, weight: .semibold),
-            UI.label("版本 \(v) · 识别服务 CapsWriter 2.6", color: .secondaryLabelColor),
-            UI.label("Newbase Lab", size: 12, color: .tertiaryLabelColor),
-            buttons,
-        ], spacing: 10, align: .centerX)
-        hero.setCustomSpacing(6, after: hero.arrangedSubviews[1])
-        hero.setCustomSpacing(16, after: hero.arrangedSubviews[3])
-        hero.edgeInsets = NSEdgeInsets(top: 60, left: 0, bottom: 0, right: 0)
-        add(hero)
     }
 }
