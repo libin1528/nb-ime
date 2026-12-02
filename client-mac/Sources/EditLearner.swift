@@ -1,0 +1,142 @@
+// 从本地 edits/edits.jsonl 自动发现反复手动修改的词对，在热词页顶部给出非打扰式建议。
+import Foundation
+
+enum EditLearner {
+    struct Suggestion: Equatable {
+        let wrong: String
+        let right: String
+        let count: Int
+        var key: String { "\(wrong.lowercased())=>\(right)" }
+        var ruleLine: String { "\(wrong)=\(right)" }
+    }
+
+    private static let stopHan = Set("的了是在把和也都就这那呢吗吧啊哦嗯呃与及或并被让给对从到向为有没不很更最")
+    private static let sentenceBreaks = CharacterSet(charactersIn: "。！？!?；;\r\n")
+    private static let trimChars = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,、。！？!?；;：:\"'“”‘’()（）[]【】"))
+    static var ignoredURL: URL { Settings.dir.appendingPathComponent("ignored-suggestions.json") }
+
+    /// 从一次「输入 typed → 修改后 final」中提取局部词级纠错；整句重写或标点微调返回 nil。
+    static func extractCorrection(typed: String, final: String) -> (wrong: String, right: String)? {
+        let a = Array(typed.trimmingCharacters(in: .whitespacesAndNewlines))
+        let b = Array(final.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !a.isEmpty, !b.isEmpty, a != b else { return nil }
+
+        var p = 0
+        while p < a.count, p < b.count, a[p] == b[p] { p += 1 }
+        var sa = a.count, sb = b.count
+        while sa > p, sb > p, a[sa - 1] == b[sb - 1] { sa -= 1; sb -= 1 }
+
+        // 若 diff 落在英文/数字词中间（如 Clochat → ClawChat 拆成 lo → lawC），扩到完整 ASCII 词边界。
+        func isASCIIWord(_ c: Character) -> Bool {
+            c.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-") }
+        }
+        while p > 0, (p < a.count && isASCIIWord(a[p]) || p < b.count && isASCIIWord(b[p]) || isASCIIWord(a[p - 1])) && isASCIIWord(a[p - 1]) {
+            p -= 1
+        }
+        while sa < a.count, sb < b.count, isASCIIWord(a[sa]) && isASCIIWord(b[sb]) {
+            sa += 1; sb += 1
+        }
+
+        // 单汉字替换（如 登塔 → 灯塔 只差「登/灯」）：向相邻非虚词汉字扩一字，满足替换规则「至少两字」。
+        func isContentHan(_ c: Character) -> Bool {
+            c.unicodeScalars.allSatisfy { (0x4E00...0x9FFF).contains($0.value) } && !stopHan.contains(c)
+        }
+        if sa - p == 1, sb - p == 1, isContentHan(a[p]), isContentHan(b[p]) {
+            if sa < a.count, sb < b.count, a[sa] == b[sb], isContentHan(a[sa]) {
+                sa += 1; sb += 1
+            } else if p > 0, isContentHan(a[p - 1]) {
+                p -= 1
+            }
+        }
+
+        let wrong = String(a[p..<sa]).trimmingCharacters(in: trimChars)
+        let right = String(b[p..<sb]).trimmingCharacters(in: trimChars)
+        guard wrong.count >= 2, wrong.count <= 12,
+              right.count >= 2, right.count <= 20,
+              wrong != right else { return nil }
+        if wrong.rangeOfCharacter(from: sentenceBreaks) != nil || right.rangeOfCharacter(from: sentenceBreaks) != nil { return nil }
+        if wrong.filter({ $0 == " " }).count > 2 || right.filter({ $0 == " " }).count > 2 { return nil }
+        // 整句超过大半都被改写（且不是短中文词换成较长英文术语）时，更可能是重新组织语言而不是局部错词。
+        if a.count >= 8, b.count >= 8, min(wrong.count, right.count) >= 4,
+           Double(wrong.count) / Double(a.count) > 0.65, Double(right.count) / Double(b.count) > 0.65 {
+            return nil
+        }
+        return (wrong, right)
+    }
+
+    /// 统计 JSONL 文本中的高频局部纠错，过滤已有热词/替换规则与用户忽略项。
+    static func suggestions(jsonl: String, existingLines: [String], ignored: Set<String> = [],
+                            minCount: Int = 2, limit: Int = 5) -> [Suggestion] {
+        var counts: [String: (wrong: String, right: String, count: Int)] = [:]
+        for line in jsonl.split(whereSeparator: \.isNewline) {
+            guard let row = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  row["changed"] as? Bool == true,
+                  let typed = row["typed"] as? String,
+                  let final = row["final"] as? String,
+                  let pair = extractCorrection(typed: typed, final: final) else { continue }
+            let key = "\(pair.wrong.lowercased())=>\(pair.right)"
+            if var existing = counts[key] {
+                existing.count += 1
+                counts[key] = existing
+            } else {
+                counts[key] = (pair.wrong, pair.right, 1)
+            }
+        }
+
+        let rules = existingLines.compactMap(ReplaceRule.parse)
+        let coveredPairs = Set(rules.flatMap { r in r.from.map { "\($0.lowercased())=>\(r.to)" } })
+        let exactWords = Set(existingLines.filter { !ReplaceRule.isRule($0) })
+
+        return counts.values
+            .filter { item in
+                guard item.count >= minCount else { return false }
+                let key = "\(item.wrong.lowercased())=>\(item.right)"
+                if ignored.contains(key) || coveredPairs.contains(key) { return false }
+                if item.wrong.lowercased() == item.right.lowercased(), exactWords.contains(item.right) { return false }
+                return true
+            }
+            .map { Suggestion(wrong: $0.wrong, right: $0.right, count: $0.count) }
+            .sorted { a, b in
+                if a.count != b.count { return a.count > b.count }
+                return a.right.count > b.right.count
+            }
+            .prefix(limit)
+            .map { $0 }
+    }
+
+    /// 将「wrong=right」合并进现有热词行：若已有指向同一 `right` 的替换规则，直接追加到左侧。
+    static func mergeRule(wrong: String, right: String, into lines: [String]) -> (lines: [String], added: String) {
+        var out = lines
+        for (i, line) in out.enumerated() {
+            guard let rule = ReplaceRule.parse(line), !rule.isPronunciationAlias, rule.to == right else { continue }
+            if rule.from.contains(where: { $0.caseInsensitiveCompare(wrong) == .orderedSame }) {
+                return (out, line)
+            }
+            let merged = (rule.from + [wrong]).joined(separator: "、") + "=" + right
+            out[i] = merged
+            return (out, merged)
+        }
+        let line = "\(wrong)=\(right)"
+        out.append(line)
+        return (out, line)
+    }
+
+    static func loadSuggestions(minCount: Int = 2) -> [Suggestion] {
+        guard let text = try? String(contentsOf: EditLog.url, encoding: .utf8) else { return [] }
+        return suggestions(jsonl: text, existingLines: Settings.hotwordLines(), ignored: loadIgnored(), minCount: minCount)
+    }
+
+    static func loadIgnored() -> Set<String> {
+        guard let data = try? Data(contentsOf: ignoredURL),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [String] else { return [] }
+        return Set(arr)
+    }
+
+    static func ignore(_ suggestion: Suggestion) {
+        var set = loadIgnored()
+        set.insert(suggestion.key)
+        if let data = try? JSONSerialization.data(withJSONObject: Array(set).sorted(), options: [.prettyPrinted]) {
+            try? data.write(to: ignoredURL, options: .atomic)
+        }
+    }
+}

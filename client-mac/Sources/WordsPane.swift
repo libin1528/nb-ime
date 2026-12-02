@@ -470,11 +470,17 @@ private final class LineRuler: NSRulerView {
 final class WordsPane: Pane, NSTextViewDelegate {
     static let lineSpacing: CGFloat = 4
     private static let areaH: CGFloat = 372
+    private static let areaHWithBanner: CGFloat = 326
 
     private let list = WordsList()
     private let listScroll = NSScrollView()
     private let text = NSTextView()
     private let textScroll = NSScrollView()
+    private var listHeight: NSLayoutConstraint?
+    private var textHeight: NSLayoutConstraint?
+    private let banner = NSView()
+    private let bannerLabel = UI.label("", size: 12, color: .labelColor)
+    private var suggestions: [EditLearner.Suggestion] = []
     private var ruler: LineRuler!
     private let count = UI.label("", size: 12, color: .secondaryLabelColor)
     private let saved = UI.label("改完自动保存", size: 12, color: .tertiaryLabelColor)
@@ -496,13 +502,16 @@ final class WordsPane: Pane, NSTextViewDelegate {
         let seg = UI.segmented(["列表", "文本"], selected: 0) { [weak self] in self?.showText($0 == 1) }
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        add(UI.hstack([NSTextField(labelWithAttributedString: intro), spacer, seg], spacing: 12), after: 14)
+        add(UI.hstack([NSTextField(labelWithAttributedString: intro), spacer, seg], spacing: 12), after: 10)
+        buildSuggestionBanner()
+        add(banner, after: 10)
 
         listScroll.drawsBackground = false
         listScroll.hasVerticalScroller = true
         listScroll.autohidesScrollers = true
         listScroll.scrollerStyle = .overlay
-        listScroll.heightAnchor.constraint(equalToConstant: Self.areaH).isActive = true
+        listHeight = listScroll.heightAnchor.constraint(equalToConstant: Self.areaH)
+        listHeight?.isActive = true
         list.frame = NSRect(x: 0, y: 0, width: SettingsWindow.inner, height: Self.areaH)
         list.overlay = view
         list.onChange = { [weak self] in self?.store($0) }
@@ -513,7 +522,8 @@ final class WordsPane: Pane, NSTextViewDelegate {
         textScroll.hasVerticalScroller = true
         textScroll.autohidesScrollers = true
         textScroll.borderType = .bezelBorder
-        textScroll.heightAnchor.constraint(equalToConstant: Self.areaH).isActive = true
+        textHeight = textScroll.heightAnchor.constraint(equalToConstant: Self.areaH)
+        textHeight?.isActive = true
         text.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         text.textContainerInset = NSSize(width: 6, height: 8)
         text.isRichText = false
@@ -561,6 +571,11 @@ final class WordsPane: Pane, NSTextViewDelegate {
         return p
     }()
 
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        refreshSuggestions()
+    }
+
     private func reload() {
         let lines = Settings.hotwordLines()
         list.lines = lines
@@ -570,6 +585,86 @@ final class WordsPane: Pane, NSTextViewDelegate {
             paint()
         }
         count.attributedStringValue = Self.summary(lines)
+        refreshSuggestions()
+    }
+
+    private func buildSuggestionBanner() {
+        banner.wantsLayer = true
+        banner.layer?.backgroundColor = UI.dynamic(light: NSColor(hex: 0xf0f8f2), dark: NSColor(hex: 0x30d158, alpha: 0.12)).cgColor
+        banner.layer?.borderColor = UI.dynamic(light: NSColor(hex: 0xcbe8d1), dark: NSColor(hex: 0x30d158, alpha: 0.30)).cgColor
+        banner.layer?.borderWidth = 1
+        banner.layer?.cornerRadius = 8
+        bannerLabel.lineBreakMode = .byTruncatingTail
+        bannerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let addRule = UI.button("加为替换") { [weak self] in self?.acceptSuggestion(asRule: true) }
+        let addWord = UI.button("加为热词") { [weak self] in self?.acceptSuggestion(asRule: false) }
+        let dismiss = UI.button("忽略") { [weak self] in self?.ignoreSuggestion() }
+        for b in [addRule, addWord, dismiss] { b.controlSize = .small }
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = UI.hstack([bannerLabel, gap, addRule, addWord, dismiss], spacing: 6)
+        row.edgeInsets = NSEdgeInsets(top: 7, left: 12, bottom: 7, right: 10)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        banner.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: banner.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: banner.trailingAnchor),
+            row.topAnchor.constraint(equalTo: banner.topAnchor),
+            row.bottomAnchor.constraint(equalTo: banner.bottomAnchor),
+        ])
+        banner.isHidden = true
+    }
+
+    private func refreshSuggestions() {
+        suggestions = EditLearner.loadSuggestions()
+        guard let first = suggestions.first else {
+            banner.isHidden = true
+            listHeight?.constant = Self.areaH
+            textHeight?.constant = Self.areaH
+            return
+        }
+        let more = suggestions.count > 1 ? "（共 \(suggestions.count) 条）" : ""
+        let attr = NSMutableAttributedString(
+            string: "改字记录发现\(more)：",
+            attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor]
+        )
+        attr.append(NSAttributedString(string: first.wrong, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: HotwordStyle.wrong]))
+        attr.append(NSAttributedString(string: " → ", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.tertiaryLabelColor]))
+        attr.append(NSAttributedString(string: first.right, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold), .foregroundColor: HotwordStyle.right]))
+        attr.append(NSAttributedString(string: "（\(first.count) 次）", attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: NSColor.tertiaryLabelColor]))
+        bannerLabel.attributedStringValue = attr
+        banner.isHidden = false
+        listHeight?.constant = Self.areaHWithBanner
+        textHeight?.constant = Self.areaHWithBanner
+    }
+
+    private func acceptSuggestion(asRule: Bool) {
+        guard let first = suggestions.first else { return }
+        if !textScroll.isHidden { flushText() } else { list.finish(keep: true, reopen: false) }
+        var lines = Settings.hotwordLines()
+        let added: String
+        if asRule {
+            let res = EditLearner.mergeRule(wrong: first.wrong, right: first.right, into: lines)
+            lines = res.lines
+            added = res.added
+        } else {
+            added = first.right
+            if !lines.contains(added) { lines.append(added) }
+        }
+        store(lines)
+        list.lines = lines
+        list.render(flash: added)
+        if !textScroll.isHidden {
+            text.string = lines.joined(separator: "\n")
+            paint()
+        }
+        refreshSuggestions()
+    }
+
+    private func ignoreSuggestion() {
+        guard let first = suggestions.first else { return }
+        EditLearner.ignore(first)
+        refreshSuggestions()
     }
 
     private func showText(_ on: Bool) {

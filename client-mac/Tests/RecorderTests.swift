@@ -242,6 +242,32 @@ final class RecorderHarness {
             h.notifications.post(name: .inputDevicesChanged, object: nil); h.recorder.stop(); h.clock.advance(5)
             check(!h.recorder.running && h.engines.allSatisfy { !$0.isRunning }, "设备通知排队后松开不能再次开麦")
         }
+        do {
+            check(!Recorder.shouldWarnSilenceOnRelease(holdSeconds: 0.35, holdThreshold: 0.3, warnedDuringHold: false),
+                  "刚过起录时长的短按误触不弹无声/切换麦克风提醒")
+            check(!Recorder.shouldWarnSilenceOnRelease(holdSeconds: 1.4, holdThreshold: 0.3, warnedDuringHold: false),
+                  "按压不足 1.5 秒且未触发按住提醒时不弹切换麦克风提醒")
+            check(Recorder.shouldWarnSilenceOnRelease(holdSeconds: 1.5, holdThreshold: 0.3, warnedDuringHold: false),
+                  "按压达到 1.5 秒仍全程无声时弹出提醒")
+            check(!Recorder.shouldWarnSilenceOnRelease(holdSeconds: 1.5, holdThreshold: 0.6, warnedDuringHold: false),
+                  "起录阈值较高时按有效听写时长判断，不提前误报")
+            check(Recorder.shouldWarnSilenceOnRelease(holdSeconds: 1.8, holdThreshold: 0.6, warnedDuringHold: false),
+                  "起录阈值较高且有效听写满 1.2 秒后正常提醒")
+            check(Recorder.shouldWarnSilenceOnRelease(holdSeconds: 1.3, holdThreshold: 0.3, warnedDuringHold: true),
+                  "按住期间已弹出静音提醒的连续无声，松手后保留切换入口")
+
+            let h = RecorderHarness()
+            var warnings: [String] = []
+            h.recorder.onSilence = { warnings.append($0.uid) }
+            try h.start(); h.recorder.monitorSilence(); h.quietTicks(3)
+            h.recorder.finish(); h.recorder.stop()
+            try h.start(); h.recorder.monitorSilence(); h.quietTicks(5)
+            check(warnings.isEmpty, "短按无声误触不缩短下一次的静音提醒等待时间")
+            h.recorder.finish(); h.recorder.stop()
+            try h.start(); h.recorder.monitorSilence(); h.quietTicks(4)
+            check(warnings == ["one"], "较长按压无声（满 1.2 秒）才计入连续静音，下次 1 秒即提醒")
+            h.recorder.stop()
+        }
         print("Recorder: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

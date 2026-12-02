@@ -2,6 +2,12 @@
 import Cocoa
 
 final class MicrophoneCapture {
+    enum StartupState: String {
+        case queued = "等待录音队列"
+        case opening = "正在打开麦克风"
+        case opened = "录音引擎已启动"
+    }
+
     private final class Request {
         private let lock = NSLock()
         private var open = true
@@ -17,6 +23,7 @@ final class MicrophoneCapture {
     private let queue = DispatchQueue(label: "NBIME.microphone", qos: .userInitiated)
     private var recorder: Recorder?
     private var request = Request()
+    private(set) var startupState: StartupState = .queued
     private(set) var input: InputDevice?
     private(set) var warnedAboutSilence = false
     var onSamples: (([Float]) -> Void)?
@@ -53,10 +60,15 @@ final class MicrophoneCapture {
         request.release()
         let token = Request()
         request = token
+        startupState = .queued
         warnedAboutSilence = false
         let uid = Settings.current.micUID
         queue.async { [weak self] in
             guard token.mayOpen else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.request === token else { return }
+                self.startupState = .opening
+            }
             recorder.preferredUID = uid
             recorder.mayOpen = { token.mayOpen }
             recorder.onSamples = { [weak self] samples in
@@ -78,7 +90,13 @@ final class MicrophoneCapture {
                     self.onFailure?(error)
                 }
             }
-            do { try recorder.start() }
+            do {
+                try recorder.start()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.request === token else { return }
+                    self.startupState = .opened
+                }
+            }
             catch { recorder.onFailure?(error) }
         }
     }

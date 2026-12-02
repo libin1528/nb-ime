@@ -38,6 +38,15 @@ final class Recorder {
     var onFailure: ((Error) -> Void)?
     static let noDataTimeout: TimeInterval = 1
     static let recoveryLimit = 2
+    static let releaseSilenceMinHold: TimeInterval = 1.5
+    static let releaseSilenceMinListening: TimeInterval = 1.2
+
+    /// 松开后全程无声时，按压足够久（或按住期间已触发静音提醒）才提示没听到声音 / 切换麦克风，避免短按误触弹出提醒。
+    static func shouldWarnSilenceOnRelease(holdSeconds: TimeInterval,
+                                           holdThreshold: TimeInterval,
+                                           warnedDuringHold: Bool) -> Bool {
+        warnedDuringHold || holdSeconds >= max(releaseSilenceMinHold, holdThreshold + releaseSilenceMinListening)
+    }
 
     init(makeEngine: @escaping () -> RecordingEngine = { SystemRecordingEngine() },
          currentDevice: @escaping (String) -> InputDevice? = InputDevices.current,
@@ -229,7 +238,10 @@ final class Recorder {
 
     /// 松开后只收尾音，后台不再开新引擎。
     func finish() {
-        if listeningSince != nil, !heardSignal { priorSilentUID = input?.uid }
+        if let since = listeningSince, !heardSignal,
+           warnedAboutSilence || now() - since >= Self.releaseSilenceMinListening {
+            priorSilentUID = input?.uid
+        }
         listeningSince = nil
         recoveryAllowed = false
     }

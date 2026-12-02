@@ -9,14 +9,20 @@ import Foundation
         if value() { passed += 1 } else { failed += 1; print("FAIL: \(name)") }
     }
     static func shortSentenceTests() {
-        let body = "请帮忙确认今晚发布任务已经结束" // 15 个汉字
+        let body = "请帮忙确认今晚发布任务已经全部顺利完成并归档" // 22 个汉字
         for tail in ["。", "？", "！", "?", "!"] {
-            check(Polish.canSkipModel(String(body.dropLast()) + tail), "含句末标点共 15 字可直出")
-            check(!Polish.canSkipModel(body + tail), "含句末标点共 16 字继续润色")
+            check(Polish.canSkipModel(String(body.dropLast()) + tail), "纯中文单句含句末标点共 22 字可直出")
+            check(!Polish.canSkipModel(body + tail), "纯中文单句含句末标点共 23 字继续润色")
         }
-        for text in ["请确认明天上线", "请确认，明天上线。", "请确认明天上线？！", "请确认明天上线。\n",
+        check(Polish.canSkipModel("请帮忙确认一下，明天上午准时上线。"), "干净两小句（含 1 个逗号，≤25 字）可直出")
+        check(!Polish.canSkipModel("请帮忙确认一下今晚的所有变更，明天上午我们再准时上线。"), "两小句超过 25 字继续润色")
+        check(!Polish.canSkipModel("先检查配置，再跑测试，最后上线。"), "三个及以上分句继续润色")
+        check(!Polish.canSkipModel("帮我查一下怎么处理。"), "带疑问线索却以句号结尾时交给模型补问号")
+        check(Polish.canSkipModel("帮我查一下怎么处理？"), "已有问号的干净短问句可直出")
+        for text in ["请确认明天上线", "请确认明天上线？！", "请确认明天上线。\n",
                      "请确认 P0 上线。", "请确认明天的3项。", "请确认 明天上线。", "准备工作做完了呢？",
-                     "请看看明天的日程。", "需要研究研究方案。", "先检查配置检查配置。"] {
+                     "请看看明天的日程。", "需要研究研究方案。", "先检查配置检查配置。",
+                     "周三不对周四上线。", "第一项明天完成。"] {
             check(!Polish.canSkipModel(text), "需模型处理：\(text)")
         }
         for opener in ["所以", "但是", "不过", "这样", "那么", "那", "的", "对了", "哇", "就是说"] {
@@ -168,6 +174,14 @@ import Foundation
         let cloud = "我们把这个项目部署在 Cloud 服务上面，接下来要检查配置、日志、权限和网络连接，确认每一个入口都可以正常使用。"
         check(Polish.problem(raw: cloud, out: cloud.replacingOccurrences(of: "Cloud", with: "Claude"), clean: .mid, hotwords: withClaude) != nil, "长句允许补字也不能把 Cloud 换成 Claude")
         check(Polish.problem(raw: "Claw 项目和 Claw 工具都要保留。", out: "Claw 项目和工具都要保留。", clean: .strong, hotwords: withClaude) != nil, "另一处 Claw 不能掩盖这一次被删")
+
+        let baseMsgs = Polish.messages("看看 AppController 的问题", clean: .mid, format: .mid, hotwords: words)
+        let codeMsgs = Polish.messages("看看 AppController 的问题", clean: .mid, format: .mid, hotwords: words, sceneHint: InputContext.Scene.code.polishHint)
+        check(Array(baseMsgs.dropLast()) == Array(codeMsgs.dropLast()), "场景提示不改动 system 和 few-shot 前缀，保持 cache_prompt 命中")
+        check(codeMsgs.last?["content"]?.contains("<场景>") == true, "场景提示放在最后一条 user 消息中")
+        check(Polish.tidy("<场景>代码</场景>\n<原文>看看 AppController</原文>", raw: "看看 AppController") == "看看 AppController", "tidy 清理模型可能回显的场景标签")
+        let merged = Polish.mergedHotwords(["ClawChat"], dynamicTerms: ["AppController", "UnusedSymbol"], in: "帮我改一下 AppController。")
+        check(merged == ["ClawChat", "AppController"], "只将实际出现在原文中的屏幕动态词纳入润色保护词表")
 
         if let path = CommandLine.arguments.dropFirst().first {
             let data = try Data(contentsOf: URL(fileURLWithPath: path))

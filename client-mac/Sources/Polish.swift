@@ -17,18 +17,23 @@ enum Polish {
     /// 短于这么多个字（不算标点）的不整理，比如「好的」「ClawChat」
     static let minChars = 6
 
-    private static let shortSentence = try! NSRegularExpression(pattern: #"^[\u3400-\u9fff]+[。！？!?]\z"#)
-    private static let shortDisfluency = try! NSRegularExpression(pattern: #"嗯|呃|啊|额|那个|这个|就是|然后|其实|我想说|怎么说|([\u3400-\u9fff]{1,4})\1"#)
+    private static let shortSentence = try! NSRegularExpression(pattern: #"^[\u3400-\u9fff]+(?:，[\u3400-\u9fff]+)?[。！？!?]\z"#)
+    private static let shortDisfluency = try! NSRegularExpression(pattern: #"嗯|呃|啊|额|哦|那个|这个|就是|然后|其实|我想说|怎么说|不对|不是|我是说|第一|第二|([\u3400-\u9fff]{1,4})\1"#)
+    private static let shortQuestionCue = try! NSRegularExpression(pattern: #"吗|什么|怎么|哪|为什么|是不是|能不能|可不可以|有没有|还是|多少|几个|几点|行不行|好不好|对不对|要不要"#)
     private static let shortOpeners = ["所以", "但是", "不过", "这样", "那么", "那", "的", "对了", "哇", "就是说"]
 
-    /// 按本机预处理后的整句判断，句末标点也占一个字。
+    /// 按本机预处理后的整句判断，句末标点也占一个字：
+    /// 纯中文单句（≤22 字）或两小句（1 个逗号、≤25 字），无口语、重说、改口或疑问句号线索时直接跳过润色模型。
     static func canSkipModel(_ text: String) -> Bool {
-        guard text.count <= 15 else { return false }
+        let limit = text.contains("，") ? 25 : 22
+        guard text.count <= limit else { return false }
         let range = NSRange(text.startIndex..., in: text)
-        return shortSentence.firstMatch(in: text, range: range) != nil
-            && !text.dropLast().hasSuffix("呢")
-            && !shortOpeners.contains(where: text.hasPrefix)
-            && shortDisfluency.firstMatch(in: text, range: range) == nil
+        guard shortSentence.firstMatch(in: text, range: range) != nil,
+              !text.dropLast().hasSuffix("呢"),
+              !shortOpeners.contains(where: text.hasPrefix),
+              shortDisfluency.firstMatch(in: text, range: range) == nil else { return false }
+        if text.hasSuffix("。"), shortQuestionCue.firstMatch(in: text, range: range) != nil { return false }
+        return true
     }
 
     // MARK: 调模型
@@ -72,9 +77,11 @@ enum Polish {
 
     /// 整理一段话，主线程回调。模型出错时退回本机预处理后的文字。
     static func run(_ raw: String, clean: Level, format: Level, hotwords: [String],
+                    context: InputContext = .empty,
                     done: @escaping (_ result: String, _ note: String) -> Void) {
         guard clean != .off || format != .off else { return done(raw, "没开") }
-        let prepared = prepare(raw, clean: clean, hotwords: hotwords)
+        let effectiveHotwords = mergedHotwords(hotwords, dynamicTerms: context.dynamicTerms, in: raw)
+        let prepared = prepare(raw, clean: clean, hotwords: effectiveHotwords)
         let text = prepared.text, pre = prepared.note
         guard content(text).count >= minChars else { return done(text, pre + "太短，不整理") }
         if canSkipModel(text) { return done(text, pre + "短句直出") }
@@ -89,13 +96,21 @@ enum Polish {
         var req = URLRequest(url: endpoint(flash ? "/nb/polish/flash" : "/v1/chat/completions"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload: [String: Any] = flash ? [
-            "text": text, "clean": clean.rawValue, "format": format.rawValue,
-        ] : [
-            "messages": messages(text, clean: clean, format: format, hotwords: hotwords),
-            "temperature": 0, "max_tokens": 1024, "cache_prompt": true,
-            "chat_template_kwargs": ["enable_thinking": false],
-        ]
+        let payload: [String: Any]
+        if flash {
+            var p: [String: Any] = [
+                "text": text, "clean": clean.rawValue, "format": format.rawValue,
+                "hotwords": effectiveHotwords,
+            ]
+            if let hint = context.scene.polishHint { p["scene"] = hint }
+            payload = p
+        } else {
+            payload = [
+                "messages": messages(text, clean: clean, format: format, hotwords: hotwords, sceneHint: context.scene.polishHint),
+                "temperature": 0, "max_tokens": 1024, "cache_prompt": true,
+                "chat_template_kwargs": ["enable_thinking": false],
+            ]
+        }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         let task = session.dataTask(with: req) { data, _, err in
             let out = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -104,7 +119,7 @@ enum Polish {
             DispatchQueue.main.async {
                 guard let out else { return finish(text, "出错，用原文：\(err?.localizedDescription ?? "返回看不懂")") }
                 let r = tidy(out, raw: text)
-                if let why = problem(raw: text, out: r, clean: clean, hotwords: hotwords, preserving: prepared.preserved) {
+                if let why = problem(raw: text, out: r, clean: clean, hotwords: effectiveHotwords, preserving: prepared.preserved) {
                     return finish(text, "\(why)，用原文（模型给的是「\(r)」）")
                 }
                 finish(r, r == raw ? "没改" : "整理好了")
@@ -116,6 +131,17 @@ enum Polish {
             task.cancel()
             finish(text, "超时，用原文")
         }
+    }
+
+    /// 只有实际出现在识别原文里的屏幕动态词才加入润色保护词表，避免无关窗口词干扰判断。
+    static func mergedHotwords(_ hotwords: [String], dynamicTerms: [String], in raw: String) -> [String] {
+        guard !dynamicTerms.isEmpty else { return hotwords }
+        var seen = Set(hotwords.map { $0.lowercased() })
+        var out = hotwords
+        for term in dynamicTerms where raw.localizedCaseInsensitiveContains(term) {
+            if seen.insert(term.lowercased()).inserted { out.append(term) }
+        }
+        return out
     }
 
     /// 设置页看模型那边在不在
@@ -169,7 +195,8 @@ enum Polish {
 
     /// 模型的输出去掉包装；原文里数字和汉字挨着写的，模型加的空格去掉（「2个」不要变成「2 个」）
     static func tidy(_ out: String, raw: String) -> String {
-        var r = out.replacingOccurrences(of: "<原文>", with: "").replacingOccurrences(of: "</原文>", with: "")
+        var r = out.replacingOccurrences(of: #"<场景>[\s\S]*?</场景>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "<原文>", with: "").replacingOccurrences(of: "</原文>", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let spaced = "(?<=\\p{Han})[ \\t]+(?=\\d)|(?<=\\d)[ \\t]+(?=\\p{Han})"
         if raw.range(of: spaced, options: .regularExpression) == nil {
@@ -306,7 +333,8 @@ enum Polish {
 
     // MARK: 提示词
 
-    static func messages(_ text: String, clean: Level, format: Level, hotwords: [String]) -> [[String: String]] {
+    static func messages(_ text: String, clean: Level, format: Level, hotwords: [String],
+                         sceneHint: String? = nil) -> [[String: String]] {
         let hot = hotwords.isEmpty ? "" : "\n- 这些专有名词照原样写，大小写也不变：" + hotwords.joined(separator: "、")
         var msgs = [["role": "system", "content": base + hot + cleanRules[clean]! + formatRules[format]!]]
         let key = clean.name + format.name
@@ -314,7 +342,9 @@ enum Polish {
             msgs.append(["role": "user", "content": "<原文>\(e.raw)</原文>"])
             msgs.append(["role": "assistant", "content": e.out[key]!])
         }
-        msgs.append(["role": "user", "content": "<原文>\(text)</原文>"])
+        // 场景提示放在最后一条 user 消息中，保持 system + few-shot 前缀不变以命中 llama-server cache_prompt。
+        let userContent = sceneHint.map { "<场景>\($0)</场景>\n<原文>\(text)</原文>" } ?? "<原文>\(text)</原文>"
+        msgs.append(["role": "user", "content": userContent])
         return msgs
     }
 

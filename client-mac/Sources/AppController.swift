@@ -28,7 +28,12 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var phaseAt = Date()
     private var taskId = ""
     private var startTime = 0.0
+    private var pressedAt: TimeInterval = 0
+    private var adaptiveTail = AdaptiveTail()
+    private var softAGC = AudioPreprocess.SoftAGC()
+    private var inputContext = InputContext.empty
     private var pending: [Float] = []
+    private var recordingConnectionLost = false
     private var peakLevel: Float = 0
     private var showingMicWarning = false
     private var switchAfterRelease: InputDevice?
@@ -36,6 +41,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var frontFocus: AXUIElement?      // 开始说话时的焦点，粘贴前对一下
     private var taskAudio: [String: [Float]] = [:]
     private var taskMeta: [String: Meta] = [:]
+    private var taskContext: [String: InputContext] = [:]
+    private var taskASRHotwords: [String: [String]] = [:]
     private typealias Meta = (seconds: Double, app: String, audio: String?, focus: AXUIElement?)
     // 不带热词重认的任务 id → 原任务 id
     private var finalFrames: [String: [String: Any]] = [:]
@@ -193,14 +200,26 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         client = ASRClient(url: s.url, name: "识别")
         client.onState = { [weak self] in
-            if self?.client.connected == true { self?.localNetworkBlocked = false }
-            self?.refreshStatus()
+            guard let self else { return }
+            if self.client.connected {
+                self.localNetworkBlocked = false
+            } else {
+                self.recognitionDisconnected()
+            }
+            self.refreshStatus()
             NotificationCenter.default.post(name: .connectionChanged, object: nil)
         }
         client.onResult = { [weak self] id, final, text in self?.handleResult(id, final, text) }
         let c = client!
         DispatchQueue.main.asyncAfter(deadline: .now() + (tunnel == nil ? 0 : 1)) {
             c.connect()
+        }
+    }
+
+    private func recognitionDisconnected() {
+        if phase != .idle { recordingConnectionLost = true }
+        for id in Array(finalFrames.keys) {
+            resendRecording(id, reason: "识别连接中断")
         }
     }
 
@@ -298,12 +317,25 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         edits.finish()   // 又要说下一句了，上一句改成什么样就按现在的记
         taskId = UUID().uuidString
         startTime = Date().timeIntervalSince1970
+        pressedAt = ProcessInfo.processInfo.systemUptime
+        adaptiveTail.reset()
+        softAGC.reset()
         pending = []
+        recordingConnectionLost = false
         peakLevel = 0
-        frontApp = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        let front = NSWorkspace.shared.frontmostApplication
+        frontApp = front?.localizedName ?? ""
         recorder.start()
         frontFocus = EditWatcher.focused()
+        inputContext = InputContext(appName: frontApp, bundleID: front?.bundleIdentifier ?? "")
         let id = taskId
+        InputContext.captureAsync(app: front, focus: frontFocus) { [weak self] ctx in
+            guard let self, self.taskId == id else { return }
+            self.inputContext = ctx
+            if !ctx.dynamicTerms.isEmpty {
+                Log.w("上下文 \(ctx.scene.rawValue) 动态词：\(ctx.dynamicTerms.joined(separator: "、"))")
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + Settings.current.holdThreshold) { [weak self] in
             guard let self, self.taskId == id, self.phase == .holding else { return }
             self.pasteWaiting()   // 确认是按住说话才续上等待的上一句，短按连击不提前粘贴
@@ -327,24 +359,38 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             Log.w("按得太短（不到 \(Settings.current.holdThreshold) 秒），不录")
         case .recording:
             let released = Date()
+            let releaseUptime = ProcessInfo.processInfo.systemUptime
+            let hold = max(0, releaseUptime - pressedAt)
             draft.stop()
             recorder.finish()
             phase = .finishing
             mediaDuck.end(playSound: Settings.current.sounds ? { Sounds.stop() } : nil)
             let id = taskId
-            DispatchQueue.main.asyncAfter(deadline: .now() + Settings.current.tailSeconds) { [weak self] in
+            let configuredTail = Settings.current.tailSeconds
+            let tail = adaptiveTail.waitDuration(releasedAt: releaseUptime, configuredTail: configuredTail)
+            if tail + 0.02 < configuredTail {
+                Log.w("自适应尾音 \(String(format: "%.2f", tail))s（原 \(String(format: "%.2f", configuredTail))s）")
+            }
+            let stopAndFinish = { [weak self] in
                 guard let self, self.taskId == id, self.phase == .finishing else { return }
                 self.recorder.stop()
                 self.mediaDuck.end()
                 // 让最后几块转换好的音频先进队列
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.finishTask(id, released: released) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + AdaptiveTail.flushDelay) {
+                    self.finishTask(id, released: released, hold: hold)
+                }
+            }
+            if tail > 0.005 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + tail, execute: stopAndFinish)
+            } else {
+                stopAndFinish()
             }
         default:
             break
         }
     }
 
-    private func finishTask(_ id: String, released: Date) {
+    private func finishTask(_ id: String, released: Date, hold: TimeInterval) {
         guard taskId == id, phase == .finishing else { return }
         flush()
         phase = .idle
@@ -360,15 +406,29 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let secs = Double(audio.count) / 16000
         let mic = recorder.input?.name ?? InputDevices.defaultName ?? "麦克风"
         let file = testFile == nil ? Recordings.save(audio, id: id) : nil
+        if audio.isEmpty {
+            Log.w("麦克风没有返回采样 \(id.prefix(8)) · \(recorder.startupState.rawValue) · \(mic)")
+            if testFile != nil { print("RESULT 没声音"); NSApp.terminate(nil) }
+            else { capsule.show(.note("mic.slash", "麦克风无响应 · 可退出后重开"), for: 3) }
+            refreshStatus()
+            return
+        }
         guard !recorded.isEmpty else {
             // 从头到尾没声音（无线麦的发射器没开、休眠、离太远都会这样）：一个字节都没送，送了模型也只会抄热词表
-            Log.w("没声音 \(id.prefix(8)) 时长 \(String(format: "%.1f", secs))s 麦克风 \(mic)，不送去识别")
-            if testFile != nil { print("RESULT 没声音"); NSApp.terminate(nil) }
-            if testFile == nil, let device = recorder.input, !device.isBuiltIn,
-               secs >= 0.2 || recorder.warnedAboutSilence {
+            Log.w("没声音 \(id.prefix(8)) 按压 \(String(format: "%.1f", hold))s 录音 \(String(format: "%.1f", secs))s 麦克风 \(mic)，不送去识别")
+            if testFile != nil { print("RESULT 没声音"); NSApp.terminate(nil); return }
+            let warn = Recorder.shouldWarnSilenceOnRelease(
+                holdSeconds: hold,
+                holdThreshold: Settings.current.holdThreshold,
+                warnedDuringHold: recorder.warnedAboutSilence
+            )
+            if warn, let device = recorder.input, !device.isBuiltIn {
                 showMicWarning(device)
-            } else if secs >= 0.2 { capsule.show(.note("mic.slash", "没听到声音 · \(mic)"), for: 2.6) }
-            else { capsule.hide() }
+            } else if warn {
+                capsule.show(.note("mic.slash", "没听到声音 · \(mic)"), for: 2.6)
+            } else {
+                capsule.hide()
+            }
             refreshStatus()
             return
         }
@@ -382,29 +442,52 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         releasedAt[id] = released
         taskAudio[id] = audio
         taskMeta[id] = (secs, frontApp, file, frontFocus)
+        let ctx = inputContext
+        let asrHot = currentASRHotwords()
+        taskContext[id] = ctx
+        taskASRHotwords[id] = asrHot
         if testFile == nil { capsule.showThinking() }
         Log.w("收尾 \(id.prefix(8)) 时长 \(String(format: "%.1f", secs))s 音量峰值 \(String(format: "%.2f", peakLevel)) 麦克风 \(mic)")
-        send(data: "", final: true)
-        armTimeout(id)
+        let frame = message(id, "", true, asrHot.joined(separator: "，"))
+        finalFrames[id] = frame
+        if recordingConnectionLost {
+            resendRecording(id, reason: "录音期间识别连接中断")
+        } else {
+            client.send(frame)
+            armTimeout(id)
+        }
         refreshStatus()
     }
 
-    private func armTimeout(_ id: String) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
-            guard let self, let started = self.releasedAt.removeValue(forKey: id) else { return }
-            if let audio = self.taskAudio.removeValue(forKey: id), !audio.isEmpty {
-                Log.w("识别等待超时 \(id.prefix(8))，新建连接重送录音一次")
-                self.reread(id, started: started, audio: audio, frame: self.finalFrames.removeValue(forKey: id))
-                return
-            }
+    @discardableResult
+    private func resendRecording(_ id: String, reason: String) -> Bool {
+        guard let started = releasedAt[id], let audio = taskAudio[id], !audio.isEmpty,
+              let frame = finalFrames.removeValue(forKey: id) else { return false }
+        releasedAt[id] = nil
+        taskAudio[id] = nil
+        Log.w("\(reason) \(id.prefix(8))，新建连接重送录音一次")
+        reread(id, started: started, audio: audio, frame: frame)
+        return true
+    }
+
+    @discardableResult
+    private func armTimeout(_ id: String, after seconds: TimeInterval = 20) -> DispatchWorkItem {
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.releasedAt[id] != nil else { return }
+            if self.resendRecording(id, reason: "识别等待超时") { return }
+            self.releasedAt[id] = nil
             Log.w("识别超时 \(id.prefix(8))，晚到的结果不再输入")
             self.taskAudio[id] = nil
             self.plainOf[id] = nil
             self.retryClients.removeValue(forKey: id)?.stop()
             self.taskMeta[id] = nil
+            self.taskContext[id] = nil
+            self.taskASRHotwords[id] = nil
             self.capsule.show(.note("clock", "识别超时"), for: 2)
             self.refreshStatus()
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: timeout)
+        return timeout
     }
 
     private func cancelRecording(_ why: String) {
@@ -428,6 +511,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         guard phase != .idle else { return }
         let v = Recorder.level(samples)
         peakLevel = max(peakLevel, v)
+        adaptiveTail.observe(level: v, at: ProcessInfo.processInfo.systemUptime)
         if showingMicWarning, v > 0 {
             showingMicWarning = false
             if phase == .recording { capsule.resumeListening() }
@@ -479,18 +563,29 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     /// 保留音频以便重认，有声音了再连前面攒下的一起发。
     private func flush() {
         guard !pending.isEmpty, peakLevel > 0 else { return }
-        let samples = pending
+        let isFirst = taskAudio[taskId] == nil
+        var samples = isFirst ? AudioPreprocess.trimLeadingSilence(pending) : pending
+        if isFirst, samples.count < pending.count {
+            let cut = Double(pending.count - samples.count) / Double(AudioPreprocess.sampleRate)
+            Log.w("裁掉前导静音 \(String(format: "%.2f", cut))s")
+        }
+        samples = softAGC.process(samples)
         taskAudio[taskId, default: []] += samples
         pending = []
+        guard !recordingConnectionLost else { return }
         let b64 = samples.withUnsafeBufferPointer { Data(buffer: $0) }.base64EncodedString()
         let request = phase == .recording ? draft.append(samples, task: taskId) : nil
         send(data: b64, final: false, preview: request)
     }
 
+    private func currentASRHotwords() -> [String] {
+        InputContext.selectASRHotwords(userHotwords: Settings.hotwordList(), context: inputContext)
+    }
+
     private func send(data: String, final: Bool, preview: [String: Any]? = nil) {
-        var frame = message(taskId, data, final, Settings.hotwordList().joined(separator: "，"))
+        guard !recordingConnectionLost else { return }
+        var frame = message(taskId, data, final, currentASRHotwords().joined(separator: "，"))
         frame["nb_preview"] = preview
-        if final, releasedAt[taskId] != nil { finalFrames[taskId] = frame }
         client.send(frame)
     }
 
@@ -512,7 +607,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     private func showRemotePreview(_ id: String, _ raw: String) {
         guard phase == .recording, previewEnabled, draft.expects(id) else { return }
-        let hotwords = Settings.hotwordList()
+        let hotwords = currentASRHotwords()
         let text = PreviewFilter.apply(raw.trimmingCharacters(in: .whitespacesAndNewlines), words: hotwords)
         if text != raw.trimmingCharacters(in: .whitespacesAndNewlines) {
             Log.w("预览去掉热词表回声：\(raw) → \(text)")
@@ -522,7 +617,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let t = String(format: "%.1f", Date().timeIntervalSince(previewStarted))
         if testFile != nil { print("PREVIEW \(t)s \(display)") }
         Log.w("预览 \(t)s：\(display)")
-        capsule.setPreview(Hotfix.apply(Replace.apply(display, Settings.replaceRules()).text, Settings.hotwordList()))
+        capsule.setPreview(Hotfix.apply(Replace.apply(display, Settings.replaceRules()).text, hotwords))
     }
 
     // MARK: 结果
@@ -532,16 +627,23 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let rid = UUID().uuidString
         if frame == nil { plainOf[rid] = id }
         taskMeta[rid] = taskMeta.removeValue(forKey: id)
+        taskContext[rid] = taskContext.removeValue(forKey: id)
+        taskASRHotwords[rid] = taskASRHotwords.removeValue(forKey: id)
         releasedAt[rid] = started
         let retry = ASRClient(url: client.url, name: "重认")
         retryClients[rid] = retry
         retry.onResult = { [weak self] id, final, text in self?.handleResult(id, final, text) }
+        // 录音重送可能要等 SSH 重连。连接就绪后再开始等待识别结果。
+        let connectionTimeout = armTimeout(rid, after: frame == nil ? 20 : 25)
         retry.onState = { [weak self, weak retry] in
             guard let self, let retry, retry.connected, self.releasedAt[rid] != nil else { return }
             retry.onState = nil
+            if frame != nil {
+                connectionTimeout.cancel()
+                self.armTimeout(rid)
+            }
             self.sendRecording(audio, id: rid, via: retry, frame: frame)
         }
-        armTimeout(rid)
         retry.connect()
     }
 
@@ -573,16 +675,20 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let audio = taskAudio.removeValue(forKey: id)
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let hot = Settings.hotwordList()
+        let asrHot = taskASRHotwords.removeValue(forKey: id) ?? hot
+        let ctx = taskContext.removeValue(forKey: id) ?? .empty
         let plain = plainOf.removeValue(forKey: id)
         if testFile != nil { print("ASR RAW \(text)") }
         if let plain {
             Log.w("重认 \(plain.prefix(8))：不带热词「\(text)」")
         }
-        switch HotwordEcho.resolve(text, words: hot, retry: plain != nil) {
+        switch HotwordEcho.resolve(text, words: asrHot, retry: plain != nil) {
         case .accept(let accepted): text = accepted
         case .reread:
             if let audio {
                 Log.w("结果 \(id.prefix(8)) 热词连成一串：\(raw)，不带热词重认")
+                taskContext[id] = ctx
+                taskASRHotwords[id] = asrHot
                 reread(id, started: started, audio: audio)
                 return
             }
@@ -593,10 +699,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             text = ""
         }
         let meta = taskMeta.removeValue(forKey: id)
-        polishAndDeliver(text, hot: hot, started: started, meta: meta)
+        polishAndDeliver(text, hot: hot, context: ctx, started: started, meta: meta)
     }
 
-    private func polishAndDeliver(_ recognized: String, hot: [String], started: Date,
+    private func polishAndDeliver(_ recognized: String, hot: [String], context: InputContext, started: Date,
                                   meta: Meta?) {
         var text = recognized
         if text.isEmpty {
@@ -615,8 +721,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             text = replaced.text
         }
         let aliases = Settings.pronunciationAliases()
-        if !aliases.isEmpty {
-            text = LocalNameCandidates.resolve(text, hotwords: hot, aliases: aliases, times: []).text
+        let candidateWords = hot + context.dynamicTerms
+        if !aliases.isEmpty || !context.dynamicTerms.isEmpty {
+            text = LocalNameCandidates.resolve(text, hotwords: candidateWords, aliases: aliases, times: []).text
         }
         let fixed = Hotfix.apply(text, hot)
         if fixed != text {
@@ -632,7 +739,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         polishing += 1
         refreshStatus()
         let raw = text
-        Polish.run(raw, clean: s.polishClean, format: s.polishFormat, hotwords: hot) { [weak self] out, note in
+        Polish.run(raw, clean: s.polishClean, format: s.polishFormat, hotwords: hot, context: context) { [weak self] out, note in
             guard let self else { return }
             self.polishing -= 1
             if note != "没开" { Log.w("润色 \(note)" + (out != raw ? "：\(out)" : "")) }
@@ -858,6 +965,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             }
             taskId = UUID().uuidString
             startTime = Date().timeIntervalSince1970
+            pressedAt = ProcessInfo.processInfo.systemUptime
+            recordingConnectionLost = false
             let began = Date()
             phase = .recording
             startPreview()
@@ -870,9 +979,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 if i >= all.count {
                     t.invalidate()
                     let released = Date()
+                    let hold = max(0, ProcessInfo.processInfo.systemUptime - self.pressedAt)
                     print("RELEASE \(String(format: "%.1f", released.timeIntervalSince(began)))s")
                     self.phase = .finishing
-                    self.finishTask(self.taskId, released: released)
+                    self.finishTask(self.taskId, released: released, hold: hold)
                 }
             }
         }
