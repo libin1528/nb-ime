@@ -1,5 +1,7 @@
 # Jev 语音输入回放实验
 
+> **English summary:** Synthetic replay harness for benchmarking on-device speech recognition, candidate expansion, and segment-level preview reuse on macOS. Notes below are in Chinese.
+
 在 Mac 测试机上生成并回放 20 条合成语音。题目包含虚构专名和中英混说。各组共用 `context.json` 中的词表与固定替换，包括公开的项目名称、仓库里的公开规则，以及用于这次实验的合成条目。两条合成规则取自首轮回放的实际错写，用来验证用户已有规则如何参与后续判断。标准答案只供评分。
 
 | 组别 | 识别与处理 |
