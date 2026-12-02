@@ -39,6 +39,15 @@ struct InputContext: Equatable {
         pattern: #"[A-Za-z][A-Za-z0-9_.-]{1,31}"#
     )
     private static let pureHex = try! NSRegularExpression(pattern: #"^[0-9a-fA-F]{7,}$"#)
+    private static let emailPattern = try! NSRegularExpression(pattern: #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
+    private static let sshKeyPattern = try! NSRegularExpression(
+        pattern: #"\b(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com)\s+[A-Za-z0-9+/=_-]{12,}\b"#
+    )
+    private static let secretBlobPattern = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9_.-])[A-Za-z0-9+/=_-]{16,}(?![A-Za-z0-9_.-])"#)
+    private static let hostnamePattern = try! NSRegularExpression(pattern: #"^(?i)(?:desktop|laptop|win|macbook|iphone|ipad)-[a-z0-9]{4,}$"#)
+    private static let domainTLDs: Set<String> = [
+        "com", "net", "org", "io", "cn", "ai", "dev", "app", "local", "lan", "internal", "edu", "gov", "co", "me", "tv", "xyz",
+    ]
     private static let codeExtensions: Set<String> = [
         "swift", "py", "ts", "tsx", "js", "jsx", "go", "rs", "md", "json", "yaml", "yml",
         "toml", "ps1", "sh", "zsh", "cpp", "cc", "mm", "h", "hpp", "kt", "java", "rb", "sql", "html", "css",
@@ -52,7 +61,7 @@ struct InputContext: Equatable {
         "untitled", "document", "window", "chrome", "safari", "finder", "google", "search",
         "voice", "input", "output", "optimization", "settings", "project", "folder", "editor", "browser",
         "update", "review", "report", "design", "system", "general", "history", "about", "files", "workspace",
-        "readme", "notes", "draft",
+        "readme", "notes", "draft", "remote", "desktop", "rustdesk",
     ]
 
     init(appName: String, bundleID: String, scene: Scene? = nil,
@@ -64,12 +73,27 @@ struct InputContext: Equatable {
         self.windowTitle = windowTitle
         self.textBeforeCaret = textBeforeCaret
         self.selectedText = selectedText
+        let effectiveTitle = Self.isRemoteDesktop(bundleID: bundleID, appName: appName) ? "" : windowTitle
         self.dynamicTerms = dynamicTerms ?? Self.extractTerms(
-            windowTitle: windowTitle,
+            windowTitle: effectiveTitle,
             textBeforeCaret: textBeforeCaret,
             selectedText: selectedText,
             limit: Self.maxDynamicTerms
         )
+    }
+
+    /// 远程桌面客户端（如 RustDesk）的本机窗口标题通常是远端主机名与软件名，不是用户正在输入的内容。
+    static func isRemoteDesktop(bundleID: String, appName: String) -> Bool {
+        let id = bundleID.lowercased()
+        let name = appName.lowercased()
+        let remoteIDs = [
+            "com.carriez.rustdesk", "com.apple.screensharing", "com.microsoft.rdc.",
+            "com.realvnc.", "com.teamviewer.", "com.philandro.anydesk", "tv.parsec.",
+            "com.oray.sunlogin", "com.youqu.todesk",
+        ]
+        if remoteIDs.contains(where: { id.hasPrefix($0) }) { return true }
+        return ["rustdesk", "remote desktop", "screen sharing", "vnc", "teamviewer", "anydesk", "todesk", "向日葵"]
+            .contains(where: { name.contains($0) })
     }
 
     static func classify(bundleID: String, appName: String) -> Scene {
@@ -120,11 +144,12 @@ struct InputContext: Equatable {
         var seen = Set<String>()
         var result: [String] = []
         for (source, reverse) in sources {
-            let cleaned = stripURLs(source)
+            let cleaned = stripNoise(source)
             let ns = cleaned as NSString
             let matches = tokenPattern.matches(in: cleaned, range: NSRange(location: 0, length: ns.length))
             let ordered = reverse ? Array(matches.reversed()) : matches
             for match in ordered {
+                if isTruncatedByEllipsis(match.range, in: ns) { continue }
                 let raw = ns.substring(with: match.range)
                     .trimmingCharacters(in: CharacterSet(charactersIn: ".-_"))
                 guard !raw.isEmpty else { continue }
@@ -183,9 +208,86 @@ struct InputContext: Equatable {
 
     // MARK: 内部辅助
 
-    private static func stripURLs(_ text: String) -> String {
-        guard text.contains("://") else { return text }
-        return text.replacingOccurrences(of: #"https?://\S+"#, with: " ", options: .regularExpression)
+    /// 过滤 URL、邮箱、SSH 公钥及高熵随机串／Base64 载荷，避免敏感凭证和噪声进入热词表与日志。
+    private static func stripNoise(_ text: String) -> String {
+        var out = text
+        if out.contains("://") {
+            out = out.replacingOccurrences(of: #"https?://\S+"#, with: " ", options: .regularExpression)
+        }
+        if out.contains("@") {
+            let ns = out as NSString
+            out = emailPattern.stringByReplacingMatches(in: out, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+        }
+        if out.contains("ssh-") || out.contains("ecdsa-") {
+            let ns = out as NSString
+            out = sshKeyPattern.stringByReplacingMatches(in: out, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+        }
+        let ns = out as NSString
+        let blobs = secretBlobPattern.matches(in: out, range: NSRange(location: 0, length: ns.length))
+        if !blobs.isEmpty {
+            let mutable = NSMutableString(string: out)
+            for match in blobs.reversed() {
+                let piece = ns.substring(with: match.range)
+                if looksLikeSecretBlob(piece) {
+                    mutable.replaceCharacters(in: match.range, with: " ")
+                }
+            }
+            out = mutable as String
+        }
+        return out
+    }
+
+    private static func looksLikeSecretBlob(_ piece: String) -> Bool {
+        if piece.contains("+") || piece.contains("/") || piece.hasSuffix("=") {
+            let hasLetter = piece.contains(where: \.isLetter)
+            let hasDigit = piece.contains(where: \.isNumber)
+            let hasUpper = piece.contains(where: \.isUppercase)
+            let hasLower = piece.contains(where: \.isLowercase)
+            if hasLetter && (hasDigit || (hasUpper && hasLower)) { return true }
+        }
+        let hasUpper = piece.contains(where: \.isUppercase)
+        let hasLower = piece.contains(where: \.isLowercase)
+        let hasDigit = piece.contains(where: \.isNumber)
+        if hasUpper && hasLower && hasDigit {
+            return true
+        }
+        return false
+    }
+
+    private static func isTruncatedByEllipsis(_ range: NSRange, in source: NSString) -> Bool {
+        let end = NSMaxRange(range)
+        guard end < source.length else { return false }
+        let tail = source.substring(from: end)
+        return tail.hasPrefix("…") || tail.hasPrefix("...")
+    }
+
+    private static func isDomainName(_ token: String) -> Bool {
+        guard let dot = token.lastIndex(of: ".") else { return false }
+        let ext = String(token[token.index(after: dot)...]).lowercased()
+        guard !codeExtensions.contains(ext) else { return false }
+        return domainTLDs.contains(ext)
+    }
+
+    private static func looksLikeRandomToken(_ token: String) -> Bool {
+        guard !token.contains("."), !token.contains("-"), !token.contains("_") else { return false }
+        let hasUpper = token.contains(where: \.isUppercase)
+        let hasLower = token.contains(where: \.isLowercase)
+        let hasDigit = token.contains(where: \.isNumber)
+        guard hasUpper && hasLower && hasDigit else { return false }
+        if token.count >= 10 { return true }
+        // 统计大写／小写／数字三类字符之间的切换次数，区分正常短型号（如 Qwen3、Base64）与随机片段（如 uu98L0e）。
+        func cls(_ c: Character) -> Int {
+            if c.isNumber { return 2 }
+            return c.isUppercase ? 1 : 0
+        }
+        var transitions = 0
+        var prev: Int?
+        for c in token {
+            let cur = cls(c)
+            if let prev, prev != cur { transitions += 1 }
+            prev = cur
+        }
+        return transitions >= 3
     }
 
     private static func expandCandidate(_ token: String) -> [String] {
@@ -204,7 +306,11 @@ struct InputContext: Equatable {
         guard count >= 2, count <= 32 else { return false }
         let lower = token.lowercased()
         if stopWords.contains(lower) { return false }
-        if pureHex.firstMatch(in: token, range: NSRange(location: 0, length: token.utf16.count)) != nil { return false }
+        let fullRange = NSRange(location: 0, length: token.utf16.count)
+        if pureHex.firstMatch(in: token, range: fullRange) != nil { return false }
+        if hostnamePattern.firstMatch(in: token, range: fullRange) != nil { return false }
+        if isDomainName(token) { return false }
+        if looksLikeRandomToken(token) { return false }
         let hasUpper = token.contains(where: \.isUppercase)
         let hasLower = token.contains(where: \.isLowercase)
         let hasDigit = token.contains(where: \.isNumber)

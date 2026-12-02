@@ -57,6 +57,24 @@ import Foundation
         }
         check(Polish.problem(raw: "嗯，P0和GPT-4o都完成了。", out: "P0 和 GPT-4o 都完成了！", clean: .strong, hotwords: []) == nil, "标识间可以整理空格、标点和语气词")
         check(Polish.problem(raw: "今天，嗯，确认一下。", out: "今天确认一下。", clean: .strong, hotwords: []) == nil, "普通中文仍可润色")
+        check(Polish.problem(raw: "第二种是我们这2天重构的轻量化模块。", out: "第二种是我们这两天重构的轻量化模块。", clean: .strong, hotwords: []) == nil, "2 与 两 等价，不再误判加了或改了字")
+        check(Polish.problem(raw: "比如这2天测试遇到的第一个卡点就是，同一个目录下只能有一个 Agent。", out: "比如这两天测试遇到的第一个卡点就是，同一个目录下只能有一个 Agent。", clean: .strong, hotwords: ["Agent"]) == nil, "这2天 改 这两天 允许通过")
+        check(Polish.problem(raw: "我们10分重视用户的反馈。", out: "我们十分重视用户的反馈。", clean: .strong, hotwords: []) == nil, "10 与 十 等价，允许修正为十分")
+        check(Polish.problem(raw: "我们这2天做了15个测试。", out: "我们这两天做了十五个测试。", clean: .strong, hotwords: []) == nil, "两位数字与中文读法等价")
+        check(Polish.problem(raw: "我们这2天做了15个测试。", out: "我们这三天做了十六个测试。", clean: .strong, hotwords: []) != nil, "真正改动数值仍必须拦截")
+        check(Polish.problem(raw: "请检查 P2 接口。", out: "请检查 P两 接口。", clean: .strong, hotwords: []) == "改动了技术标识", "技术标识内的数字仍严格保留")
+
+        // 熔断器逻辑验证
+        var cb = Polish.CircuitBreaker(failureThreshold: 3, cooldown: 45)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        check(!cb.shouldSkip(now: t0), "初始状态不跳过润色")
+        check(!cb.recordFailure(now: t0) && !cb.shouldSkip(now: t0), "第 1 次失败不熔断")
+        check(!cb.recordFailure(now: t0.addingTimeInterval(1)) && !cb.shouldSkip(now: t0.addingTimeInterval(1)), "第 2 次失败不熔断")
+        check(cb.recordFailure(now: t0.addingTimeInterval(2)) && cb.shouldSkip(now: t0.addingTimeInterval(10)), "连续第 3 次失败开启熔断")
+        check(!cb.shouldSkip(now: t0.addingTimeInterval(48)), "冷却期满放行探测请求")
+        check(cb.recordFailure(now: t0.addingTimeInterval(48)) && cb.shouldSkip(now: t0.addingTimeInterval(60)), "探测仍失败时立即重新进入冷却")
+        cb.recordSuccess()
+        check(!cb.shouldSkip(now: t0.addingTimeInterval(60)) && cb.consecutiveFailures == 0, "请求成功后恢复正常并清零计数")
     }
 
     static func main() throws {

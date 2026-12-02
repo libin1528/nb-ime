@@ -195,6 +195,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         client?.stop()
         let s = Settings.current
         connKey = s.connectionKey
+        Polish.resetBreaker()
         tunnel = nil
         if !s.tunnelHost.isEmpty, !useExistingTunnel {
             let t = Tunnel(s)

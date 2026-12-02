@@ -36,6 +36,49 @@ enum Polish {
         return true
     }
 
+    // MARK: 熔断保护
+
+    /// 润色服务连续网络失败时短暂降级，避免服务异常期间每次输入都白等数秒超时。
+    struct CircuitBreaker {
+        let failureThreshold: Int
+        let cooldown: TimeInterval
+        private(set) var consecutiveFailures = 0
+        private(set) var openUntil: Date?
+
+        init(failureThreshold: Int = 3, cooldown: TimeInterval = 45) {
+            self.failureThreshold = failureThreshold
+            self.cooldown = cooldown
+        }
+
+        func shouldSkip(now: Date = Date()) -> Bool {
+            guard let openUntil else { return false }
+            return now < openUntil
+        }
+
+        mutating func recordSuccess() {
+            consecutiveFailures = 0
+            openUntil = nil
+        }
+
+        @discardableResult
+        mutating func recordFailure(now: Date = Date()) -> Bool {
+            consecutiveFailures += 1
+            if consecutiveFailures >= failureThreshold {
+                openUntil = now.addingTimeInterval(cooldown)
+                return true
+            }
+            return false
+        }
+
+        mutating func reset() {
+            consecutiveFailures = 0
+            openUntil = nil
+        }
+    }
+
+    static var breaker = CircuitBreaker()
+    static func resetBreaker() { breaker.reset() }
+
     // MARK: 调模型
 
     private static let session: URLSession = {
@@ -85,6 +128,7 @@ enum Polish {
         let text = prepared.text, pre = prepared.note
         guard content(text).count >= minChars else { return done(text, pre + "太短，不整理") }
         if canSkipModel(text) { return done(text, pre + "短句直出") }
+        if breaker.shouldSkip() { return done(text, pre + "润色暂停中，用原文") }
         let started = Date()
         var finished = false
         func finish(_ r: String, _ note: String) {
@@ -117,7 +161,12 @@ enum Polish {
                 .flatMap { ($0["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] }
                 .flatMap { $0["content"] as? String }
             DispatchQueue.main.async {
-                guard let out else { return finish(text, "出错，用原文：\(err?.localizedDescription ?? "返回看不懂")") }
+                guard let out else {
+                    let opened = breaker.recordFailure()
+                    let pauseNote = opened ? "（暂停 \(Int(breaker.cooldown))s）" : ""
+                    return finish(text, "出错\(pauseNote)，用原文：\(err?.localizedDescription ?? "返回看不懂")")
+                }
+                breaker.recordSuccess()
                 let r = tidy(out, raw: text)
                 if let why = problem(raw: text, out: r, clean: clean, hotwords: effectiveHotwords, preserving: prepared.preserved) {
                     return finish(text, "\(why)，用原文（模型给的是「\(r)」）")
@@ -129,7 +178,9 @@ enum Polish {
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout(text)) {
             guard !finished else { return }
             task.cancel()
-            finish(text, "超时，用原文")
+            let opened = breaker.recordFailure()
+            let pauseNote = opened ? "（暂停 \(Int(breaker.cooldown))s）" : ""
+            finish(text, "超时\(pauseNote)，用原文")
         }
     }
 
@@ -150,7 +201,10 @@ enum Polish {
         req.timeoutInterval = 3
         session.dataTask(with: req) { data, _, _ in
             let ok = data.flatMap { String(data: $0, encoding: .utf8) }?.contains("ok") ?? false
-            DispatchQueue.main.async { done(ok) }
+            DispatchQueue.main.async {
+                if ok { breaker.recordSuccess() }
+                done(ok)
+            }
         }.resume()
     }
 
@@ -320,12 +374,31 @@ enum Polish {
 
     private static let digits: [Character: Character] = [
         "0": "零", "1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "七", "8": "八", "9": "九",
+        "两": "二",
     ]
+    private static let hanDigits = Array("零一二三四五六七八九")
+    private static let twoDigitNumber = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9._-])([1-9]\d)(?![A-Za-z0-9._-])"#)
 
-    /// 只留字（汉字、字母、数字），去掉标点、空白和列表编号；数字换成汉字，「第2个」和「第二个」算一样
+    /// 独立两位阿拉伯数字转中文读法（10 → 十，25 → 二十五），避免「10分」→「十分」被误判成改字。
+    private static func normalizeTwoDigitNumbers(_ s: String) -> String {
+        let ns = s as NSString
+        let matches = twoDigitNumber.matches(in: s, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return s }
+        let out = NSMutableString(string: s)
+        for m in matches.reversed() {
+            guard let n = Int(ns.substring(with: m.range)), (10...99).contains(n) else { continue }
+            let t = n / 10, u = n % 10
+            let zh = (t == 1 ? "" : String(hanDigits[t])) + "十" + (u == 0 ? "" : String(hanDigits[u]))
+            out.replaceCharacters(in: m.range, with: zh)
+        }
+        return out as String
+    }
+
+    /// 只留字（汉字、字母、数字），去掉标点、空白和列表编号；数字换成汉字，「第2个」和「第二个」、「这2天」和「这两天」、「10分」和「十分」算一样
     static func content(_ s: String) -> [Character] {
         let noMarks = s.replacingOccurrences(of: "(?m)^[ \\t]*\\d+[.、][ \\t]*", with: "", options: .regularExpression)
-        return noMarks.lowercased().compactMap { c in
+        let normalized = normalizeTwoDigitNumbers(noMarks)
+        return normalized.lowercased().compactMap { c in
             guard c.isLetter || c.isNumber else { return nil }
             return digits[c] ?? c
         }
