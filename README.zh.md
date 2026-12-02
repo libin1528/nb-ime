@@ -1,0 +1,184 @@
+<p align="center">
+  <img src="design/readme/icon.png" width="96" alt="NB 输入法图标">
+</p>
+
+<h1 align="center">NB 输入法</h1>
+
+<p align="center">
+  按住说话，松开输入。一款只为个人工作流打造的原生 macOS 语音输入法。<br>
+  <b>它不是开箱即用的成品，而是一份可以交给 AI 的上下文。</b>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <b>简体中文</b> · <a href="README.ja.md">日本語</a>
+</p>
+
+<p align="center">
+  <img alt="macOS 26+" src="https://img.shields.io/badge/macOS-26%2B-111111?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Swift / AppKit" src="https://img.shields.io/badge/Swift-AppKit-111111?style=flat-square&logo=swift&logoColor=white">
+  <img alt="无第三方依赖" src="https://img.shields.io/badge/dependencies-none-111111?style=flat-square">
+  <img alt="MIT 协议" src="https://img.shields.io/badge/license-MIT-111111?style=flat-square">
+</p>
+
+<p align="center">
+  <a href="#皮肤与界面">皮肤与界面</a> ·
+  <a href="#交给-ai-当上下文">交给 AI 用</a> ·
+  <a href="#工作架构">工作架构</a> ·
+  <a href="#工程细节与踩坑记录">工程笔记</a> ·
+  <a href="#致谢与协议">协议</a>
+</p>
+
+<br>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-dark.png">
+    <img src="design/readme/skins-showcase.png" width="880" alt="四款原生 macOS 胶囊皮肤：Antigravity、AI 流光、通透玻璃、极简平面">
+  </picture>
+</p>
+
+---
+
+## 为什么自己做一款输入法
+
+> 未来的个人工具不一定是一键安装的成品，而是一份可以交给 AI 的参考上下文。
+
+- **隐私可控，本地自建** — 录音经 SSH 隧道直连局域网显卡机跑识别（`CapsWriter-Offline` + `Qwen3-ASR-1.7B`）和本地 Q4 润色；手动切换 DeepSeek Flash 时也只发送待润色文字，录音始终留在本地。
+- **0.5–0.8 秒稳定输入** — 自适应尾音缩短、首段静音裁剪、前端 128 窗 LRU 编码缓存（长句实省 100–345ms）、`temperature = 0.0` 确定性解码（一致率 100%），以及干净短句直出快路径。
+- **上下文感知与自动学词** — 按下热键时后台读取当前应用类别、窗口标题与光标前文，动态补全技术热词；自动从本机改字日志 `edits.jsonl` 挖掘高频修正并一键入库。
+- **零依赖原生 AppKit** — 纯 Swift 常驻菜单栏，没有任何第三方依赖，从同心圆角、文字基线到临界阻尼动效逐项打磨。
+
+---
+
+## 皮肤与界面
+
+提供四款定位清晰的悬浮皮肤——**Antigravity**（无波形精简卡片 + 底部四色能量光束）、**AI 流光**（Liquid Glass + 连续轨道光学边光）、**通透玻璃**（原生 `NSVisualEffectView` 实时磨砂 + 方向性菲涅尔高光边）与 **极简平面**（1px 精密轮廓 + 微雕波形与呼吸红点），配合全新侧栏式极简设置窗口与实景预览舞台。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/settings-showcase-dark.png">
+    <img src="design/readme/settings-showcase.png" width="880" alt="全新侧栏极简设置窗口，内置实景皮肤预览舞台与 AI 调优面板">
+  </picture>
+</p>
+
+- **菜单栏即状态** — 录音变红、识别中轮流亮、离线变灰；点击最新一条可立即重新输入，历史条目点击即复制。
+- **三连短按重贴** — 1 秒内连续短按快捷键三次，焦点核对无误后直接重贴上一句结果。
+- **说话时平滑压低音量** — 可选开启后台媒体避让，按下即淡出其它 App 音量，松开后柔缓恢复，不干预播放器进度。
+
+---
+
+## 交给 AI 当上下文
+
+直接 clone 多半跑不起来，因为默认配置对应的是**我的**机器（macOS 26、局域网 Windows 显卡机、中英混说）。最省事的做法是把仓库整份交给 Claude Code、Codex 或 Cursor：
+
+```text
+https://github.com/libin1528/nb-ime 是别人只为自己做的 Mac 语音输入法
+（按住快捷键说话，松开输入）。请先把它 clone 到本地，再按里面的
+docs/setup-with-agent.md 帮我在这台 Mac 上搭一个能用的版本：
+先读它和 README，一次把要问我的问清楚，再替我选一条最省事的路
+（没有显卡机就用 macOS 自带的离线识别），编译、配置、自己验证每一步，
+只有授权和按快捷键这类必须我亲手做的事再交给我。
+```
+
+> 没有显卡机也能用：macOS 26 自带的离线语音识别支持普通话、粤语、英语、日语等语言，[`docs/setup-with-agent.md`](docs/setup-with-agent.md) 写了完整接入方式。
+
+### 推荐阅读顺序（人和 AI 通用）
+
+| 先看 | 内容 |
+|---|---|
+| [`docs/setup-with-agent.md`](docs/setup-with-agent.md) | 给 AI 看的搭建剧本：先问什么、选哪条路、怎么验收、常见坑 |
+| [`docs/`](docs/) | 每一轮迭代的设计决策、A/B 实测数据与根因记录 |
+| [`client-mac/Sources/`](client-mac/Sources/) | 按功能拆分的原生 Swift / AppKit 客户端源码（零依赖） |
+| [`server/`](server/) | 自建识别服务、编码器缓存与本地润色部署脚本 |
+
+---
+
+## 工作架构
+
+Mac 客户端负责收音、悬浮预览、本地纠错兜底与焦点校验粘贴，经 SSH 隧道连接局域网显卡机上的识别与润色服务。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/arch-zh-dark.png">
+    <img src="design/readme/arch-zh.png" width="840" alt="Mac 客户端经 SSH 隧道连接局域网显卡机，运行 CapsWriter-Offline (Qwen3-ASR) 与 llama.cpp (Qwen3.5-4B)">
+  </picture>
+</p>
+
+---
+
+## 工程细节与踩坑记录
+
+<details>
+<summary><b>代码导览 — 哪些模块值得直接借鉴</b></summary>
+
+<br>
+
+| 模块 | 文件 | 亮点 |
+|---|---|---|
+| 悬浮胶囊与四款皮肤 | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | `NSGlassEffectView`、底层独立 `NSVisualEffectView`、内缩四色能量光束与 1px 轮廓；临界阻尼动效、快攻慢放波形包络与 CoreText 基线对齐 |
+| 全局快捷键 | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | 基于 `CGEventTap` 同时监听键鼠：单按修饰键、F 键、鼠标侧键（可设两个）；钩子被系统停用后自动重对齐；RustDesk 中单按不透传、组合键完好保留 |
+| 录音与音频前端 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | 指定麦克风与插拔/唤醒自动恢复、短按防误报无声、自适应尾音、前导静音裁剪（留 150ms 起音）、+12 dB 软限幅 AGC，本地保留最近 20 段 WAV |
+| 流式预览与编码缓存 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | 音频单次上传共享给预览与定稿；服务端 128 窗 LRU Mel 缓存让定稿位一致复用预览算过的音频窗 |
+| 上下文与自动学词 | [`InputContext.swift`](client-mac/Sources/InputContext.swift) · [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`EditLearner.swift`](client-mac/Sources/EditLearner.swift) | 异步抓取当前应用类别、窗口标题与光标前文，动态召回热词且不破坏 `cache_prompt`；从 `edits.jsonl` 自动挖掘高频改字（≥ 2 次）生成一键建议 |
+| 确定性护栏与润色 | [`Replace.swift`](client-mac/Sources/Replace.swift) · [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) · [`Spelling.swift`](client-mac/Sources/Spelling.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) | 最长优先固定替换、声调同音热词纠正、防抄热词表重认、干净短句免润色快路径，以及机械输出核验兜底 |
+| 焦点安全与远程粘贴 | [`Paster.swift`](client-mac/Sources/Paster.swift) · [`RetypeFocus.swift`](client-mac/Sources/RetypeFocus.swift) · [`Edits.swift`](client-mac/Sources/Edits.swift) | 发 ⌘V 前核对焦点（最多等 4 秒）、RustDesk 跨平台键位映射、剪贴板恢复与粘贴后改字记录（自动为 Electron 开启 `AXManualAccessibility`） |
+
+</details>
+
+<details>
+<summary><b>实测结论与踩过的坑</b></summary>
+
+<br>
+
+- **静音或弱音会让模型抄热词表**：需检测可疑热词串并去掉热词重认一次；重认仍空或可疑时直接停手，不回退脏结果。
+- **“识别变差”八成是收音增益问题**：无线麦增益从 -47 dB 调到 -30 dB 后错字基本消失；纯静音绝不发送，短按误触（< 1.5 秒）静默收起不弹窗打扰。
+- **`AVAudioEngine` 设备绑定坑**：切设备或休眠唤醒后必须重建引擎；tap 必须用麦克风自己的 `inputFormat`；停止时先停引擎再拆 tap，反过来必崩。
+- **快捷键与辅助功能权限**：`NSEvent` 收不到单按修饰键，必须用 `CGEventTap`；在 `client-mac/sign-identity.local` 填入固定证书名签名，重编才不会丢辅助功能授权。
+- **Qwen3-ASR `temperature = 0.0` 实测**：清理孤儿进程后无死循环，20 段真实录音 × 2 轮一致率从 85% 升至 100%，最大延迟从 1.92 秒降至 1.70 秒。
+- **小模型润色别只靠提示词**：输出端必须做机械护栏（防补字、防丢热词/人称、防过度删减或超时），干净短句直接跳过模型最快最稳。
+- **Vulkan 推测解码反慢**：RX 6700 XT 上对 Qwen3.5-4B 开无草稿 `ngram` 推测解码在补逗号时接受率仅 18%，反而比标准解码慢。
+- **Windows 服务端三坑**：`llama.cpp` 必加 `--no-mmap`（内存从 5.7 GB 降到 834 MB）；`schtasks /end` 会留下占显存的孤儿子进程，重启前须清干净；计划任务优先级需从 7 提到 2。
+
+</details>
+
+<details>
+<summary><b>自己编译、本地数据与调试命令</b></summary>
+
+<br>
+
+**编译客户端（需要 macOS 26 与 Xcode 命令行工具）**
+
+```bash
+cd client-mac && ./build.sh
+```
+
+自动编译、签名、安装到 `~/Applications/NB 输入法.app` 并启动（`--no-run` 只装不启动，`--icon` 重画图标）。
+
+**服务端（可选局域网显卡机）**：见 [`server/README.md`](server/README.md)。
+
+**本地数据**：全部保存在本机 `~/Library/Application Support/NBIME/`（`config.json`、`hotwords.txt`、`history.json`、`recordings/`、`edits/edits.jsonl`），日志在 `~/Library/Logs/NBIME.log`。
+
+**常用自测命令**
+
+```bash
+# 验证麦克风采样、休眠唤醒与设备切换恢复
+NBIME --mic-test
+
+# 按实时节奏回放音频并对比预览开关
+NBIME --test-file clip.wav --preview on
+
+# 用本机真实改字录音跑一致率、字错率与延迟回归
+python3 tools/eval_edits.py --limit 20 --runs 2
+```
+
+*这是个人工具，不接需求也不承诺长期维护。建议直接 fork，或交给你的 AI 按自己习惯重写一份。*
+
+</details>
+
+---
+
+## 致谢与协议
+
+基于 [CapsWriter-Offline](https://github.com/HaujetZhao/CapsWriter-Offline)（MIT）、[Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)（Apache-2.0）、[Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B)（Apache-2.0）与 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT），以上均未打包进本仓库。
+
+采用 [MIT 协议](LICENSE)开源，代码、文档与设计素材均可自由拿去修改。
