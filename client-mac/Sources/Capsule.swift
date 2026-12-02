@@ -249,6 +249,7 @@ final class CapsuleView: NSView {
     var skin = CapsuleSkin.intelligence {
         didSet { previewHeight = 0; needsDisplay = true }
     }
+    var listeningLabel = "正在听" { didSet { needsDisplay = true } }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
@@ -382,7 +383,7 @@ final class CapsuleView: NSView {
         switch mode {
         case .listening:
             if quiet { return width(Self.quietText, skin.messageFont) + 10 + tW }
-            if skin == .antigravity { return width("正在听", skin.messageFont) + 16 + tW }
+            if skin == .antigravity { return width(listeningLabel, skin.messageFont) + 16 + tW }
             let gap: CGFloat = skin == .minimal ? 8 : 10
             return skin.waveWidth + gap + tW
         case .thinking:
@@ -505,7 +506,7 @@ final class CapsuleView: NSView {
                 // Antigravity 移除波形图，由底部四色能量光束独担音量动态反馈；展开时状态字降为次要灰阶，视线聚焦文字。
                 let labelFont = isExpanded ? skin.smallFont : skin.messageFont
                 let labelColor = isExpanded ? secondaryInk : ink
-                drawText("正在听", labelFont, labelColor, x: x, cy: cy)
+                drawText(listeningLabel, labelFont, labelColor, x: x, cy: cy)
             } else {
                 drawWaveform(ctx, b, startX: x, cy: cy, now: now.timeIntervalSinceReferenceDate, ink: ink)
             }
