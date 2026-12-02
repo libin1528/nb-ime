@@ -14,7 +14,7 @@
 
 对 `config_server.py` 的改动只有两处：`addr = '127.0.0.1'`、`enable_tray = False`。
 
-识别的解码温度保持 CapsWriter 默认的 `0.4`（`core\server\engines\qwen_asr_gguf\asr_engine.py` 里 `decode_stream` 的默认值）。2026-10-29 试过改成 `0.0`（greedy）：同一段录音每次结果一样了（20 段录音各识别 3 次，改前 12 段三次一样、改后 20 段都一样），但随后出现 2 秒的音频要 10–90 秒才出结果，当时判断是 greedy 陷进重复循环，当天就改回去了。后来发现那段时间 ITX 上有重启留下的孤儿识别进程在占显存（见下面「常用操作」），慢的原因也可能是显存不够，温度 0 要在干净的环境里重测。备份 `asr_engine.py.bak-20261029` 就是原样。
+识别的解码温度已切为 `0.0`（greedy，经 `install-asr-temp.py` 改写 `core\server\engines\qwen_asr_gguf\asr_engine.py` 默认值并备份原文件为 `asr_engine.py.before-nb-temp`）。2026-10-29 曾因 4 个孤儿进程占满显存误判为 greedy 死循环；2026-12-02 在干净的 3 进程环境下用 20 段真实 `edits/` 录音 × 2 次运行（各 40 次识别）对照实测：`0.4` 一致率 85%（17/20）、P50 722ms、最大 1,923ms；`0.0` 一致率 **100%（20/20）**、P50 748ms、最大 **1,705ms**、超过 3 秒 0 次（且 `asr.py` 的 `_safe_decode` 自带重复熔断保护，极端情况下会自动 `+0.3` 温度重试）。同时实测 CapsWriter v2.6 打包的 ONNX Runtime 未包含 `DirectML.dll`，故音频编码器保持 CPU + 下述前端窗口缓存复用（实测长句重编命中缓存可省 100–345ms）。
 
 ## 从零部署
 
@@ -80,7 +80,9 @@ schtasks /run /tn CapsWriterServer
 
 默认在识别结果粘贴前，客户端会把文字交给 ITX 上的小模型整理一遍（去口误、整理格式）。用的是 CapsWriter 自带的 llama-server（Vulkan 版，`core\server\engines\llama\bin\`），不用另装运行时。
 
-在「设置 › 润色 › 处理位置」可以切换 DeepSeek Flash。Mac 经 SSH 隧道向 ITX 的 6018 端口提交待整理文字，ITX 从运行账户的 DEEPSEEK_API_KEY 读取密钥并调用 Flash。密钥保存在 ITX；两项整理程度都关闭时，客户端跳过模型调用。
+在「设置 › 润色 › 处理位置」可以切换 DeepSeek Flash。Mac 经 SSH 隧道向 ITX 的 6018 端口提交待整理文字（附带热词与当前应用上下文场景），ITX 经 Keep-Alive HTTPS 连接池调用 Flash 并附带精简示例。密钥保存在 ITX；两项整理程度都关闭时，客户端跳过模型调用。
+
+注（2026-12-02 实测）：在 ITX（RX 6700 XT Vulkan + Qwen3.5-4B-Q4_K_M，build 10621）上对照测试了无草稿推测解码，`ngram-mod`（`n_match=4`）接受率仅 5.4%、降到 27 tok/s；`ngram-simple`（`n=3, m=12`）在 69%–75% 接受率下也只持平（76–88 tok/s），插入逗号时接受率降到 18%、反而慢至 46 tok/s（因 Qwen3.5 混合线性注意力在 Vulkan 上单次校验与回滚开销偏高），因此 `NBPolishLLM` 维持标准解码。
 
 
 | 项 | 值 |
@@ -166,6 +168,7 @@ Get-Content -Tail 20 -Encoding UTF8 %USERPROFILE%\nb-transcribe\server.log
 - `context` 是热词提示。人声太弱时 Qwen3-ASR 会把它原样抄出来，客户端统一检测整句和正文中的热词串，不带热词重认一次；重认空白或仍可疑时停止输入，不恢复第一次结果（见 `client-mac/Sources/HotwordEcho.swift`）。
 - 多个客户端可以同时连，服务端单模型排队，按连接轮转。
 
-## 同一条音频流上的预览
+## 同一条音频流上的预览与编码器窗口缓存
 
-CapsWriter v2.6 停止后运行 `python install-dictation-preview.py <CapsWriter-Offline目录>`，然后启动服务。安装器会备份旧的接收模块。新版 Mac 客户端在音频帧上附带可选的 `nb_preview` 范围，服务端从同一缓冲区提交短草稿，结果有独立 ID。未带此字段的客户端沿用原协议。服务器未安装此模块时，新客户端仍可正常定稿。
+- **单流预览**：CapsWriter v2.6 停止后运行 `python install-dictation-preview.py <CapsWriter-Offline目录>`，然后启动服务。安装器会备份旧的接收模块。新版 Mac 客户端在音频帧上附带可选的 `nb_preview` 范围，服务端从同一缓冲区提交短草稿，结果有独立 ID。未带此字段的客户端沿用原协议。服务器未安装此模块时，新客户端仍可正常定稿。
+- **前端编码器窗口缓存**：CapsWriter v2.6 停止后运行 `python install-encoder-cache.py <CapsWriter-Offline目录>`，自动备份原 `encoder.py`（`.py.before-nb-encoder-cache`）并给 `QwenAudioEncoder.sess_fe` 套上 128 窗有界 LRU 缓存。预览阶段已编码过的 1 秒 Mel 窗在松手定稿时直接位一致命中缓存，显著减少长句松手后的 ONNX CPU 编码耗时。
