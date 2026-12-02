@@ -32,8 +32,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-dark.png">
-    <img src="design/readme/skins-showcase.png" width="880" alt="4種類のネイティブ macOS カプセルスキン：Antigravity、AI Glow、Frosted Glass、Minimal Flat">
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-en-dark.png">
+    <img src="design/readme/skins-showcase-en.png" width="880" alt="4種類のネイティブ macOS カプセルスキン：Antigravity、AI Glow、Frosted Glass、Minimal Flat">
   </picture>
 </p>
 
@@ -56,8 +56,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="design/readme/settings-showcase-dark.png">
-    <img src="design/readme/settings-showcase.png" width="880" alt="サイドバーとライブスキンプレビューを備えたネイティブ AppKit 設定ウィンドウ">
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/settings-showcase-en-dark.png">
+    <img src="design/readme/settings-showcase-en.png" width="880" alt="サイドバーとライブスキンプレビューを備えたネイティブ AppKit 設定ウィンドウ">
   </picture>
 </p>
 

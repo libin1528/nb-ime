@@ -32,8 +32,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-dark.png">
-    <img src="design/readme/skins-showcase.png" width="880" alt="Four native macOS capsule skins: Antigravity, AI Glow, Frosted Glass, and Minimal Flat">
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-en-dark.png">
+    <img src="design/readme/skins-showcase-en.png" width="880" alt="Four native macOS capsule skins: Antigravity, AI Glow, Frosted Glass, and Minimal Flat">
   </picture>
 </p>
 
@@ -56,8 +56,8 @@ Four purpose-built floating skins — **Antigravity** (waveform-free card with a
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="design/readme/settings-showcase-dark.png">
-    <img src="design/readme/settings-showcase.png" width="880" alt="Minimalist native AppKit Settings window with sidebar navigation and live skin preview stage">
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/settings-showcase-en-dark.png">
+    <img src="design/readme/settings-showcase-en.png" width="880" alt="Minimalist native AppKit Settings window with sidebar navigation and live skin preview stage">
   </picture>
 </p>
 

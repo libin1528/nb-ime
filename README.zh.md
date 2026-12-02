@@ -32,8 +32,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-dark.png">
-    <img src="design/readme/skins-showcase.png" width="880" alt="四款原生 macOS 胶囊皮肤：Antigravity、AI 流光、通透玻璃、极简平面">
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-en-dark.png">
+    <img src="design/readme/skins-showcase-en.png" width="880" alt="四款原生 macOS 胶囊皮肤：Antigravity、AI 流光、通透玻璃、极简平面">
   </picture>
 </p>
 
