@@ -22,39 +22,102 @@ enum Glyph {
         CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: hexes.map { NSColor(hex: $0).cgColor } as CFArray, locations: locations)!
     }
 
-    // MARK: 应用图标
+    // MARK: 应用图标（方案 A：Optical Obsidian 旗舰光学流光）
 
-    /// 五道声波（x、y、高），宽都是 6.8
-    private static let waves: [(CGFloat, CGFloat, CGFloat)] = [(16.0, 42.7, 14.6), (27.2, 34.2, 31.6), (38.3, 26.9, 46.1), (49.5, 36.7, 26.7), (60.7, 43.9, 12.1)]
+    /// 四道黄金间距声波（x、y、高），宽 6.2，均匀间距 5.2，与右侧光标保留充足呼吸空隙
+    private static let waves: [(CGFloat, CGFloat, CGFloat)] = [
+        (17.5, 40.5, 19.0),
+        (28.9, 31.0, 38.0),
+        (40.3, 25.0, 50.0),
+        (51.7, 36.0, 28.0),
+    ]
 
     static func drawAppIcon(_ ctx: CGContext, in rect: CGRect) {
         ctx.saveGState()
         enter(ctx, rect)
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let body = CGPath(roundedRect: CGRect(x: 0, y: 0, width: 100, height: 100), cornerWidth: 22.5, cornerHeight: 22.5, transform: nil)
         ctx.addPath(body)
         ctx.clip()
-        ctx.drawLinearGradient(gradient([0x1b2133, 0x2b2458], [0, 1]), start: .zero, end: CGPoint(x: 100, y: 100), options: [])
-        // 左上角一层很淡的光
-        let glow = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
-                              colors: [CGColor(gray: 1, alpha: 0.12), CGColor(gray: 1, alpha: 0)] as CFArray, locations: [0, 1])!
-        ctx.drawRadialGradient(glow, startCenter: CGPoint(x: 30, y: 15), startRadius: 0, endCenter: CGPoint(x: 30, y: 15), endRadius: 80, options: [])
 
-        // 声波：一道横跨五条的渐变，珊瑚红 → 品牌粉 → 紫
+        // 1. 深曜石冷灰渐变底
+        ctx.drawLinearGradient(
+            gradient([0x171C28, 0x10131C, 0x0B0D14], [0, 0.55, 1]),
+            start: .zero, end: CGPoint(x: 100, y: 100), options: []
+        )
+
+        // 2. 顶部极轻冷色高光 + 声波后方色散氛围光
+        if let topSheen = CGGradient(
+            colorsSpace: space,
+            colors: [NSColor(hex: 0x94C5FF, alpha: 0.14).cgColor, NSColor(hex: 0x94C5FF, alpha: 0).cgColor] as CFArray,
+            locations: [0, 1]
+        ) {
+            ctx.drawRadialGradient(topSheen, startCenter: CGPoint(x: 34, y: 8), startRadius: 0, endCenter: CGPoint(x: 34, y: 8), endRadius: 76, options: [])
+        }
+        if let ambient = CGGradient(
+            colorsSpace: space,
+            colors: [
+                NSColor(hex: 0x7C9CFF, alpha: 0.22).cgColor,
+                NSColor(hex: 0xC084FC, alpha: 0.10).cgColor,
+                NSColor(hex: 0xC084FC, alpha: 0).cgColor,
+            ] as CFArray,
+            locations: [0, 0.55, 1]
+        ) {
+            ctx.drawRadialGradient(ambient, startCenter: CGPoint(x: 42, y: 50), startRadius: 0, endCenter: CGPoint(x: 42, y: 50), endRadius: 44, options: [])
+        }
+
+        // 3. 四道光学色散声波（靛蓝 → 冰青 → 丁香紫 → 柔珊瑚）+ 柱体顶部玻璃高光
         ctx.saveGState()
         let bars = CGMutablePath()
-        for (x, y, h) in waves { bars.addPath(pill(x, y, 6.8, h)) }
+        for (x, y, h) in waves { bars.addPath(pill(x, y, 6.2, h)) }
         ctx.addPath(bars)
         ctx.clip()
-        ctx.drawLinearGradient(gradient([0xff7a59, 0xff3d6e, 0xb14dff], [0, 0.55, 1]),
-                               start: CGPoint(x: 16, y: 26.7), end: CGPoint(x: 68, y: 72.8), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        ctx.drawLinearGradient(
+            gradient([0x60A5FA, 0x67E8F9, 0xC084FC, 0xFB7185], [0, 0.36, 0.72, 1]),
+            start: CGPoint(x: 14, y: 30), end: CGPoint(x: 64, y: 68),
+            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        )
+        if let barSheen = CGGradient(
+            colorsSpace: space,
+            colors: [CGColor(gray: 1, alpha: 0.26), CGColor(gray: 1, alpha: 0)] as CFArray,
+            locations: [0, 1]
+        ) {
+            ctx.drawLinearGradient(barSheen, start: CGPoint(x: 0, y: 24), end: CGPoint(x: 0, y: 52), options: [])
+        }
         ctx.restoreGState()
 
-        // 光标：一竖加上下两横
-        ctx.setFillColor(.white)
-        ctx.addPath(pill(73.9, 26.9, 4.4, 46.1))
-        ctx.addPath(pill(68.9, 26.9, 14.6, 4.1))
-        ctx.addPath(pill(68.9, 68.9, 14.6, 4.1))
+        // 4. 光标背晕 + 修长高亮白光标
+        if let caretGlow = CGGradient(
+            colorsSpace: space,
+            colors: [CGColor(gray: 1, alpha: 0.18), CGColor(gray: 1, alpha: 0)] as CFArray,
+            locations: [0, 1]
+        ) {
+            ctx.drawRadialGradient(caretGlow, startCenter: CGPoint(x: 73.5, y: 50), startRadius: 0, endCenter: CGPoint(x: 73.5, y: 50), endRadius: 24, options: [])
+        }
+        ctx.setFillColor(NSColor(hex: 0xF8FAFC).cgColor)
+        ctx.addPath(pill(71.4, 26.5, 4.2, 47.0))
+        ctx.addPath(pill(66.8, 26.5, 13.4, 3.6))
+        ctx.addPath(pill(66.8, 69.9, 13.4, 3.6))
         ctx.fillPath()
+
+        // 5. macOS 26 方向性菲涅尔光学内高光边（纤细锐利，上亮下敛）
+        ctx.saveGState()
+        let rimPath = CGPath(roundedRect: CGRect(x: 0.7, y: 0.7, width: 98.6, height: 98.6), cornerWidth: 21.8, cornerHeight: 21.8, transform: nil)
+        ctx.addPath(rimPath.copy(strokingWithWidth: 1.4, lineCap: .round, lineJoin: .round, miterLimit: 1))
+        ctx.clip()
+        if let rimGrad = CGGradient(
+            colorsSpace: space,
+            colors: [
+                CGColor(gray: 1, alpha: 0.28),
+                CGColor(gray: 1, alpha: 0.06),
+                CGColor(gray: 1, alpha: 0.11),
+            ] as CFArray,
+            locations: [0, 0.45, 1]
+        ) {
+            ctx.drawLinearGradient(rimGrad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: 100), options: [])
+        }
+        ctx.restoreGState()
+
         ctx.restoreGState()
     }
 

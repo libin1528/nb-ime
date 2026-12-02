@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="design/readme/icon.png" width="96" alt="NB Voice Input icon">
+  <img src="design/readme/app-icon.png" width="96" alt="NB Voice Input icon">
 </p>
 
 <h1 align="center">NB Voice Input</h1>

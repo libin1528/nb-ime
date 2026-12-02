@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="design/readme/icon.png" width="96" alt="NB 输入法图标">
+  <img src="design/readme/app-icon.png" width="96" alt="NB 输入法图标">
 </p>
 
 <h1 align="center">NB 输入法</h1>
