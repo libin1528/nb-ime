@@ -40,7 +40,15 @@
 市面上免费的语音输入法已经很好用了，我还是自己搭了一套，原因有两个：
 
 - **隐私。** 默认用 ITX 完成识别和 Q4 润色。手动选择 DeepSeek Flash 后，只将待润色的听写文字发给 DeepSeek，录音仍在 ITX 处理。
-- **在我的工作环境里，自己搭的服务体验更好，也更稳定。** 识别跑在一台只为我服务的显卡机器上，不排队、不限流，也不受外网波动影响：松开后约 0.8 秒出完整结果，润色平均再加约 0.5 秒。热词表里是我自己项目的名字，快捷键和润色力度也都按我的习惯调。
+- **在我的工作环境里，自己搭的服务体验更好，也更稳定。** 识别跑在一台只为我服务的显卡机器上，不排队、不限流，也不受外网波动影响：配合自适应尾音、前端编码器窗口缓存和短句直出快路径，松开后常见 0.5–0.8 秒完成输入。热词表里是我自己项目的名字，还会结合当前窗口与光标上下文动态补充技术词，快捷键和润色力度也都按我的习惯调。
+
+## 最近更新（持续迭代）
+
+- **2026-12-02 · 提速与提质一轮迭代**：
+  - **防短按误报无声**：松手全程无声时仅在按压足够久（≥ 1.5 秒且有效听写 ≥ 1.2 秒，或按住期间已提醒）才弹出「没听到声音 / 切到内建麦克风」，短按误触直接静默收起。
+  - **更低延迟**：新增自适应尾音收尾（说完停顿后松手立省尾音空等）、首段前导静音裁剪（保留 150ms 起音余量）、CapsWriter Qwen3-ASR 前端 128 窗 LRU 编码器缓存（长句命中实省 100–345ms）、干净纯中文短句/两小句免润色快路径（直出命中率翻倍），以及 DeepSeek Flash 代理 HTTPS Keep-Alive 长连接复用。
+  - **更准输入**：新增后台上下文感知（读取当前应用类别、窗口标题、光标前文与选区，动态召回代码/专名热词并适配润色场景，同时保持 `llama-server` 的 `cache_prompt` 前缀命中）、弱音软限幅自动增益（Soft AGC）、基于 `edits.jsonl` 的高频改字自动学词建议条，以及在干净 3 进程环境下实测并启用 Qwen3-ASR `temperature = 0.0`（20 段真实录音一致率 85% → 100%）。
+  - **实测工具**：新增 `tools/eval_edits.py` 离线评测脚本，可直接用本机 `edits/` 真实改字录音跑一致率、字错率与延迟回归。
 
 线上产品要服务成千上万的人，只能在规模、成本和体验之间找平衡，照顾大多数人的平均需求。NB 输入法不用做这道取舍题：它只服务我一个人，每个选择都只看我用着顺不顺手。
 
@@ -143,14 +151,15 @@ https://github.com/libin1528/nb-ime 是别人给自己做的 Mac 语音输入法
 |---|---|---|
 | 录音胶囊 | [`Capsule.swift`](client-mac/Sources/Capsule.swift) | 系统的 `NSGlassEffectView`（clear 玻璃，文字下垫一层反色薄底）；从一颗圆长成胶囊，状态之间整块连续变形；波形跟着音量跳，说话时向上展开实时出字 |
 | 全局快捷键 | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | 用 CGEventTap 同时听键盘和鼠标：单按修饰键、F 键、鼠标侧键都能当快捷键，可以设两个；系统停用钩子后按实际按键状态重新对齐；RustDesk 中绑定为录音键的 Option 单按不传给远端，组合键仍完整传递 |
-| 录音和麦克风 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`Recordings.swift`](client-mac/Sources/Recordings.swift) | 可以跟随系统或指定麦克风，插拔自动刷新；`AVAudioEngine` 只认建它时的设备，切换或唤醒后会重新准备；开麦后一秒收不到采样会自动重建。外接麦持续静音约 2 秒会在按住时提醒，同一支麦上一句也无声时约 1 秒提醒。可点「切到内建麦克风」继续听写，松键后入口保留 5 秒，只更改输入法的麦克风选择。一直没声音（低于 -55 dB）就不送去识别；最近 20 段录音存成 wav，历史里能回听 |
-| 实时预览 | [AppController.swift](client-mac/Sources/AppController.swift) | 语音只上传一次。打开「说话时显示预览」后，ITX 用同一模型识别最近一段；关闭后只做正式识别。 |
-| 热词和「一定替换」 | [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`Replace.swift`](client-mac/Sources/Replace.swift) | 热词页默认是可以点着改的列表，也能切成一行一个的文本；写 `错的=对的` 就是一定替换，按整词、长的先匹配、只换一遍，写错的规则当场标黄说为什么 |
+| 录音、尾音与前端处理 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) · [`Recordings.swift`](client-mac/Sources/Recordings.swift) | 可以跟随系统或指定麦克风，插拔自动刷新；`AVAudioEngine` 切换或唤醒后会重新准备，开麦一秒无采样自动重建。外接麦持续静音约 2 秒按住时提醒（连续静音约 1 秒），松手无声仅在按压 ≥ 1.5 秒（有效听写 ≥ 1.2 秒）或按住已提醒时才弹「切到内建麦克风」，避免短按误触打扰。松手前已静默时自适应缩短尾音；首段裁掉超 150ms 前导静音，弱音量人声做最高 +12 dB 软限幅增益（正常响度原样透传）；最近 20 段录音存成 wav 可回听 |
+| 实时预览与编码缓存 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | 语音只上传一次，打开预览后从同一缓冲区取草稿；服务端对 Qwen3-ASR 前端 1 秒 Mel 窗做 128 窗 LRU 缓存，预览已编过的音频定稿时直接位一致复用 |
+| 上下文与动态热词 | [`InputContext.swift`](client-mac/Sources/InputContext.swift) | 按住热键时后台异步读取应用类别（代码/聊天/文档）、窗口标题、光标前文与选区（跳过密码框），提取技术词与文件名动态并入识别热词并传递给润色（放在末尾 user 消息，不破坏 `cache_prompt`） |
+| 热词、替换与自动学词 | [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`Replace.swift`](client-mac/Sources/Replace.swift) · [`EditLearner.swift`](client-mac/Sources/EditLearner.swift) | 热词页支持列表与文本双向编辑；`错的=对的` 固定替换按整词、长的优先、单遍执行，规则写错当场标黄。自动扫描 `edits.jsonl` 发现重复手动修正 ≥ 2 次的词对，在热词页顶部给出「加为替换 / 加为热词 / 忽略」建议条 |
 | 热词按读音纠正 | [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) | 模型写成「万三」，读音和热词「Wan3」一样就换回来；中文要声调也一样，挨着数字、量词的不换 |
 | 专名读音别名 | [`LocalNameCandidates.swift`](client-mac/Sources/LocalNameCandidates.swift) | 跨相邻英文词找热词的拼写变体。用 `you base~=NewBase` 或 `塞神~=session` 添加已确认的读音别名。有明确的专名语境或能确认是专名列表时才替换 |
 | 防模型抄热词表 | [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) | 整句或正文中出现可疑热词串就不带热词重认一次；空白或仍可疑时停止输入，不恢复旧结果；与预览共用匹配，支持词内空格和连字符 |
 | 句内明确释字纠错 | [`Spelling.swift`](client-mac/Sources/Spelling.swift) | 去口误开启时，依据紧邻名字的「某词的某字」纠正同音同调字；只改该名字与释字，不动热词、引述、否定或歧义内容；没有明确依据就保留 |
-| 识别后润色 | [`Polish.swift`](client-mac/Sources/Polish.swift) · [`DeterminerRestart.swift`](client-mac/Sources/DeterminerRestart.swift) · [`SentenceRestart.swift`](client-mac/Sources/SentenceRestart.swift) | 「去掉口误」「整理格式」各有关 / 中 / 强三档。本机预处理后，符合规则的纯中文短句（含句末标点最多 15 字）直接输入。有停顿、重说等线索的句子继续润色。模型须原样保留 P0、GPT-4o 等技术标识。同一句内一字不差的重说先用代码删掉，完整句边界两侧的重复词保留并保护；「这这个／那那个」只收掉多说的指示词，保留完整「这个／那个」，并防止模型继续删掉量词；不信任小模型的输出，过一遍「只删不加、热词都在、没删人称、没删太多」的检查，不过关就输入本机预处理后的文字 |
+| 识别后润色 | [`Polish.swift`](client-mac/Sources/Polish.swift) · [`DeterminerRestart.swift`](client-mac/Sources/DeterminerRestart.swift) · [`SentenceRestart.swift`](client-mac/Sources/SentenceRestart.swift) | 「去掉口误」「整理格式」各有关 / 中 / 强三档，支持本地 ITX Q4 与 DeepSeek Flash（均带热词、场景提示与示例，Flash 经 Keep-Alive 连接池复用）。本机预处理后，无口语/改口/疑问句号线索的纯中文单句（≤ 22 字）或两小句（1 个逗号、≤ 25 字）直接输入。模型须原样保留 P0、GPT-4o 等技术标识与句界重复词；输出过机械兜底检查，不过关就输入本机预处理后的文字 |
 | 粘贴前对焦点 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`RetypeFocus.swift`](client-mac/Sources/RetypeFocus.swift) | 按下快捷键时记下焦点；粘之前焦点换到了不能打字的地方，就等它回来（最多 4 秒）。菜单重新输入时，已确认的 RustDesk 会话、窗口和画面焦点未变则直接进入粘贴队列；等待中发生变化就取消，其他场景沿用原焦点判断 |
 | 远程粘贴 | [`Paster.swift`](client-mac/Sources/Paster.swift) | 读取当前 RustDesk 会话的平台与 Control／Command 置换设置，发送对应的完整粘贴按键；先等 0.7 秒供剪贴板同步，粘贴后保留 2 秒再恢复原剪贴板，连续两句排队输入。等待时切换远程会话会取消粘贴；需要开启剪贴板同步 |
 | 改字记录 | [`Edits.swift`](client-mac/Sources/Edits.swift) | 粘贴后用辅助功能接口盯着那个输入框，记下你把这段字改成了什么，只存本机，给以后的优化攒数据；密码框不读，Electron 应用先请它打开辅助功能树 |
@@ -171,6 +180,8 @@ https://github.com/libin1528/nb-ime 是别人给自己做的 Mac 语音输入法
 - **模拟一次 ⌘V 的那一刻，焦点不在输入框就落空了**，用户只看到「已输入」却什么都没有。要在按下时记住焦点、粘之前对一下。
 - **Electron 应用默认不开辅助功能树**，读不到输入框里的字；对它设一次 `AXManualAccessibility` 再读。
 - **llama.cpp 在 Windows 上不加 `--no-mmap`**，一个 4B 模型要占 5.7GB 内存，加了只占 834MB。
+- **在 RX 6700 XT Vulkan 上对 Qwen3.5-4B 开启无草稿推测解码（`ngram-mod` / `ngram-simple`）并不更快**：混合线性注意力在批量验证和回滚时开销偏高，补逗号时接受率降到 18% 反而变慢，标准解码实测最快最稳。
+- **干净 3 进程环境下 Qwen3-ASR `temperature = 0.0` 没有死循环**：20 段真实改字录音 × 2 轮对照，一致率从 85% 升到 100%，最大延迟从 1.92 秒降到 1.70 秒；前端 1 秒 Mel 窗缓存复用在长句上可再省 100–345ms。
 - **Windows 上 `schtasks /end` 只结束主进程**，识别子进程会变成孤儿继续占显存，重启几次显卡就满了、识别从 0.4 秒变成几秒。计划任务默认优先级是 7（低于正常），机器一忙识别就被挤到后面、内存先被换出，要设成 2。
 
 ## 想自己跑一遍
@@ -211,6 +222,7 @@ https://github.com/libin1528/nb-ime 是别人给自己做的 Mac 语音输入法
 
 - `NBIME --mic-test`：只统计内置麦克风采样，不保存或发送音频；依次验证正常录音、唤醒通知和设备重连通知后的录音。通知由测试进程模拟，不会让电脑真的睡眠。
 - `NBIME --test-file <audio> [--preview on|off]` — 按实时节奏重放音频，可比较预览开关与整句结果。
+- `python3 tools/eval_edits.py --limit 20 --runs 2`：用本机 `edits/` 真实改字录音跑一致率、字错率与延迟回归。
 - `python3 tools/name_candidate_shadow.py <合成候选样本.json>`：独立比较 Jev 的选择。只提交标记为合成的短句，输入法不会读取比较结果。
 - `NBIME --demo <界面>`：截图用，`listen` `quiet` `preview` `long` `think` `done` `miss` `offline` `nosound` `stream`（逐段预览）`morph`（录变形用的一整套）`menu` `onboarding` `settings:0`…`settings:7`（外观）。
 - `NBIME --polish-test <文件>`：文件里一行一句，每句按润色的 8 种档位组合各跑一遍，一行一个 JSON（`--levels 中中,强强` 只跑这几种）。改提示词前后都跑一遍对比。

@@ -42,7 +42,15 @@ NB には目的が二つあり、優先順位があります。
 無料の音声入力アプリはもう十分に便利です。それでも自分で組んだ理由は二つあります。
 
 - **プライバシー。** 標準では音声認識も Q4 による文章の整形も ITX で行います。DeepSeek Flash を選ぶと、整形するテキストだけが DeepSeek に送信されます。
-- **私の作業環境では、自前のサービスのほうが明らかに使い心地がよく、安定している。** 認識は私専用の GPU マシンで動くので、順番待ちも回数制限もなく、外のネットワークの揺らぎにも左右されません。離してから約 0.8 秒で完全な結果が出て、整形は平均でさらに約 0.5 秒。ホットワード表には自分のプロジェクトの名前が入り、ホットキーも整形の強さも自分の癖に合わせてあります。
+- **私の作業環境では、自前のサービスのほうが明らかに使い心地がよく、安定している。** 認識は私専用の GPU マシンで動くので、順番待ちも回数制限もなく、外のネットワークの揺らぎにも左右されません。適応テール短縮、エンコーダウィンドウキャッシュ、短文直出し高速パスにより、キーを離してからおおむね 0.5–0.8 秒で入力が完了します。ホットワード表に加えてアクティブウィンドウやカーソル前文から技術用語を動的に補い、ホットキーも整形の強さも自分の癖に合わせてあります。
+
+## 最近の更新（継続開発中）
+
+- **2026-12-02 · 入力速度と精度の改善イテレーション**：
+  - **誤タップ時の無音通知を抑制**：短い押し間違い（押下 1.5 秒未満・有効聞き取り 1.2 秒未満かつ押下中の警告なし）で無音だった場合は、マイク切替警告を出さず静かにカプセルを閉じるように変更。
+  - **さらなる低遅延**：話し終わり後の無音に応じて尾音待機を縮める適応テール、先頭 150ms を残した無音トリミング、CapsWriter Qwen3-ASR フロントエンドの 128 窓 LRU キャッシュ（長文で 100–345ms 短縮）、きれいな中国語短文・二節文（≤22 / ≤25 字、疑問符ガード付き）の整形スキップ拡張、DeepSeek Flash プロキシの HTTPS Keep-Alive 再利用を追加。
+  - **さらなる高精度**：アクティブアプリのシーン判定・ウィンドウタイトル・カーソル前文・選択範囲を非同期取得するコンテキスト認識（`cache_prompt` を壊さず動的ホットワードとシーン別整形に活用）、小音量向けのソフトリミット AGC、`edits.jsonl` から頻出修正を自動提案するホットワード学習バー、クリーン環境での実測に基づく Qwen3-ASR `temperature = 0.0`（20 件の実録音で一致率 85% → 100%）を導入。
+  - **評価スクリプト**：ローカルの `edits/` 実録音で一致率・CER・遅延を測る `tools/eval_edits.py` を追加。
 
 オンラインの製品は何百万人もの利用者に向けて、規模・コスト・体験の釣り合いを取り、平均的なユーザーに合わせるしかありません。NB はその取捨選択をしなくていい。使うのは私一人なので、どの判断も「自分にとって使いやすいか」だけで決められます。
 
@@ -143,13 +151,14 @@ clone して、まず README、docs/、git log を読んで、各機能がなぜ
 |---|---|---|
 | 録音カプセル | [`Capsule.swift`](client-mac/Sources/Capsule.swift) | システムの `NSGlassEffectView`（clear ガラス＋文字の下に反転色の薄い下地）。点からカプセルに育ち、状態の間をひと続きに変形。波形は音量に追従し、話している間は上に広がって文字をリアルタイム表示 |
 | グローバルホットキー | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | CGEventTap でキーボードとマウスを監視。修飾キー単押し、F キー、マウスのサイドボタンもホットキーにでき、二つまで設定可能。システムにタップを止められた後は実際のキー状態に合わせ直す |
-| 録音とマイク | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`Recordings.swift`](client-mac/Sources/Recordings.swift) | システムに従うかマイクを指定、抜き差しで自動更新。`AVAudioEngine` は作ったときのデバイスしか使わないので、デバイスが変わったら作り直す。外付けマイクの無音が約2秒続くと、押している間に通知する。同じマイクで前回も無音なら約1秒で通知する。通知から内蔵マイクに切り替えて話し続けられ、キーを離した後も5秒間選べる。変更は入力アプリ内に限る。ずっと無音（-55 dB 未満）なら認識に送らない。直近 20 件の録音を wav で残し、履歴から再生できる |
-| プレビュー | [AppController.swift](client-mac/Sources/AppController.swift) | 音声を一度だけ送信し、任意のプレビューは同じ音声バッファを利用します。オフの場合は通常の認識だけを行います。 |
-| ホットワードと「必ず置換」 | [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`Replace.swift`](client-mac/Sources/Replace.swift) | ホットワード画面は標準でクリックして直せる一覧、一行一語のテキストにも切り替え可能。`誤=正` と書けば必ず置換：単語単位、長いほうを優先、一回だけ。効かないルールはその場で黄色になり理由を表示 |
+| 録音・テール・音声前処理 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) · [`Recordings.swift`](client-mac/Sources/Recordings.swift) | システム追従または指定マイクを自動更新。外付けマイク無音は約 2 秒（連続時は約 1 秒）で押下中に通知し、離した後の切替案内は押下 1.5 秒以上（聞き取り 1.2 秒以上）または押下中通知済みの場合のみ表示。話し終わり後にすでに静かなら尾音待機を短縮し、先頭 150ms を超える無音をカット、小音量音声のみ最大 +12 dB のソフト AGC を適用。直近 20 件を wav 保存 |
+| プレビューとエンコーダキャッシュ | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | 音声は一度だけ送信。サーバー側の 128 窓 LRU キャッシュにより、プレビューでエンコード済みの 1 秒 Mel 窓を確定時にビット一致で再利用 |
+| コンテキストと動的ホットワード | [`InputContext.swift`](client-mac/Sources/InputContext.swift) | 押下時にバックグラウンドでアプリ種別（コード／チャット／文書）、ウィンドウタイトル、カーソル前文、選択テキスト（パスワード欄は除外）を取得し、技術識別子を動的ホットワードと整形シーンに反映（`cache_prompt` 維持） |
+| ホットワード・置換・自動学習 | [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`Replace.swift`](client-mac/Sources/Replace.swift) · [`EditLearner.swift`](client-mac/Sources/EditLearner.swift) | 一覧／テキスト双方向編集と `誤=正` 置換に加え、`edits.jsonl` から 2 回以上手直しされた語句を自動抽出し、ホットワード画面上部からワンクリックで追加・無視が可能 |
 | 読みによるホットワード補正 | [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) | モデルが「万三」と書いても、読みがホットワード「Wan3」と同じなら書き換える。中国語は声調まで一致が条件、数字や量詞に接する部分は触らない |
 | ホットワード表の写り込み対策 | [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) | 結果全体や文中に疑わしいホットワード列があれば、ホットワードなしで一度だけ再認識する。空白や再び疑わしい結果なら入力せず、最初の結果に戻さない。プレビューと照合処理を共有し、単語内の空白やハイフンも扱う |
 | 文中の明確な漢字説明による訂正 | [`Spelling.swift`](client-mac/Sources/Spelling.swift) | 口誤修正が有効なとき、名前の直後にある漢字の説明から同音・同声調の字を訂正する。対象の名前と説明だけを変更し、ホットワード、引用、否定、曖昧な内容は保持する |
-| 認識後の整形 | [`Polish.swift`](client-mac/Sources/Polish.swift) · [`DeterminerRestart.swift`](client-mac/Sources/DeterminerRestart.swift) · [`SentenceRestart.swift`](client-mac/Sources/SentenceRestart.swift) | 「言い間違いを除く」「書式を整える」がそれぞれ オフ / 中 / 強。ローカル処理後、句末の記号を含めて15文字以内の中国語の文は、条件を満たせばそのまま入力する。途中に区切りや言い直しがあれば整形を続ける。P0 や GPT-4o などの技術識別子は元の表記を保つ。同じ文の中の一字一句同じ言い直しはコードで削る。文の境界をまたぐ繰り返しは残して保護する。「这这个」のような連続した指示詞の重複は「这个」を残し、モデルが量詞まで削らないよう保護する。小さなモデルの出力は信用せず、「削るだけで足さない、ホットワードは全部残る、人称を消さない、削りすぎない」チェックを通らなければローカル前処理後の文を入力 |
+| 認識後の整形 | [`Polish.swift`](client-mac/Sources/Polish.swift) · [`DeterminerRestart.swift`](client-mac/Sources/DeterminerRestart.swift) · [`SentenceRestart.swift`](client-mac/Sources/SentenceRestart.swift) | 「言い間違いを除く」「書式を整える」がそれぞれ オフ / 中 / 強。ローカル ITX Q4 と DeepSeek Flash（ホットワード・シーン・例示付き、HTTPS Keep-Alive 再利用）に対応。前処理後、言い淀みや疑問符抜けの手がかりがない中国語の単文（≤22 字）または二節文（読点 1 つ・≤25 字）はモデルを通さず直接入力。P0・GPT-4o や文境界をまたぐ繰り返しを保護し、機械チェックに通らなければローカル前処理後の文を入力 |
 | 貼り付け前のフォーカス確認 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`RetypeFocus.swift`](client-mac/Sources/RetypeFocus.swift) | ショートカットを押した時点のフォーカスを覚えておき、貼り付け前に入力できない場所へ移っていたら戻るのを待つ（最大 4 秒）。メニューから再入力する際、確認済みの RustDesk セッション、ウィンドウ、画面のフォーカスが変わっていなければ直接貼り付けキューへ進む。待機中に変わったら中止し、それ以外は従来のフォーカス判定を使う |
 | 手直しの記録 | [`Edits.swift`](client-mac/Sources/Edits.swift) | 貼り付けた後、その入力欄をアクセシビリティ API で見守り、どう書き直したかを記録（この Mac の中だけ、今後の改善用のデータ）。パスワード欄は読まない。Electron アプリには先にアクセシビリティツリーを開いてもらう |
 | メニューバー、設定、初回案内 | [`MenuBar.swift`](client-mac/Sources/MenuBar.swift) · [`SettingsWindow.swift`](client-mac/Sources/SettingsWindow.swift) · [`Onboarding.swift`](client-mac/Sources/Onboarding.swift) | メニューバーのアイコン自体が状態表示：録音中は赤、認識中は順に点灯、未接続はグレー。設定はすべて画面から変更できる |
@@ -171,6 +180,8 @@ clone して、まず README、docs/、git log を読んで、各機能がなぜ
 - **⌘V を模擬した瞬間にフォーカスが入力欄になければ、何も入らない。** ユーザーには「入力済み」と見えるのに何もない。押した時点のフォーカスを覚えておき、貼り付け前に確かめる。
 - **Electron アプリは標準ではアクセシビリティツリーを公開しない**ので入力欄の文字が読めない。アプリに一度 `AXManualAccessibility` を設定してから読み直す。
 - **Windows の llama.cpp で `--no-mmap` を付けないと**、4B モデルでメモリを 5.7GB 使う。付ければ 834MB。
+- **RX 6700 XT Vulkan 上の Qwen3.5-4B ではドラフトなし推測デコード（`ngram-mod` / `ngram-simple`）は通常デコードより遅い**：ハイブリッド線形アテンションのバッチ検証とロールバックのコストが高く、読点挿入時に速度が落ちるため通常デコードを維持。
+- **孤児プロセスを掃除した環境での Qwen3-ASR `temperature = 0.0` はループせず安定**：20 件の実録音 × 2 回で一致率が 85% → 100%、最大遅延が 1.92 秒 → 1.70 秒に改善。1 秒 Mel 窓キャッシュで長文はさらに 100–345ms 短縮。
 - **Windows の `schtasks /end` はメインプロセスしか終わらせない。** 認識の子プロセスが孤児になって GPU メモリを握り続け、何度か再起動すると GPU が埋まって認識が 0.4 秒から数秒になる。タスクスケジューラの既定の優先度 7（通常以下）だと、マシンが忙しいとき認識が後回しにされ、メモリも先に追い出されるので 2 にする。
 
 ## 自分で動かしてみる
