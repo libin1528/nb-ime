@@ -124,6 +124,17 @@ final class Capsule {
         view.onContextMenu = { [weak self] in self?.onContextMenu?() }
     }
 
+    private func syncPanelMouseEvents() {
+        if view.hasSwitchButton {
+            panel.ignoresMouseEvents = false
+        } else if surface.skin.isPersistentCompanion {
+            // 仅在安静停在老家待机时响应悬停/拖动/右键；说话、追焦、冲刺、返航期间全程鼠标穿透，避免干扰前景应用与远程桌面。
+            panel.ignoresMouseEvents = (view.mode != .idle || ghostFlight != nil)
+        } else {
+            panel.ignoresMouseEvents = true
+        }
+    }
+
     private func applySkin() {
         let skin = Settings.current.capsuleSkin
         let changed = surface.skin != skin
@@ -133,7 +144,7 @@ final class Capsule {
         }
         if skin.isPersistentCompanion {
             view.ghostOnRight = Settings.current.companionAnchorX >= 0.5
-            panel.ignoresMouseEvents = false
+            syncPanelMouseEvents()
             if visible {
                 resize(animated: changed)
                 ensureTimer(fps: (view.mode == .idle && ghostFlight == nil) ? 15 : 60)
@@ -143,7 +154,7 @@ final class Capsule {
         } else if changed {
             cancelGhostFlight(clearDock: true)
             caretStart = nil
-            panel.ignoresMouseEvents = !view.hasSwitchButton
+            syncPanelMouseEvents()
             if visible && view.mode == .idle {
                 visible = false
                 panel.orderOut(nil)
@@ -175,7 +186,7 @@ final class Capsule {
         view.clearPreview()
         view.mode = .idle
         view.ghostOnRight = Settings.current.companionAnchorX >= 0.5
-        panel.ignoresMouseEvents = false
+        syncPanelMouseEvents()
         homeScreen = homeScreen ?? NSScreen.main ?? NSScreen.screens.first
         place()
         visible = true
@@ -195,6 +206,7 @@ final class Capsule {
         view.reset()
         view.ghostState.wake()
         view.mode = .listening
+        syncPanelMouseEvents()
         if surface.skin.isPersistentCompanion {
             if !visible {
                 homeScreen = homeScreen ?? NSScreen.main ?? NSScreen.screens.first
@@ -246,6 +258,7 @@ final class Capsule {
         view.ghostState.wake()
         view.mode = .thinking
         view.freeze()
+        syncPanelMouseEvents()
         resize(animated: ghostFlight == nil)
         present()
     }
@@ -256,10 +269,10 @@ final class Capsule {
         dashWork = nil
         if let switchMicrophone {
             view.offerMicrophoneSwitch(switchMicrophone)
-            panel.ignoresMouseEvents = false
         }
         view.mode = mode
         view.clearPreview()
+        syncPanelMouseEvents()
 
         if surface.skin.isPersistentCompanion {
             if !visible { place() }
@@ -317,6 +330,7 @@ final class Capsule {
                 let home = ghostHomeCenter()
                 startGhostFlight(.toHome, to: home)
             } else {
+                syncPanelMouseEvents()
                 resize(animated: true)
                 ensureTimer(fps: 15)
             }
@@ -348,7 +362,7 @@ final class Capsule {
 
     private func clearAction() {
         view.removeMicrophoneSwitch()
-        panel.ignoresMouseEvents = !surface.skin.isPersistentCompanion
+        syncPanelMouseEvents()
     }
 
     /// 静音后恢复收音，接着显示同一次按住的计时。
@@ -356,6 +370,7 @@ final class Capsule {
         clearAction()
         view.ghostState.wake()
         view.mode = .listening
+        syncPanelMouseEvents()
         resize(animated: ghostFlight == nil)
         present()
     }
@@ -464,6 +479,7 @@ final class Capsule {
                 view.ghostOnRight = Settings.current.companionAnchorX >= 0.5
                 ensureTimer(fps: 15)
             }
+            syncPanelMouseEvents()
             onArrive?()
             return
         }
@@ -482,6 +498,7 @@ final class Capsule {
                                   duration: duration, elapsed: 0, onArrive: onArrive)
         view.ghostState.isFlying = (kind != .dash)
         view.ghostState.isDashing = (kind == .dash)
+        syncPanelMouseEvents()
         ensureTimer(fps: 60)
     }
 
@@ -546,6 +563,7 @@ final class Capsule {
                 ghostDockCenter = nil
                 caretStart = nil
                 view.ghostOnRight = Settings.current.companionAnchorX >= 0.5
+                syncPanelMouseEvents()
                 ensureTimer(fps: 15)
             } else {
                 ghostDockCenter = flight.end
@@ -1612,10 +1630,26 @@ enum Caret {
 
     private static var exposedPIDs = Set<pid_t>()
 
+    /// 远程桌面/虚拟机画布中 macOS 无法获知远端系统里的真实光标，直接跳过追焦、安静留在角落。
+    private static let remoteCanvasBundleIDs: Set<String> = [
+        "com.carriez.rustdesk",
+        "com.microsoft.rdc.macos",
+        "com.microsoft.rdc.osx",
+        "com.teamviewer.TeamViewer",
+        "tv.parsec.www",
+        "com.realvnc.vncviewer",
+        "com.apple.ScreenSharing",
+        "com.philandro.anydesk",
+        "com.todesk.mac",
+        "com.oray.sunlogin.macclient",
+        "com.moonlight-stream.Moonlight",
+    ]
+
     /// 按下热键时提前唤醒 Electron / Chromium 应用的辅助功能树，避免首次查询读不到光标。
     static func warmUpFrontmostApp() {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
-        exposeIfNeeded(pid)
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              !(app.bundleIdentifier.map(remoteCanvasBundleIDs.contains) ?? false) else { return }
+        exposeIfNeeded(app.processIdentifier)
     }
 
     private static func exposeIfNeeded(_ pid: pid_t) {
@@ -1629,14 +1663,17 @@ enum Caret {
     /// 兼容旧接口：返回最佳光标或输入焦点矩形（屏幕坐标，原点左下）。
     static func rect() -> NSRect? { locate()?.rect }
 
-    /// 4 层递进定位当前输入焦点：
-    /// 1) 原生 AXSelectedTextRange → AXBoundsForRange（含零长范围回退前 1 字）；
-    /// 2) Chromium / Electron / WebKit 的 AXSelectedTextMarkerRange → AXBoundsForTextMarkerRange；
-    /// 3) 聚焦输入控件自身 frame（聊天框/搜索栏/代码框兜底）；
-    /// 4) 若焦点在巨大编辑器或终端且鼠标位于该控件内，取鼠标附近行位置。
+    /// 严格高置信度 3 层定位（宁缺毋滥，绝不瞎追鼠标）：
+    /// 1) 原生 AXSelectedTextRange → AXBoundsForRange（含零长范围回退 + 控件/窗口边界交叉校验）；
+    /// 2) Chromium / Electron / WebKit 的 AXSelectedTextMarkerRange → AXBoundsForTextMarkerRange（空段落折叠至精确左缘起点）；
+    /// 3) 尺寸明确的紧凑型输入框控件（AXTextField / AXTextArea / AXComboBox / AXSearchField，排除整窗画布）。
+    /// 拿不到可靠位置（如远程桌面或自绘大画布）时直接返回 nil，小幽灵安静留在角落不乱飞。
     static func locate() -> Hit? {
-        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
-            exposeIfNeeded(pid)
+        if let app = NSWorkspace.shared.frontmostApplication {
+            if let bid = app.bundleIdentifier, remoteCanvasBundleIDs.contains(bid) {
+                return nil
+            }
+            exposeIfNeeded(app.processIdentifier)
         }
         guard let el = focusedElement() else { return nil }
 
@@ -1668,38 +1705,18 @@ enum Caret {
             return Hit(rect: r, precision: .exact, source: "AXTextMarker:\(role)")
         }
 
-        // 第 3 层：聚焦元素本身（输入框 / 编辑器 / 终端）
+        // 第 3 层：仅接受尺寸明确的紧凑型输入框控件（排除占满窗口的自绘画布，且绝不退化去追鼠标）
         if let frame = elFrame {
-            let isInputLike = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXWebArea", "AXGroup", "AXStaticText"].contains(role)
-            if isInputLike && frame.width >= 20 && frame.height >= 12 {
-                if frame.height <= 260 {
-                    // 聊天输入框、搜索框等：停靠在输入框左侧输入起始处上方
-                    let r = NSRect(x: frame.minX + min(24, frame.width * 0.15),
-                                   y: frame.maxY - min(24, frame.height * 0.45),
-                                   width: 1, height: 20)
-                    return Hit(rect: r, precision: .element, source: "AXElement:\(role)")
-                }
-                // 大面积编辑器或终端：如果鼠标刚好停留在控件内，以鼠标所在行附近作为停靠参考
-                let mouse = NSEvent.mouseLocation
-                if frame.contains(mouse) {
-                    let r = NSRect(x: mouse.x, y: mouse.y - 10, width: 1, height: 20)
-                    return Hit(rect: r, precision: .element, source: "AXAreaMouse:\(role)")
-                }
-                let r = NSRect(x: frame.minX + 36, y: frame.maxY - 48, width: 1, height: 20)
-                return Hit(rect: r, precision: .element, source: "AXAreaTop:\(role)")
+            let isCompactInput = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role)
+            let notWholeWindow = winFrame.map { frame.height < $0.height * 0.65 } ?? true
+            if isCompactInput && notWholeWindow && frame.width >= 40 && frame.height >= 14 && frame.height <= 220 {
+                let r = NSRect(x: frame.minX + min(24, frame.width * 0.15),
+                               y: frame.maxY - min(24, frame.height * 0.45),
+                               width: 1, height: 20)
+                return Hit(rect: r, precision: .element, source: "AXElement:\(role)")
             }
         }
 
-        // 第 4 层：某些应用（如部分 Electron / Flutter 自绘输入框）聚焦在 AXWindow 时，取前置窗口内鼠标附近作为参考
-        if let winFrame {
-            let mouse = NSEvent.mouseLocation
-            if winFrame.contains(mouse) {
-                let r = NSRect(x: mouse.x, y: mouse.y - 10, width: 1, height: 20)
-                return Hit(rect: r, precision: .element, source: "AXWindowMouse:\(role)")
-            }
-        }
-
-        Log.w("小幽灵焦点细节：role=\(role) elFrame=\(elFrame.map { "\($0.origin.x),\($0.origin.y) \($0.width)x\($0.height)" } ?? "nil")")
         return nil
     }
 
