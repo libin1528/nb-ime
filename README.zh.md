@@ -56,8 +56,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="design/readme/settings-showcase-dark.png">
-    <img src="design/readme/settings-showcase.png" width="880" alt="全新侧栏极简设置窗口，内置实景皮肤预览舞台与 AI 调优面板">
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/settings-showcase-zh-dark.png">
+    <img src="design/readme/settings-showcase-zh.png" width="880" alt="全新侧栏极简设置窗口，内置实景皮肤预览舞台与 AI 调优面板">
   </picture>
 </p>
 

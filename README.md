@@ -66,7 +66,7 @@ Four purpose-built floating skins — **Antigravity** (waveform-free card with a
 - **Audio ducking** — Optional smooth fade-down of other apps' playback while holding the hotkey, restoring gently on release without sending media-player commands.
 
 > [!NOTE]
-> The app's UI labels, iteration logs in `docs/`, and commit messages are written in Chinese. Modern AI coding agents read and localize them cleanly — hand them the whole repo.
+> The default runtime UI strings and iteration logs in `docs/` are written in Chinese (screenshots above show localized English labels). Modern AI coding agents read and localize the app cleanly — hand them the whole repo.
 
 ---
 
