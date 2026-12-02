@@ -52,7 +52,14 @@
 
 ## スキンとインターフェース
 
-**Antigravity**（波形を排し下部の 4 色エネルギービームだけで表現）、**AI Glow**（Liquid Glass + 連続周回エッジ光）、**Frosted Glass**（実 `NSVisualEffectView` すりガラス + フレネル光沢縁）、**Minimal Flat**（1px 精密輪郭 + ライブ赤ドット）の 4 スキンを、サイドバー型のミニマルな設定画面でリアルタイムに切り替えられます。
+常駐デスクトップコンパニオンの **Little Ghost（小幽灵）**（待機中は半透明で好きな隅にドラッグ固定・右クリックでメニュー表示、話すと入力カーソルの上へ弧を描いて移動し、入力完了時にテキスト先頭から末尾へ駆け抜けて緑の `✓` リップルを弾かせたあと元の位置へ帰還）に加え、**Antigravity**（波形を排し下部の 4 色エネルギービームだけで表現）、**AI Glow**（Liquid Glass + 連続周回エッジ光）、**Frosted Glass**（実 `NSVisualEffectView` すりガラス + フレネル光沢縁）、**Minimal Flat**（1px 精密輪郭 + ライブ赤ドット）の 5 スキンを、サイドバー型のミニマルな設定画面でリアルタイムに切り替えられます。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/ghost-showcase-en-dark.png">
+    <img src="design/readme/ghost-showcase-en.png" width="880" alt="Little Ghost デスクトップコンパニオン：半透明待機、カーソル追従録音、星軌認識、書き抜きダッシュ、完了リップル">
+  </picture>
+</p>
 
 <p align="center">
   <picture>

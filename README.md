@@ -52,7 +52,14 @@
 
 ## Skins & Interface
 
-Four purpose-built floating skins — **Antigravity** (waveform-free card with a 4-color bottom energy beam), **AI Glow** (Liquid Glass with continuous orbital dispersion), **Frosted Glass** (real `NSVisualEffectView` blur + directional Fresnel rim), and **Minimal Flat** (1px hairline contour + live red dot) — paired with a minimalist sidebar Settings window and a live preview stage.
+Five purpose-built native skins — **Little Ghost** (a persistent desktop companion that stays softly translucent in any draggable corner, exposes the full menu on right-click, flies above your caret on key-down, expresses every state purely through graphics, dashes from text head to tail as words land, pops a mint-green `✓` ripple, and glides back home), **Antigravity** (waveform-free card with a 4-color bottom energy beam), **AI Glow** (Liquid Glass with continuous orbital dispersion), **Frosted Glass** (real `NSVisualEffectView` blur + directional Fresnel rim), and **Minimal Flat** (1px hairline contour + live red dot) — paired with a minimalist sidebar Settings window and a live preview stage.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/ghost-showcase-en-dark.png">
+    <img src="design/readme/ghost-showcase-en.png" width="880" alt="Little Ghost desktop companion: translucent idle, caret-chasing listen, orbital thinking, writing dash, and done ripple">
+  </picture>
+</p>
 
 <p align="center">
   <picture>
@@ -118,7 +125,7 @@ The Mac client handles audio capture, floating preview, post-processing guardrai
 
 | Area | Files | Highlights |
 |---|---|---|
-| Floating HUD & skins | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | Four skins (`NSGlassEffectView`, layered `NSVisualEffectView`, floating energy beam, 1px hairline); critically damped motion, fast-attack/slow-release waveforms, shared CoreText baseline alignment |
+| Floating HUD & skins | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | Five skins including the persistent **Little Ghost** companion (60 FPS Bézier caret-chasing, head-to-tail writing dash, 4-tier Electron/Chromium/Flutter caret resolver, uniform idle translucency, pure graphical states) plus `NSGlassEffectView`, layered `NSVisualEffectView`, floating energy beam, and 1px hairline |
 | Global hotkeys | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | `CGEventTap` across keyboard & mouse: lone modifiers, F-keys, or mouse side buttons (up to two); auto-resyncs if macOS disables the tap; clean pass-through in RustDesk |
 | Audio & VAD frontend | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | Explicit mic selection with plug/unplug recovery, short-tap silence guard, adaptive tail trimming, leading-silence crop (150 ms pre-roll), +12 dB soft-limiting AGC, last 20 WAV clips kept locally |
 | Streaming & encoder cache | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | Single audio upload shared between live preview and final pass; 128-window LRU mel cache reuses encoded preview windows bit-identically on finalization |

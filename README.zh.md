@@ -52,7 +52,14 @@
 
 ## 皮肤与界面
 
-提供四款定位清晰的悬浮皮肤——**Antigravity**（无波形精简卡片 + 底部四色能量光束）、**AI 流光**（Liquid Glass + 连续轨道光学边光）、**通透玻璃**（原生 `NSVisualEffectView` 实时磨砂 + 方向性菲涅尔高光边）与 **极简平面**（1px 精密轮廓 + 微雕波形与呼吸红点），配合全新侧栏式极简设置窗口与实景预览舞台。
+提供五款定位清晰的原生皮肤——**小幽灵**（常驻桌角的桌面伴侣：待机半透明可拖动并支持右键呼出完整菜单，按下说话弧线飞至输入光标上方、纯图形表达收音与星轨识别，松开瞬间从文字头「咻」地冲刺到文字尾绽放薄荷绿 `✓` 涟漪再优雅返航）、**Antigravity**（无波形精简卡片 + 底部四色能量光束）、**AI 流光**（Liquid Glass + 连续轨道光学边光）、**通透玻璃**（原生 `NSVisualEffectView` 实时磨砂 + 方向性菲涅尔高光边）与 **极简平面**（1px 精密轮廓 + 微雕波形与呼吸红点），配合全新侧栏式极简设置窗口与实景预览舞台。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/ghost-showcase-zh-dark.png">
+    <img src="design/readme/ghost-showcase-zh.png" width="880" alt="小幽灵桌面伴侣：待机半透明、追焦收音、星轨识别、写字冲刺与完成返航">
+  </picture>
+</p>
 
 <p align="center">
   <picture>
@@ -115,7 +122,7 @@ Mac 客户端负责收音、悬浮预览、本地纠错兜底与焦点校验粘�
 
 | 模块 | 文件 | 亮点 |
 |---|---|---|
-| 悬浮胶囊与四款皮肤 | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | `NSGlassEffectView`、底层独立 `NSVisualEffectView`、内缩四色能量光束与 1px 轮廓；临界阻尼动效、快攻慢放波形包络与 CoreText 基线对齐 |
+| 悬浮胶囊与五款皮肤 | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | 常驻**小幽灵**伴侣（60 FPS 二次贝塞尔追焦、字头→字尾写字冲刺、4 层 Electron/Chromium/Flutter 光标定位、待机统一离屏半透明与纯图形状态），以及 `NSGlassEffectView`、底层独立 `NSVisualEffectView`、内缩四色能量光束与 1px 轮廓 |
 | 全局快捷键 | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | 基于 `CGEventTap` 同时监听键鼠：单按修饰键、F 键、鼠标侧键（可设两个）；钩子被系统停用后自动重对齐；RustDesk 中单按不透传、组合键完好保留 |
 | 录音与音频前端 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | 指定麦克风与插拔/唤醒自动恢复、短按防误报无声、自适应尾音、前导静音裁剪（留 150ms 起音）、+12 dB 软限幅 AGC，本地保留最近 20 段 WAV |
 | 流式预览与编码缓存 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | 音频单次上传共享给预览与定稿；服务端 128 窗 LRU Mel 缓存让定稿位一致复用预览算过的音频窗 |
