@@ -92,18 +92,34 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         if !tracking { retypeAction.prepare() }
-        rebuild()
+        rebuild(into: menu, headerView: header)
     }
     func menuWillOpen(_ menu: NSMenu) { tracking = true }
     func menuDidClose(_ menu: NSMenu) { tracking = false }
 
+    /// 供常驻小幽灵右键呼出完整菜单，与顶部菜单栏内容完全一致。
+    func contextMenu() -> NSMenu {
+        retypeAction.prepare()
+        let m = NSMenu()
+        m.autoenablesItems = false
+        let h = MenuHeader()
+        h.status = state.status
+        rebuild(into: m, headerView: h)
+        return m
+    }
+
     private func rebuild() {
-        menu.removeAllItems()
-        header.hotkeys = hotkeys().map(Hotkey.keyLabel)
+        rebuild(into: menu, headerView: header)
+    }
+
+    private func rebuild(into targetMenu: NSMenu, headerView: MenuHeader) {
+        targetMenu.removeAllItems()
+        headerView.status = state.status
+        headerView.hotkeys = hotkeys().map(Hotkey.keyLabel)
         let head = NSMenuItem()
-        head.view = header
-        menu.addItem(head)
-        menu.addItem(.separator())
+        head.view = headerView
+        targetMenu.addItem(head)
+        targetMenu.addItem(.separator())
 
         // 最近识别：二级菜单列最近 5 条，点一下复制；最新一条直接摆在外面，点一下重新输入到当前输入框
         let recent = Array(recentEntries().prefix(5))
@@ -116,30 +132,30 @@ final class MenuBar: NSObject, NSMenuDelegate {
         }
         let recentItem = NSMenuItem(title: "最近识别", action: nil, keyEquivalent: "")
         recentItem.submenu = sub
-        menu.addItem(recentItem)
+        targetMenu.addItem(recentItem)
         if let last = recent.first {
-            menu.addItem(recentLine(last.text, width: 200, hint: "重新输入") { [weak self] in
+            targetMenu.addItem(recentLine(last.text, width: 200, hint: "重新输入") { [weak self] in
                 self?.retypeAction.send(last.text, regular: { [weak self] text in self?.onRetype?(text, nil) },
                                        remote: { [weak self] text, valid in self?.onRetype?(text, valid) },
                                        cancelled: { [weak self] in self?.onRetypeCancelled?() })
             })
         }
-        menu.addItem(.separator())
+        targetMenu.addItem(.separator())
 
         switch state.status {
         case .offline:
-            menu.addItem(item("重新连接", "") { [weak self] in self?.onReconnect?() })
+            targetMenu.addItem(item("重新连接", "") { [weak self] in self?.onReconnect?() })
         case .noLocalNetwork:
-            menu.addItem(item("打开本地网络权限…", "") { [weak self] in self?.onLocalNetwork?() })
-            menu.addItem(item("重新连接", "") { [weak self] in self?.onReconnect?() })
+            targetMenu.addItem(item("打开本地网络权限…", "") { [weak self] in self?.onLocalNetwork?() })
+            targetMenu.addItem(item("重新连接", "") { [weak self] in self?.onReconnect?() })
         case .needsAccess:
-            menu.addItem(item("打开辅助功能权限…", "") { [weak self] in self?.onAccess?() })
+            targetMenu.addItem(item("打开辅助功能权限…", "") { [weak self] in self?.onAccess?() })
         default:
             break
         }
         let pause = item("暂停语音输入", "") { [weak self] in self?.onPause?() }
         pause.state = state.status == .paused ? .on : .off
-        menu.addItem(pause)
+        targetMenu.addItem(pause)
         // 和 Agent 迭代一轮：达到节奏时高亮提醒，点一下直接复制提示词
         let tune = item("和 Agent 迭代一轮…", "") { [weak self] in self?.onTune?() }
         if let badge = tuningHint() {
@@ -149,11 +165,11 @@ final class MenuBar: NSObject, NSMenuDelegate {
             hint(tune, badge.text, at: 268, color: color, bold: badge.due)
         }
         tune.toolTip = "复制一段提示词粘给你的 Agent：它会读本机改字记录、词库和配置，帮你一起迭代输入法"
-        menu.addItem(tune)
-        menu.addItem(item("设置…", ",") { [weak self] in self?.onSettings?() })
-        menu.addItem(.separator())
+        targetMenu.addItem(tune)
+        targetMenu.addItem(item("设置…", ",") { [weak self] in self?.onSettings?() })
+        targetMenu.addItem(.separator())
         let quit = NSMenuItem(title: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.addItem(quit)
+        targetMenu.addItem(quit)
     }
 
     private func item(_ title: String, _ key: String, _ f: @escaping () -> Void) -> NSMenuItem {

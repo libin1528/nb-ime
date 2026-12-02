@@ -54,7 +54,7 @@ final class AppearancePane: Pane {
     override var scrollsContent: Bool { true }
 
     private enum PreviewState: Int, CaseIterable {
-        case preview, listening, thinking, done
+        case preview, listening, thinking, done, idle
 
         var title: String {
             switch self {
@@ -62,13 +62,17 @@ final class AppearancePane: Pane {
             case .listening: return "收音"
             case .thinking: return "识别中"
             case .done: return "已输入"
+            case .idle: return "待机"
             }
         }
     }
 
     private let surface = CapsuleSurface()
     private let descriptionLabel = UI.label("", size: 12, color: .secondaryLabelColor)
-    private var previewState = PreviewState.preview
+    private var statePicker: NSSegmentedControl?
+    private var hudPositionControl: NSSegmentedControl?
+    private var hudPositionDetail: NSTextField?
+    private var previewState = PreviewState.listening
     private var previewTimer: Timer?
     private var phase: Float = 0
     private var sizeConstraints: [NSLayoutConstraint] = []
@@ -80,6 +84,8 @@ final class AppearancePane: Pane {
         let selected = skins.firstIndex(of: s.capsuleSkin) ?? 0
         add(UI.segmented(skins.map(\.title), selected: selected) { [weak self] index in
             Settings.current.capsuleSkin = skins[index]
+            self?.syncStatePicker()
+            self?.applyPreviewState()
             self?.refresh()
         }, full: false, after: 8)
         add(descriptionLabel, after: 14)
@@ -90,44 +96,77 @@ final class AppearancePane: Pane {
         surface.translatesAutoresizingMaskIntoConstraints = false
         stage.addSubview(surface)
 
-        let statePicker = UI.segmented(PreviewState.allCases.map(\.title), selected: 0) { [weak self] idx in
-            guard let self, let st = PreviewState(rawValue: idx) else { return }
-            self.previewState = st
+        previewState = s.capsuleSkin.isPersistentCompanion ? .listening : .preview
+        let picker = UI.segmented(["实时预览", "收音", "识别中", "已输入"], selected: 0) { [weak self] idx in
+            guard let self else { return }
+            let states = self.availablePreviewStates()
+            guard idx >= 0 && idx < states.count else { return }
+            self.previewState = states[idx]
             self.applyPreviewState()
             self.refresh()
         }
-        statePicker.controlSize = .small
-        statePicker.translatesAutoresizingMaskIntoConstraints = false
-        stage.addSubview(statePicker)
+        picker.controlSize = .small
+        picker.translatesAutoresizingMaskIntoConstraints = false
+        statePicker = picker
+        stage.addSubview(picker)
 
         NSLayoutConstraint.activate([
             surface.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
             surface.centerYAnchor.constraint(equalTo: stage.centerYAnchor, constant: -14),
-            statePicker.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
-            statePicker.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -12),
+            picker.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
+            picker.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -12),
         ])
         add(GroupView([stage], fill: UI.wellBG), after: 18)
 
         add(UI.sectionTitle("显示方式"), after: 8)
+        let posSeg = UI.segmented(["屏幕底部", "跟着光标"], selected: s.hudPosition == "caret" ? 1 : 0) {
+            Settings.current.hudPosition = $0 == 1 ? "caret" : "bottom"
+        }
+        hudPositionControl = posSeg
+        let posRow = UI.row("提示框位置", "「跟着光标」在无法获取光标的应用中退回屏幕底部", posSeg, detailWidth: 270)
+        hudPositionDetail = ((posRow as? NSStackView)?.arrangedSubviews.first as? NSStackView)?.arrangedSubviews.last as? NSTextField
         add(GroupView([
-            UI.row("提示框位置", "「跟着光标」在无法获取光标的应用中退回屏幕底部",
-                   UI.segmented(["屏幕底部", "跟着光标"], selected: s.hudPosition == "caret" ? 1 : 0) {
-                       Settings.current.hudPosition = $0 == 1 ? "caret" : "bottom"
-                   }, detailWidth: 270),
+            posRow,
             UI.row("说话时显示实时预览", "关闭后只显示收音状态，画面更安静",
                    UI.toggle(s.streamPreview) { Settings.current.streamPreview = $0 }),
         ]), after: 0)
 
+        syncStatePicker()
         applyPreviewState()
         refresh()
+    }
+
+    private func availablePreviewStates() -> [PreviewState] {
+        Settings.current.capsuleSkin.isPersistentCompanion
+            ? [.idle, .listening, .preview, .thinking, .done]
+            : [.preview, .listening, .thinking, .done]
+    }
+
+    private func syncStatePicker() {
+        guard let picker = statePicker else { return }
+        let states = availablePreviewStates()
+        if !states.contains(previewState) {
+            previewState = states.first ?? .preview
+        }
+        picker.segmentCount = states.count
+        for (i, st) in states.enumerated() {
+            picker.setLabel(st.title, forSegment: i)
+            picker.setWidth(0, forSegment: i)
+        }
+        picker.selectedSegment = states.firstIndex(of: previewState) ?? 0
     }
 
     private func applyPreviewState() {
         let content = surface.content
         content.reset()
         switch previewState {
+        case .idle:
+            content.mode = .idle
+            content.ghostState.idleElapsed = 0
+            content.ghostState.opacity = content.ghostState.targetOpacity(for: .idle)
         case .preview:
             content.mode = .listening
+            content.ghostState.opacity = 1.0
             for i in 0..<32 {
                 content.target = Float(0.18 + 0.58 * abs(sin(Double(i) * 0.42) * cos(Double(i) * 0.17)))
                 content.tick()
@@ -136,22 +175,31 @@ final class AppearancePane: Pane {
             content.freeze()
         case .listening:
             content.mode = .listening
+            content.ghostState.opacity = 1.0
             for i in 0..<32 {
                 content.target = Float(0.2 + 0.65 * abs(sin(Double(i) * 0.42) * cos(Double(i) * 0.19)))
                 content.tick()
             }
         case .thinking:
             content.mode = .thinking
+            content.ghostState.opacity = 1.0
             content.freeze()
         case .done:
             content.mode = .done(18)
+            content.ghostState.opacity = 1.0
+            content.ghostState.triggerDone()
         }
     }
 
     private func refresh() {
         let skin = Settings.current.capsuleSkin
         surface.skin = skin
+        surface.content.ghostOnRight = skin.isPersistentCompanion
         descriptionLabel.stringValue = skin.detail
+        hudPositionControl?.isEnabled = !skin.isPersistentCompanion
+        hudPositionDetail?.stringValue = skin.isPersistentCompanion
+            ? "待机半透明常驻角落，说话时自动飞到光标旁，输完掠过文字后飞回；左键可拖动老家位置"
+            : "「跟着光标」在无法获取光标的应用中退回屏幕底部"
         surface.wantsLayer = true
         if skin.hasPanelShadow {
             surface.shadow = NSShadow()
@@ -181,7 +229,7 @@ final class AppearancePane: Pane {
             guard let self else { return }
             self.phase += 0.14
             self.surface.content.target = 0.18 + (sin(self.phase) * cos(self.phase * 0.45) + 1) * 0.34
-            self.surface.content.tick()
+            self.surface.content.tick(dt: 1.0 / 30)
         }
         RunLoop.main.add(timer, forMode: .common)
         previewTimer = timer

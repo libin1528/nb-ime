@@ -123,6 +123,30 @@ import Cocoa
             check(palette.spectrum.count == 4, "Antigravity 包含完整的谷歌四色光谱")
             check(CapsuleSkin.minimal.minimalBorder(dark: dark).alphaComponent > 0.08, "极简平面保留 1px 精密边界")
         }
+        check(CapsuleSkin(storedValue: "ghost") == .ghost, "小幽灵皮肤可从配置恢复")
+        check(CapsuleSkin.ghost.isPersistentCompanion && !CapsuleSkin.antigravity.isPersistentCompanion, "仅小幽灵启用常驻伴侣交互形态")
+        view.skin = .ghost
+        view.clearPreview()
+        let pureSlot = NSSize(width: GhostCompanion.slotSize, height: GhostCompanion.slotSize)
+        for mode: Capsule.Mode in [.idle, .listening, .thinking, .done(12), .miss, .offline] {
+            view.mode = mode
+            check(view.desiredSize() == pureSlot, "小幽灵 \(mode) 纯图形表达，不弹笨重语音条")
+        }
+        view.mode = .note("mic.slash", "没听到声音")
+        check(view.desiredSize().width > pureSlot.width, "小幽灵系统提醒保留轻气泡")
+        var gState = GhostState()
+        for _ in 0..<250 { gState.tick(dt: 0.1, mode: .idle, quiet: false, ghostOnRight: true, reduceMotion: false) }
+        check(gState.isNapping, "小幽灵长久待机自动进入轻打盹状态")
+        check(gState.opacity < 0.55, "小幽灵非活跃待机保持柔和半透明（\(gState.opacity)）")
+        gState.wake()
+        check(!gState.isNapping, "交互或说话时立即从打盹唤醒")
+        for _ in 0..<30 { gState.tick(dt: 0.05, mode: .listening, quiet: false, ghostOnRight: true, reduceMotion: false) }
+        check(gState.opacity > 0.98, "小幽灵活跃收音时恢复完全不透明（\(gState.opacity)）")
+        for _ in 0..<40 { gState.tick(dt: 0.05, mode: .idle, quiet: false, ghostOnRight: true, reduceMotion: false) }
+        check(gState.opacity < 0.55, "小幽灵回到待机后平滑恢复半透明（\(gState.opacity)）")
+        gState.isHovered = true
+        for _ in 0..<30 { gState.tick(dt: 0.05, mode: .idle, quiet: false, ghostOnRight: true, reduceMotion: false) }
+        check(gState.opacity > 0.98, "鼠标悬停交互时恢复完全不透明")
         check(CapsuleSkin.minimal.textFont.pointSize < CapsuleSkin.glass.textFont.pointSize, "平面字号比玻璃小")
         check(CapsuleSkin.minimal.rowHeight < CapsuleSkin.glass.rowHeight, "平面状态条比玻璃小")
         print("Capsule skins: \(passed) passed, \(failed) failed")

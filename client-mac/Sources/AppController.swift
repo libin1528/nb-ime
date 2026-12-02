@@ -20,6 +20,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private let recentRepeat = RecentRepeat()
     private lazy var capsule = Capsule()
     private var menuBar: MenuBar?
+    private var cachedAgentDue = false
     private lazy var settingsWindow = SettingsWindow(host: self)
     private lazy var onboarding = Onboarding()
     private let edits = EditWatcher()
@@ -154,10 +155,19 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             self?.settingsChanged()
         }
+        NotificationCenter.default.addObserver(forName: .hotwordsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshAgentDue()
+        }
+        NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshAgentDue()
+        }
         if let demo {
             runDemo(demo)
             return
         }
+        capsule.onContextMenu = { [weak self] in self?.menuBar?.contextMenu() }
+        refreshAgentDue()
+        capsule.showIdleIfPersistent()
         if !s.onboarded || !Onboarding.micOK || !Onboarding.accessOK {
             onboarding.show()
         }
@@ -325,6 +335,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         peakLevel = 0
         let front = NSWorkspace.shared.frontmostApplication
         frontApp = front?.localizedName ?? ""
+        Caret.warmUpFrontmostApp()
         recorder.start()
         frontFocus = EditWatcher.focused()
         inputContext = InputContext(appName: frontApp, bundleID: front?.bundleIdentifier ?? "")
@@ -898,6 +909,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         refreshStatus()
     }
 
+    private func refreshAgentDue() {
+        cachedAgentDue = Tuning.status().isDue
+        refreshStatus()
+    }
+
     private func refreshStatus() {
         guard let menuBar else { return }
         var st = MenuBar.State()
@@ -908,6 +924,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         st.recording = phase == .recording || phase == .finishing
         st.thinking = !releasedAt.isEmpty || polishing > 0
         menuBar.update(st)
+        capsule.syncCompanion(offline: st.status == .offline || st.status == .noLocalNetwork,
+                              paused: st.status == .paused,
+                              agentDue: cachedAgentDue)
     }
 
     static func setLoginItem(_ on: Bool) {
