@@ -1,0 +1,94 @@
+import Cocoa
+
+/// 听写和菜单操作各自携带捕获时的应用与焦点，重认、等待和排队期间不重选目标。
+struct PasteFocus {
+    let target: PasteTarget
+    let element: AXUIElement?
+    let remote: RetypeFocus?
+
+    static func capture(app: NSRunningApplication?, beforeMenu: Bool = false) -> PasteFocus? {
+        guard let app else { return nil }
+        let target = PasteTarget(app)
+        let remote = target.isRustDesk ? RetypeFocus.capture(RetypeFocus.observe(beforeMenu: beforeMenu, target: target)) : nil
+        let element = remote?.observed.element ?? (beforeMenu ? RecentRepeat.Context.focused(in: target.pid) : EditWatcher.focused())
+        return PasteFocus(target: target, element: Self.owned(element, by: target.pid), remote: remote)
+    }
+
+    func matchesCurrent() -> Bool {
+        guard PasteTarget.frontmost() == target else { return false }
+        if let remote { return remote.matches(RetypeFocus.observe(target: target)) }
+        let focus = EditWatcher.focused()
+        if let focus, Self.owned(focus, by: target.pid) == nil { return false }
+        if element != nil, !sameElement(focus) { return false }
+        let role = focus.map(EditWatcher.role)
+        let editable = focus.map { EditWatcher.isEditable($0, role: role) } ?? false
+        return allows(focus, editable: editable, role: role)
+    }
+
+    func allows(_ focus: AXUIElement?, editable: Bool, role: String?) -> Bool {
+        if target.isRustDesk { return target.rustDeskSession != nil && editable && sameElement(focus) }
+        if element == nil { return focus == nil || editable }
+        guard sameElement(focus) else { return false }
+        // 原焦点仍在时兼容自绘编辑器。能明确识别的按钮、窗口和菜单仍需等待。
+        return editable || !["AXButton", "AXWindow", "AXDialog", "AXSheet", "AXToolbar", "AXMenu",
+                             "AXMenuBar", "AXPopover", "AXStaticText"].contains(role ?? "")
+    }
+
+    private func sameElement(_ focus: AXUIElement?) -> Bool {
+        guard let element, let focus else { return false }
+        return CFEqual(element, focus)
+    }
+
+    private static func owned(_ element: AXUIElement?, by pid: pid_t) -> AXUIElement? {
+        guard let element else { return nil }
+        var owner: pid_t = 0
+        return AXUIElementGetPid(element, &owner) == .success && owner == pid ? element : nil
+    }
+}
+
+/// 等焦点的计时器和 Paster 回调按历史条目关联，显式重贴不能再次提交同一条在途请求。
+final class PasteFlow {
+    private let now: () -> TimeInterval
+    private let later: PasteDelivery.Later
+    private var inFlight = Set<UUID>()
+    var isBusy: Bool { !inFlight.isEmpty }
+    func contains(_ id: UUID) -> Bool { inFlight.contains(id) }
+
+    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         later: @escaping PasteDelivery.Later = { delay, work in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work) }) {
+        self.now = now
+        self.later = later
+    }
+
+    @discardableResult
+    func submit(_ id: UUID, wait: TimeInterval, valid: @escaping () -> Bool,
+                send: @escaping (@escaping (PasteStatus) -> Void) -> Void,
+                report: @escaping (PasteStatus) -> Void) -> Bool {
+        guard inFlight.insert(id).inserted else { return false }
+        let deadline = now() + wait
+        func update(_ status: PasteStatus) {
+            if status == .posted || status.needsRecovery { inFlight.remove(id) }
+            report(status)
+        }
+        func poll() {
+            let focused = now() < deadline && valid()
+            let remaining = deadline - now()
+            if remaining <= 0 {
+                update(.targetChanged)
+            } else if focused {
+                send(update)
+            } else {
+                later(min(0.1, remaining), poll)
+            }
+        }
+        if valid(), wait == 0 || now() < deadline {
+            send(update)
+        } else if wait > 0 {
+            update(.waitingForFocus)
+            later(min(0.1, wait), poll)
+        } else {
+            update(.targetChanged)
+        }
+        return true
+    }
+}

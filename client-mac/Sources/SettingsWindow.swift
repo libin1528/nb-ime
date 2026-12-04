@@ -672,7 +672,7 @@ private final class HistoryCell: NSTableCellView {
     private static var player: (name: String, sound: NSSound)?
 
     init(_ e: HistoryEntry, width: CGFloat) {
-        var bs = [UI.button("复制") { Paster.copy(e.text) }]
+        var bs = [UI.button(e.needsPasteRecovery ? "复制未发送结果" : "复制") { Paster.copy(e.text) }]
         if let name = e.audio, FileManager.default.fileExists(atPath: Recordings.url(name).path) {
             bs.insert(UI.button("回听") {
                 let stopOnly = Self.player?.name == name && Self.player?.sound.isPlaying == true

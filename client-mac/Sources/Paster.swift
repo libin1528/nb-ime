@@ -7,13 +7,24 @@
 import Cocoa
 
 enum Paster {
-    private static let delivery = PasteDelivery()
+    private static let delivery = PasteDelivery(canPost: CGPreflightPostEventAccess)
 
-    static func paste(_ text: String, restore: Bool, validating: (() -> Bool)? = nil) { delivery.paste(text, restore: restore, validating: validating) }
+    static func paste(_ text: String, restore: Bool, validating: (() -> Bool)? = nil,
+                      observe: (() -> (() -> Bool)?)? = nil, report: ((PasteStatus) -> Void)? = nil) {
+        delivery.paste(text, restore: restore, validating: validating, observe: observe, report: report)
+    }
 
     static func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+enum PasteStatus: Equatable {
+    case waitingForFocus, queued, syncing, posted, observed, targetChanged, clipboardChanged, failed
+
+    var needsRecovery: Bool {
+        self == .targetChanged || self == .clipboardChanged || self == .failed
     }
 }
 
@@ -24,10 +35,19 @@ struct PasteTarget: Equatable {
     var isRustDesk: Bool { bundleID == "com.carriez.rustdesk" }
 
     static func frontmost() -> PasteTarget? {
-        NSWorkspace.shared.frontmostApplication.map {
-            PasteTarget(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier,
-                        rustDeskSession: $0.bundleIdentifier == "com.carriez.rustdesk" ? RustDeskPaste.current(pid: $0.processIdentifier) : nil)
-        }
+        NSWorkspace.shared.frontmostApplication.map(Self.init)
+    }
+
+    init(_ app: NSRunningApplication) {
+        let pid = app.processIdentifier
+        self.init(pid: pid, bundleID: app.bundleIdentifier,
+                  rustDeskSession: app.bundleIdentifier == "com.carriez.rustdesk" ? RustDeskPaste.current(pid: pid) : nil)
+    }
+
+    init(pid: pid_t, bundleID: String?, rustDeskSession: RustDeskPasteSession? = nil) {
+        self.pid = pid
+        self.bundleID = bundleID
+        self.rustDeskSession = rustDeskSession
     }
 }
 
@@ -40,6 +60,8 @@ final class PasteDelivery {
         let restore: Bool
         let target: PasteTarget?
         let validating: (() -> Bool)?
+        let observe: (() -> (() -> Bool)?)?
+        let report: ((PasteStatus) -> Void)?
     }
 
     static let localRestoreDelay: TimeInterval = 0.35
@@ -65,26 +87,33 @@ final class PasteDelivery {
     private let pb: NSPasteboard
     private let target: () -> PasteTarget?
     private let post: (CGEvent) -> Void
+    private let canPost: () -> Bool
     private let later: Later
     private let log: (String) -> Void
     private var pending: [Request] = []
     private var busy = false
+    private var postGeneration = 0
     /// 正在等待恢复的原始剪贴板快照；连续多句输入时复用最初快照，避免把前一句语音当成用户剪贴板保存
     private var activeSnapshot: (changeCount: Int, items: Snapshot)?
 
     init(pasteboard: NSPasteboard = .general, target: @escaping () -> PasteTarget? = PasteTarget.frontmost,
          post: @escaping (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) },
+         canPost: @escaping () -> Bool = { true },
          later: @escaping Later = { delay, work in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work) },
          log: @escaping (String) -> Void = Log.w) {
         pb = pasteboard
         self.target = target
         self.post = post
+        self.canPost = canPost
         self.later = later
         self.log = log
     }
 
-    func paste(_ text: String, restore: Bool, validating: (() -> Bool)? = nil) {
-        pending.append(Request(text: text, restore: restore, target: target(), validating: validating))
+    func paste(_ text: String, restore: Bool, validating: (() -> Bool)? = nil,
+               observe: (() -> (() -> Bool)?)? = nil, report: ((PasteStatus) -> Void)? = nil) {
+        pending.append(Request(text: text, restore: restore, target: target(), validating: validating,
+                               observe: observe, report: report))
+        if busy { report?(.queued) }
         next()
     }
 
@@ -160,15 +189,22 @@ final class PasteDelivery {
         guard !busy, !pending.isEmpty else { return }
         busy = true
         let request = pending.removeFirst()
-        guard target() == request.target, request.validating?() != false else {
+        guard let destination = request.target, target() == destination, request.validating?() != false else {
             log("取消排队的粘贴：应用、会话或焦点已变，文字可从历史复制")
+            request.report?(.targetChanged)
             finish()
             return
         }
         let control = request.target?.rustDeskSession?.useControl == true
         let events = Self.shortcut(control: control)
-        guard !events.isEmpty else { log("无法创建粘贴按键，文字可从历史复制"); finish(); return }
+        guard canPost(), !events.isEmpty else {
+            log("无法发送粘贴按键，文字可从历史复制")
+            request.report?(.failed)
+            finish()
+            return
+        }
 
+        let originalChange = pb.changeCount
         let saved = captureSnapshot()
         let remote = request.target?.isRustDesk == true
         let item = NSPasteboardItem()
@@ -179,8 +215,19 @@ final class PasteDelivery {
             item.setData(Data(), forType: Self.autoGeneratedType)
             item.setData(Data(), forType: Self.legacyTransientType)
         }
-        pb.clearContents()
-        guard pb.writeObjects([item]) else { log("写入剪贴板失败，文字可从历史复制"); finish(); return }
+        guard pb.changeCount == originalChange else {
+            request.report?(.clipboardChanged)
+            finish()
+            return
+        }
+        let clearedAt = pb.clearContents()
+        guard pb.writeObjects([item]) else {
+            if pb.changeCount == clearedAt, !saved.isEmpty { _ = writeSnapshot(saved) }
+            request.report?(.failed)
+            log("写入剪贴板失败，文字可从历史复制")
+            finish()
+            return
+        }
         let ours = pb.changeCount
         if request.restore && !saved.isEmpty {
             activeSnapshot = (ours, saved)
@@ -194,13 +241,35 @@ final class PasteDelivery {
             _ = writeSnapshot(saved)
         }
         let send = { [self] in
-            guard target() == request.target, request.validating?() != false, pb.changeCount == ours else {
-                log("取消延迟的粘贴：应用、会话、焦点或剪贴板已变，文字可从历史复制")
+            // 取证可能要访问辅助功能。取完后仍以发键前的最后一次校验为准。
+            let observation = remote ? nil : request.observe?()
+            let rejection: PasteStatus?
+            if target() != destination || request.validating?() == false { rejection = .targetChanged }
+            else if pb.changeCount != ours { rejection = .clipboardChanged }
+            else if !canPost() { rejection = .failed }
+            else { rejection = nil }
+            if let rejection {
+                switch rejection {
+                case .targetChanged: log("取消延迟的粘贴：应用、会话或焦点已变，文字可从历史复制")
+                case .clipboardChanged: log("取消延迟的粘贴：剪贴板已变，文字可从历史复制")
+                default: log("无法发送粘贴按键，文字可从历史复制")
+                }
                 restore()
+                request.report?(rejection)
                 finish()
                 return
             }
+            postGeneration += 1
+            let generation = postGeneration
             events.forEach(post)
+            request.report?(.posted)
+            if let observation {
+                later(0.08) { [self] in
+                    guard generation == postGeneration, target() == destination,
+                          request.validating?() != false, observation() else { return }
+                    request.report?(.observed)
+                }
+            }
             if remote {
                 // 等远端消费后才恢复或写下一句，防止连续输入覆盖尚未同步的文字。
                 later(2) { [self] in restore(); finish() }
@@ -211,6 +280,7 @@ final class PasteDelivery {
         }
         if remote {
             log("RustDesk 粘贴：等待 0.7 秒同步剪贴板，再发送带左侧设备标志的 \(control ? "Control" : "Command")+V")
+            request.report?(.syncing)
             later(0.7, send)
         } else {
             send()

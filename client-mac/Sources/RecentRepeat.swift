@@ -37,10 +37,9 @@ final class RecentRepeat {
 
         static func current() -> Context? {
             guard let target = PasteTarget.frontmost(), let element = focused(in: target.pid) else { return nil }
-            var pid: pid_t = 0, range: CFTypeRef?
+            var pid: pid_t = 0
             guard AXUIElementGetPid(element, &pid) == .success, pid == target.pid else { return nil }
-            let editable = ["AXTextField", "AXTextArea", "AXComboBox"].contains(EditWatcher.role(element))
-                || AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &range) == .success
+            let editable = EditWatcher.isEditable(element)
             return Context(target: target, element: element, editable: editable,
                            remote: target.isRustDesk ? RetypeFocus.observe(beforeMenu: true, target: target) : nil)
         }
@@ -75,18 +74,19 @@ final class RecentRepeat {
         }
     }
 
-    func send(paste: @escaping (String, @escaping RetypeAction.Valid) -> Void, rejected: @escaping () -> Void) {
+    func send(paste: @escaping (HistoryEntry, @escaping RetypeAction.Valid) -> Void, rejected: @escaping () -> Void) {
         let captured = prepared
         generation += 1
         prepared = nil
-        later(0.15) { [recent, context] in
+        later(0.15) { [weak self] in
+            guard let self else { return }
             guard let captured else { rejected(); return }
-            let valid = {
-                let latest = recent()
-                return latest?.date == captured.entry.date && latest?.text == captured.entry.text && captured.context.matches(context())
+            let valid = { [weak self] in
+                guard let self else { return false }
+                return self.recent()?.id == captured.entry.id && captured.context.matches(self.context())
             }
             guard valid() else { rejected(); return }
-            paste(captured.entry.text, valid)
+            paste(captured.entry, valid)
         }
     }
 }

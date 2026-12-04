@@ -18,6 +18,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private let mediaDuck = MediaDuck()
     private var hotkey: Hotkey!
     private let recentRepeat = RecentRepeat()
+    private let pasteFlow = PasteFlow()
     private lazy var capsule = Capsule()
     private var menuBar: MenuBar?
     private var cachedAgentDue = false
@@ -39,20 +40,21 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var showingMicWarning = false
     private var switchAfterRelease: InputDevice?
     private var frontApp = ""
-    private var frontFocus: AXUIElement?      // 开始说话时的焦点，粘贴前对一下
+    private var frontDestination: PasteFocus?
+    private var recordingTiming: DictationTiming?
+    private var feedbackOwner: UUID?
     private var taskAudio: [String: [Float]] = [:]
     private var taskMeta: [String: Meta] = [:]
     private var taskContext: [String: InputContext] = [:]
     private var taskASRHotwords: [String: [String]] = [:]
-    private typealias Meta = (seconds: Double, app: String, audio: String?, focus: AXUIElement?)
+    private typealias Meta = (seconds: Double, app: String, audio: String?, destination: PasteFocus?)
     // 不带热词重认的任务 id → 原任务 id
     private var finalFrames: [String: [String: Any]] = [:]
     private var plainOf: [String: String] = [:]
     private var retryClients: [String: ASRClient] = [:]
-    private var releasedAt: [String: Date] = [:]
+    private var releasedAt: [String: DictationTiming] = [:]
     private var polishing = 0                     // 正在润色、还没粘贴的几句
-    private var waiting: (text: String, timer: Timer, then: () -> Void)?   // 等焦点回到输入框的那一句
-    private var lastPasted = ""   // 上一句粘进去的字，下一句开头要不要补逗号看它
+    private var lastPostedText = ""   // 补逗号前仍需核对光标前确有上一句
     static let focusWait = 4.0
 
     // 流式预览
@@ -61,6 +63,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     private let args = CommandLine.arguments
     private lazy var testFile: String? = arg("--test-file")
+    private lazy var testPastePID = arg("--test-paste-host").flatMap(Int32.init)
     private var previewEnabled: Bool {
         if testFile != nil, let value = arg("--preview") { return value == "on" }
         return Settings.current.streamPreview
@@ -95,7 +98,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         reconnect.isBusy = { [weak self] in
             guard let self, self.tunnel?.hasProcess == true else { return false }
-            return self.phase != .idle || !self.releasedAt.isEmpty || self.polishing > 0 || self.waiting != nil
+            return self.phase != .idle || !self.releasedAt.isEmpty || self.polishing > 0 || self.pasteFlow.isBusy
         }
         reconnect.perform = { [weak self] rebuild in
             guard let self, let tunnel = self.tunnel else { return }
@@ -308,6 +311,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     // MARK: 录音
 
     private func hotkeyDown() {
+        let down = DictationTiming.now
         // 能走到这里说明快捷键全都松开过，按理应该是空闲。收尾那 0.3 秒里又按下是正常的，别打断；停得比这久就是上次没收好尾，收掉再开始
         if phase != .idle {
             let stuck = Date().timeIntervalSince(phaseAt)
@@ -326,9 +330,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         switchAfterRelease = nil
         mediaDuck.begin(enabled: Settings.current.pauseMedia)
         edits.finish()   // 又要说下一句了，上一句改成什么样就按现在的记
-        taskId = UUID().uuidString
+        beginTiming(pressed: down)
         startTime = Date().timeIntervalSince1970
-        pressedAt = ProcessInfo.processInfo.systemUptime
         adaptiveTail.reset()
         softAGC.reset()
         pending = []
@@ -338,10 +341,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         frontApp = front?.localizedName ?? ""
         Caret.warmUpFrontmostApp()
         recorder.start()
-        frontFocus = EditWatcher.focused()
+        frontDestination = PasteFocus.capture(app: front)
         inputContext = InputContext(appName: frontApp, bundleID: front?.bundleIdentifier ?? "")
         let id = taskId
-        InputContext.captureAsync(app: front, focus: frontFocus) { [weak self] ctx in
+        InputContext.captureAsync(app: front, focus: frontDestination?.element) { [weak self] ctx in
             guard let self, self.taskId == id else { return }
             self.inputContext = ctx
             if !ctx.dynamicTerms.isEmpty {
@@ -350,7 +353,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Settings.current.holdThreshold) { [weak self] in
             guard let self, self.taskId == id, self.phase == .holding else { return }
-            self.pasteWaiting()   // 确认是按住说话才续上等待的上一句，短按连击不提前粘贴
+            self.feedbackOwner = self.recordingTiming?.id
             self.phase = .recording
             self.recorder.monitorSilence()
             self.startPreview()
@@ -363,15 +366,16 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private func hotkeyUp() {
+        let releaseUptime = DictationTiming.now
         switch phase {
         case .holding:
             mediaDuck.end()
             recorder.stop()
+            recordingTiming = nil
             phase = .idle
             Log.w("按得太短（不到 \(Settings.current.holdThreshold) 秒），不录")
         case .recording:
-            let released = Date()
-            let releaseUptime = ProcessInfo.processInfo.systemUptime
+            recordingTiming?.release(at: releaseUptime)
             let hold = max(0, releaseUptime - pressedAt)
             draft.stop()
             recorder.finish()
@@ -389,7 +393,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 self.mediaDuck.end()
                 // 让最后几块转换好的音频先进队列
                 DispatchQueue.main.asyncAfter(deadline: .now() + AdaptiveTail.flushDelay) {
-                    self.finishTask(id, released: released, hold: hold)
+                    self.finishTask(id, hold: hold)
                 }
             }
             if tail > 0.005 {
@@ -402,8 +406,16 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
     }
 
-    private func finishTask(_ id: String, released: Date, hold: TimeInterval) {
-        guard taskId == id, phase == .finishing else { return }
+    private func beginTiming(pressed: TimeInterval) {
+        let id = UUID()
+        taskId = id.uuidString
+        pressedAt = pressed
+        recordingTiming = DictationTiming(id: id, pressed: pressed, previewEnabled: previewEnabled)
+    }
+
+    private func finishTask(_ id: String, hold: TimeInterval) {
+        guard taskId == id, phase == .finishing, let timing = recordingTiming else { return }
+        recordingTiming = nil
         flush()
         phase = .idle
         defer {
@@ -419,6 +431,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let mic = recorder.input?.name ?? InputDevices.defaultName ?? "麦克风"
         let file = testFile == nil ? Recordings.save(audio, id: id) : nil
         if audio.isEmpty {
+            timing.report("no_samples", console: testFile != nil)
             Log.w("麦克风没有返回采样 \(id.prefix(8)) · \(recorder.startupState.rawValue) · \(mic)")
             if testFile != nil { print("RESULT 没声音"); NSApp.terminate(nil) }
             else { capsule.show(.note("mic.slash", "麦克风无响应 · 可退出后重开"), for: 3) }
@@ -426,6 +439,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             return
         }
         guard !recorded.isEmpty else {
+            timing.report("no_voice", console: testFile != nil)
             // 从头到尾没声音（无线麦的发射器没开、休眠、离太远都会这样）：一个字节都没送，送了模型也只会抄热词表
             Log.w("没声音 \(id.prefix(8)) 按压 \(String(format: "%.1f", hold))s 录音 \(String(format: "%.1f", secs))s 麦克风 \(mic)，不送去识别")
             if testFile != nil { print("RESULT 没声音"); NSApp.terminate(nil); return }
@@ -445,15 +459,16 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             return
         }
         if recorded.count < 16000 / 5 {
+            timing.report("too_short", console: testFile != nil)
             send(data: "", final: true)
             if testFile != nil { print("RESULT 录音太短"); NSApp.terminate(nil) }
             capsule.hide()
             refreshStatus()
             return
         }
-        releasedAt[id] = released
+        releasedAt[id] = timing
         taskAudio[id] = audio
-        taskMeta[id] = (secs, frontApp, file, frontFocus)
+        taskMeta[id] = (secs, frontApp, file, frontDestination)
         let ctx = inputContext
         let asrHot = currentASRHotwords()
         taskContext[id] = ctx
@@ -485,7 +500,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     @discardableResult
     private func armTimeout(_ id: String, after seconds: TimeInterval = 20) -> DispatchWorkItem {
         let timeout = DispatchWorkItem { [weak self] in
-            guard let self, self.releasedAt[id] != nil else { return }
+            guard let self, let timing = self.releasedAt[id] else { return }
             if self.resendRecording(id, reason: "识别等待超时") { return }
             self.releasedAt[id] = nil
             Log.w("识别超时 \(id.prefix(8))，晚到的结果不再输入")
@@ -495,7 +510,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             self.taskMeta[id] = nil
             self.taskContext[id] = nil
             self.taskASRHotwords[id] = nil
-            self.capsule.show(.note("clock", "识别超时"), for: 2)
+            timing.report("asr_timeout", console: self.testFile != nil)
+            if self.testFile != nil { exit(2) }
+            if self.feedbackOwner == timing.id { self.capsule.show(.note("clock", "识别超时"), for: 2) }
             self.refreshStatus()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: timeout)
@@ -504,6 +521,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     private func cancelRecording(_ why: String) {
         Log.w("取消录音：\(why)")
+        if phase == .recording || phase == .finishing { recordingTiming?.report("recording_cancelled") }
+        recordingTiming = nil
         showingMicWarning = false
         switchAfterRelease = nil
         draft.stop()
@@ -523,7 +542,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         guard phase != .idle else { return }
         let v = Recorder.level(samples)
         peakLevel = max(peakLevel, v)
-        adaptiveTail.observe(level: v, at: ProcessInfo.processInfo.systemUptime)
+        let now = DictationTiming.now
+        adaptiveTail.observe(level: v, at: now)
+        if v > 0 { recordingTiming?.heardVoice(at: now) }
         if showingMicWarning, v > 0 {
             showingMicWarning = false
             if phase == .recording { capsule.resumeListening() }
@@ -629,13 +650,15 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let t = String(format: "%.1f", Date().timeIntervalSince(previewStarted))
         if testFile != nil { print("PREVIEW \(t)s \(display)") }
         Log.w("预览 \(t)s：\(display)")
-        capsule.setPreview(Hotfix.apply(Replace.apply(display, Settings.replaceRules()).text, hotwords))
+        let usable = Hotfix.apply(Replace.apply(display, Settings.replaceRules()).text, hotwords)
+        if !usable.isEmpty { recordingTiming?.showedDraft() }
+        capsule.setPreview(usable)
     }
 
     // MARK: 结果
 
     /// 另开一条连接重认，服务端按连接缓存音频，避免和下一句录音混在一起。
-    private func reread(_ id: String, started: Date, audio: [Float], frame: [String: Any]? = nil) {
+    private func reread(_ id: String, started: DictationTiming, audio: [Float], frame: [String: Any]? = nil) {
         let rid = UUID().uuidString
         if frame == nil { plainOf[rid] = id }
         taskMeta[rid] = taskMeta.removeValue(forKey: id)
@@ -690,7 +713,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let asrHot = taskASRHotwords.removeValue(forKey: id) ?? hot
         let ctx = taskContext.removeValue(forKey: id) ?? .empty
         let plain = plainOf.removeValue(forKey: id)
-        if testFile != nil { print("ASR RAW \(text)") }
+        if testFile != nil {
+            print("ASR RAW \(text)")
+            replayText("ASR", text)
+        }
         if let plain {
             Log.w("重认 \(plain.prefix(8))：不带热词「\(text)」")
         }
@@ -710,11 +736,12 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             Log.w("热词重认空白或仍可疑，不输入，不恢复第一次结果")
             text = ""
         }
+        started.recognized()
         let meta = taskMeta.removeValue(forKey: id)
         polishAndDeliver(text, hot: hot, context: ctx, started: started, meta: meta)
     }
 
-    private func polishAndDeliver(_ recognized: String, hot: [String], context: InputContext, started: Date,
+    private func polishAndDeliver(_ recognized: String, hot: [String], context: InputContext, started: DictationTiming,
                                   meta: Meta?) {
         var text = recognized
         if text.isEmpty {
@@ -743,9 +770,12 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             text = fixed
         }
         let route = "远端完整"
-        let ms = Int(Date().timeIntervalSince(started) * 1000)
+        let ms = started.releaseMilliseconds
         Log.w("结果 \(route) 松开后 \(ms)ms：\(text)")
-        if testFile != nil { print("TRANSCRIPT \(route) \(ms)ms \(text)") }
+        if testFile != nil {
+            print("TRANSCRIPT \(route) \(ms)ms \(text)")
+            replayText("RULES", text)
+        }
         // 粘贴前交给小模型去口误、整理格式。热词先换好，模型照着热词表不动它们
         let s = Settings.current
         polishing += 1
@@ -755,113 +785,124 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             guard let self else { return }
             self.polishing -= 1
             if note != "没开" { Log.w("润色 \(note)" + (out != raw ? "：\(out)" : "")) }
+            if self.testFile != nil { self.replayText("POLISH", out, note: note) }
             self.deliver(out, recognized: raw, started: started, meta: meta)
         }
     }
 
-    private func deliver(_ result: String, recognized: String, started: Date?, meta: Meta?) {
+    private func deliver(_ result: String, recognized: String, started: DictationTiming, meta: Meta?) {
         var text = result
         if Settings.current.stripShortTrailingPeriod, text.count <= 12, let last = text.last, "。.".contains(last) {
             text.removeLast()
         }
-        let ms = started.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1
+        started.finalized()
         refreshStatus()
         if testFile != nil {
-            print("RESULT \(ms)ms \(text)")
-            NSApp.terminate(nil)
-            return
+            print("RESULT \(started.releaseMilliseconds)ms \(text)")
+            replayText("FINAL", text)
+            if testPastePID == nil || text.isEmpty {
+                started.report(text.isEmpty ? "empty" : "replay", console: true)
+                NSApp.terminate(nil)
+                return
+            }
         }
         guard !text.isEmpty else {
-            capsule.show(.miss, for: 2.2)
+            started.report("empty")
+            if feedbackOwner == started.id { capsule.show(.miss, for: 2.2) }
             return
         }
-        Log.w("输入 松开后 \(ms)ms，\(text.count) 字")
-        History.add(HistoryEntry(text: text, date: Date(), seconds: meta?.seconds ?? 0, app: meta?.app ?? "", audio: meta?.audio))
-        type(text, from: meta?.focus) { [weak self] in
-            guard let self else { return }
-            if Settings.current.trackEdits {
-                self.edits.start(.init(recognized: recognized, typed: text, app: meta?.app ?? "", audio: meta?.audio, seconds: meta?.seconds ?? 0))
-            }
-            self.onboarding.heard(text)
-        }
-        refreshStatus()
+
+        let entry = HistoryEntry(id: started.id, text: text, date: Date(), seconds: meta?.seconds ?? 0,
+                                 app: meta?.app ?? "", audio: meta?.audio)
+        if testFile == nil { History.add(entry) }
+        type(entry, from: meta?.destination, owner: started.id, timing: started,
+             recognized: recognized, join: true)
     }
 
     // MARK: 粘贴
 
     private func repeatRecent() {
         guard phase == .idle else { Log.w("取消三连按重输：录音还在进行"); return }
-        recentRepeat.send(paste: { [weak self] text, valid in
-            guard let self else { return }
-            if let pending = self.waiting, pending.text == text {
-                pending.timer.invalidate()
-                self.waiting = nil   // 同一句显式重输后不能再由旧定时器输入一次，其他待输入内容保留
-            }
-            Paster.paste(text, restore: Settings.current.restoreClipboard, validating: valid)
-            self.lastPasted = text
-            self.capsule.show(.done(text.count), for: 1.6)
-            Log.w("三连按重新输入 \(text.count) 字")
+        let owner = feedbackOwner
+        recentRepeat.send(paste: { [weak self] entry, valid in
+            guard let self, self.phase == .idle, self.feedbackOwner == owner,
+                  !self.pasteFlow.contains(entry.id) else { return }
+            let attempt = UUID()
+            self.feedbackOwner = attempt
+            self.type(entry, from: nil, owner: attempt, validating: valid)
         }, rejected: { [weak self] in
+            guard let self, self.phase == .idle, self.feedbackOwner == owner else { return }
             Log.w("取消三连按重输：最近结果或输入位置无法确认，文字仍在历史")
-            self?.capsule.show(.note("exclamationmark.triangle", "未确认输入位置或最近结果 · 可从菜单栏重新输入"), for: 3)
+            self.capsule.show(.note("exclamationmark.triangle", "未确认输入位置 · 可从菜单栏重新输入"), for: 3)
         })
     }
 
-    /// 粘到当前输入框。焦点刚好不在能打字的地方（点到了别处、弹出了什么），Cmd+V 会落空：
-    /// 先等它回到输入框，最多等 4 秒；还没回来也照粘，提示可以从菜单栏重新输入。
-    private func type(_ text: String, from start: AXUIElement?, then: @escaping () -> Void = {}) {
-        pasteWaiting()   // 前一句还在等：先把它粘出去，别让两句的顺序反了
-        guard let stray = EditWatcher.strayFocus(from: start) else {
-            paste(text)
-            capsule.show(.done(text.count), for: 1.6)
-            then()
-            return
-        }
-        let app = NSWorkspace.shared.frontmostApplication
-        Log.w("焦点不在输入框（\(app?.localizedName ?? "") 的 \(stray)），等它回来再输入")
-        if let pid = app?.processIdentifier { EditWatcher.exposeTree(pid) }
-        capsule.show(.note("text.cursor", "等你回到输入框…"), for: Self.focusWait + 1)
-        let t0 = Date()
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+    private func type(_ entry: HistoryEntry, from destination: PasteFocus?, owner: UUID,
+                      timing: DictationTiming? = nil, recognized: String? = nil, join: Bool = false,
+                      validating: RetypeAction.Valid? = nil) {
+        let valid = validating ?? { destination?.matchesCurrent() == true }
+        let replay = testFile != nil
+        let wait = destination == nil ? 0 : Self.focusWait
+        var postedText = entry.text
+        pasteFlow.submit(entry.id, wait: wait, valid: valid, send: { [weak self] report in
             guard let self else { return }
-            let waited = String(format: "%.1f", Date().timeIntervalSince(t0))
-            if EditWatcher.strayFocus(from: start) == nil {
-                Log.w("焦点回到输入框（等了 \(waited) 秒），输入")
-                self.pasteWaiting()
-            } else if Date().timeIntervalSince(t0) >= Self.focusWait {
-                let now = EditWatcher.focused().map(EditWatcher.role) ?? "?"
-                Log.w("等了 \(waited) 秒焦点还在 \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "") 的 \(now)，照样粘，可能没输进去")
-                self.pasteWaiting(missed: true)
+            if join { postedText = self.joined(entry.text) }
+            let observation: (() -> (() -> Bool)?)? = Settings.current.trackEdits || replay ? {
+                if let focus = destination?.element { return EditWatcher.pasteObservation(for: postedText, at: focus) }
+                guard valid(), let focus = EditWatcher.focused() else { return nil }
+                return EditWatcher.pasteObservation(for: postedText, at: focus)
+            } : nil
+            Paster.paste(postedText, restore: Settings.current.restoreClipboard, validating: valid,
+                         observe: observation, report: report)
+        }, report: { [weak self] status in
+            guard let self else { return }
+            if status.needsRecovery {
+                if self.feedbackOwner == owner { self.menuBar?.preferredRecovery = entry.id }
+                if !replay { History.markPasteRecovery(entry.id, needed: true) }
+                let reason = status == .targetChanged ? "target_changed" : status == .clipboardChanged ? "clipboard_changed" : "paste_failed"
+                timing?.report(reason, console: replay)
+                if replay { exit(3) }
+            } else if status == .posted {
+                if !replay { History.markPasteRecovery(entry.id, needed: false) }
+                timing?.report("posted", console: replay)
+                self.lastPostedText = postedText
+                if replay {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+                } else if let recognized, self.feedbackOwner == owner {
+                    if Settings.current.trackEdits, destination?.target.isRustDesk == false,
+                       let focus = destination?.element {
+                        self.edits.start(.init(recognized: recognized, typed: postedText, app: entry.app,
+                                               audio: entry.audio, seconds: entry.seconds), at: focus)
+                    }
+                    self.onboarding.heard(entry.text)
+                }
+            } else if status == .observed {
+                timing?.report("observed", console: replay)
             }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        waiting = (text, timer, then)
+
+            guard !replay else { return }
+            if self.feedbackOwner == owner, self.phase == .idle {
+                self.showPasteStatus(status, count: postedText.count, writingDash: timing != nil && status == .observed)
+            }
+            self.refreshStatus()
+        })
     }
 
-    private func pasteWaiting(missed: Bool = false) {
-        guard let w = waiting else { return }
-        waiting = nil
-        w.timer.invalidate()
-        paste(w.text)
-        if missed {
-            capsule.show(.note("exclamationmark.triangle", "可能没输进去 · 菜单栏里可重新输入"), for: 3)
-        } else {
-            capsule.show(.done(w.text.count), for: 1.6)
+    private func showPasteStatus(_ status: PasteStatus, count: Int, writingDash: Bool = false) {
+        let seconds: Double
+        switch status {
+        case .waitingForFocus, .queued, .syncing: seconds = Self.focusWait + 0.5
+        case .posted, .observed: seconds = 1.6
+        case .targetChanged, .clipboardChanged, .failed: seconds = 3
         }
-        w.then()
-    }
-
-    private func paste(_ text: String, validating: (() -> Bool)? = nil) {
-        let t = joined(text)
-        Paster.paste(t, restore: Settings.current.restoreClipboard, validating: validating)
-        lastPasted = t
+        capsule.show(.paste(status, count: count), for: seconds, writingDash: writingDash)
     }
 
     /// 光标紧跟在上一句后面、上一句末尾没标点（短句去了句号，或者识别就没给），这一句开头补个逗号，免得两句粘成一句。
     /// 光标前面不是上一句（手打的、换了输入框、读不到）就不补
     private func joined(_ text: String) -> String {
-        guard Settings.current.commaBetween, !lastPasted.isEmpty, let first = text.first, first.isLetter || first.isNumber,
-              let before = EditWatcher.textBeforeCaret(), before.hasSuffix(lastPasted),
+        guard Settings.current.commaBetween, !lastPostedText.isEmpty, let first = text.first, first.isLetter || first.isNumber,
+              let before = EditWatcher.textBeforeCaret(), before.hasSuffix(lastPostedText),
               let prev = before.last, prev.isLetter || prev.isNumber else { return text }
         let sep = prev.isASCII && first.isASCII ? " " : "，"
         Log.w("上一句末尾没标点，开头补「\(sep)」")
@@ -881,21 +922,28 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         m.onReconnect = { [weak self] in self?.connect() }
         m.onSettings = { [weak self] in self?.settingsWindow.show() }
-        m.onRetype = { [weak self] text, valid in
-            guard let self else { return }
-            if let valid {
-                Log.w("重新输入 \(text.count) 字：RustDesk 原会话、窗口和焦点未变，不等本机输入框")
-                self.pasteWaiting()
-                self.paste(text, validating: valid)
-                self.capsule.show(.done(text.count), for: 1.6)
-            } else {
-                Log.w("重新输入 \(text.count) 字")
-                self.type(text, from: nil)
+        m.retypeIsCurrent = { [weak self] entry in
+            guard let self, self.phase == .idle, !self.pasteFlow.contains(entry.id) else { return { false } }
+            let owner = UUID()
+            self.feedbackOwner = owner
+            return { [weak self] in
+                guard let self else { return false }
+                return self.phase == .idle && self.feedbackOwner == owner
             }
         }
-        m.onRetypeCancelled = { [weak self] in
-            Log.w("取消重新输入：RustDesk 会话、窗口或焦点已变，文字仍在历史")
-            self?.capsule.show(.note("exclamationmark.triangle", "焦点已改变 · 菜单栏里可重新输入"), for: 3)
+        m.onRetype = { [weak self] entry, valid, destination in
+            guard let self, self.phase == .idle, !self.pasteFlow.contains(entry.id) else { return }
+            let owner = UUID()
+            self.feedbackOwner = owner
+            self.type(entry, from: destination, owner: owner, join: true, validating: valid)
+        }
+        m.onRetypeCancelled = { [weak self] entry in
+            guard let self, self.phase == .idle, !self.pasteFlow.contains(entry.id) else { return }
+            self.menuBar?.preferredRecovery = entry.id
+            History.markPasteRecovery(entry.id, needed: true)
+            self.feedbackOwner = UUID()
+            self.showPasteStatus(.targetChanged, count: 0)
+            self.refreshStatus()
         }
         m.onTune = { [weak self] in
             Paster.copy(Tuning.prompt())
@@ -923,7 +971,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         st.status = hotkey.paused ? .paused : !hotkeyReady ? .needsAccess : client.connected ? .ready
             : localNetworkBlocked ? .noLocalNetwork : .offline
         st.recording = phase == .recording || phase == .finishing
-        st.thinking = !releasedAt.isEmpty || polishing > 0
+        st.thinking = !releasedAt.isEmpty || polishing > 0 || pasteFlow.isBusy
         menuBar.update(st)
         capsule.syncCompanion(offline: st.status == .offline || st.status == .noLocalNetwork,
                               paused: st.status == .paused,
@@ -963,6 +1011,15 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     // MARK: 不用麦克风，把音频文件按实时节奏走一遍同样的发送路径（预览也走）
 
+    private func replayText(_ stage: String, _ text: String, note: String? = nil) {
+        var fields = ["text": text]
+        fields["note"] = note
+        if let data = try? JSONSerialization.data(withJSONObject: fields),
+           let row = String(data: data, encoding: .utf8) {
+            print("REPLAY_\(stage) \(row)")
+        }
+    }
+
     private func runFileTest(_ path: String) {
         guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
               let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
@@ -983,9 +1040,17 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { go() }
                 return
             }
-            taskId = UUID().uuidString
+            if let pid = testPastePID {
+                let front = NSWorkspace.shared.frontmostApplication
+                guard front?.processIdentifier == pid, front?.bundleIdentifier == "com.newbaselab.nbime.focus-fixture",
+                      let destination = PasteFocus.capture(app: front), destination.element != nil,
+                      destination.matchesCurrent() else {
+                    print("测试输入框未就绪"); exit(3)
+                }
+                frontDestination = destination
+            }
+            beginTiming(pressed: DictationTiming.now)
             startTime = Date().timeIntervalSince1970
-            pressedAt = ProcessInfo.processInfo.systemUptime
             recordingConnectionLost = false
             let began = Date()
             phase = .recording
@@ -998,11 +1063,13 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 i = end
                 if i >= all.count {
                     t.invalidate()
-                    let released = Date()
-                    let hold = max(0, ProcessInfo.processInfo.systemUptime - self.pressedAt)
-                    print("RELEASE \(String(format: "%.1f", released.timeIntervalSince(began)))s")
+                    let released = DictationTiming.now
+                    self.recordingTiming?.release(at: released)
+                    self.draft.stop()
+                    let hold = max(0, released - self.pressedAt)
+                    print("RELEASE \(String(format: "%.1f", Date().timeIntervalSince(began)))s")
                     self.phase = .finishing
-                    self.finishTask(self.taskId, released: released, hold: hold)
+                    self.finishTask(self.taskId, hold: hold)
                 }
             }
         }
@@ -1079,6 +1146,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             }
         case "think": capsule.showListening(); capsule.setPreview(text + "松开以后再一次性休整"); capsule.showThinking()
         case "done": capsule.show(.done(55), for: 600)
+        case "paste-wait": capsule.show(.paste(.waitingForFocus, count: 0), for: 600)
+        case "paste-posted": capsule.show(.paste(.posted, count: 0), for: 600)
+        case "paste-cancelled": capsule.show(.paste(.targetChanged, count: 0), for: 600)
         case "miss": capsule.show(.miss, for: 600)
         case "offline": capsule.show(.offline, for: 600)
         case "nosound": capsule.show(.note("mic.slash", "没听到声音 · \(InputDevices.defaultName ?? "麦克风")"), for: 600)

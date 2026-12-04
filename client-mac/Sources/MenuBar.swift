@@ -23,8 +23,10 @@ final class MenuBar: NSObject, NSMenuDelegate {
     var onSettings: (() -> Void)?
     var onAccess: (() -> Void)?
     var onLocalNetwork: (() -> Void)?
-    var onRetype: ((String, RetypeAction.Valid?) -> Void)?
-    var onRetypeCancelled: (() -> Void)?
+    var onRetype: ((HistoryEntry, RetypeAction.Valid?, PasteFocus?) -> Void)?
+    var onRetypeCancelled: ((HistoryEntry) -> Void)?
+    var retypeIsCurrent: ((HistoryEntry) -> (() -> Bool))?
+    var preferredRecovery: UUID?
     var onTune: (() -> Void)?
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -38,12 +40,14 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private let hotkeys: () -> [UInt16]
     private let tuningHint: () -> (text: String, due: Bool)?
     private let retypeAction: RetypeAction
+    private let copy: (String) -> Void
+    private var regularDestination: PasteFocus?
 
     init(recentEntries: @escaping () -> [HistoryEntry] = { History.items },
          hotkeys: @escaping () -> [UInt16] = { Settings.current.hotkeyCodes },
          editedCount: (() -> Int)? = nil,
          tuningHint: (() -> (text: String, due: Bool)?)? = nil,
-         retypeAction: RetypeAction = RetypeAction()) {
+         retypeAction: RetypeAction = RetypeAction(), copy: @escaping (String) -> Void = Paster.copy) {
         self.recentEntries = recentEntries
         self.hotkeys = hotkeys
         if let tuningHint {
@@ -60,6 +64,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
             }
         }
         self.retypeAction = retypeAction
+        self.copy = copy
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
@@ -91,7 +96,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if !tracking { retypeAction.prepare() }
+        if !tracking { prepareRetype() }
         rebuild(into: menu, headerView: header)
     }
     func menuWillOpen(_ menu: NSMenu) { tracking = true }
@@ -99,13 +104,19 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     /// 供常驻小幽灵右键呼出完整菜单，与顶部菜单栏内容完全一致。
     func contextMenu() -> NSMenu {
-        retypeAction.prepare()
+        prepareRetype()
         let m = NSMenu()
         m.autoenablesItems = false
         let h = MenuHeader()
         h.status = state.status
         rebuild(into: m, headerView: h)
         return m
+    }
+
+    private func prepareRetype() {
+        let app = NSWorkspace.shared.frontmostApplication
+        regularDestination = app?.bundleIdentifier == "com.carriez.rustdesk" ? nil : PasteFocus.capture(app: app, beforeMenu: true)
+        retypeAction.prepare()
     }
 
     private func rebuild() {
@@ -122,9 +133,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
         targetMenu.addItem(.separator())
 
         // 最近识别：二级菜单列最近 5 条，点一下复制；最新一条直接摆在外面，点一下重新输入到当前输入框
-        let recent = Array(recentEntries().prefix(5))
+        let entries = recentEntries()
+        let recent = Array(entries.prefix(5))
         let sub = NSMenu()
-        for e in recent { sub.addItem(recentLine(e.text, width: 300) { Paster.copy(e.text) }) }
+        for e in recent {
+            sub.addItem(recentLine(e.text, width: e.needsPasteRecovery ? 200 : 300,
+                                   hint: e.needsPasteRecovery ? "复制未发送结果" : nil) { [copy] in copy(e.text) })
+        }
         if recent.isEmpty {
             let none = NSMenuItem(title: "还没有记录", action: nil, keyEquivalent: "")
             none.isEnabled = false
@@ -133,11 +148,23 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let recentItem = NSMenuItem(title: "最近识别", action: nil, keyEquivalent: "")
         recentItem.submenu = sub
         targetMenu.addItem(recentItem)
+        let recovery = entries.first { $0.id == preferredRecovery && $0.needsPasteRecovery }
+            ?? entries.first(where: \.needsPasteRecovery)
+        if let recovery {
+            targetMenu.addItem(recentLine(recovery.text, width: 200, hint: "复制未发送结果") { [copy] in copy(recovery.text) })
+        }
         if let last = recent.first {
+            let destination = regularDestination
             targetMenu.addItem(recentLine(last.text, width: 200, hint: "重新输入") { [weak self] in
-                self?.retypeAction.send(last.text, regular: { [weak self] text in self?.onRetype?(text, nil) },
-                                       remote: { [weak self] text, valid in self?.onRetype?(text, valid) },
-                                       cancelled: { [weak self] in self?.onRetypeCancelled?() })
+                guard let self else { return }
+                let current = self.retypeIsCurrent?(last) ?? { true }
+                self.retypeAction.send(last.text, regular: { [weak self] _ in
+                    if current() { self?.onRetype?(last, nil, destination) }
+                }, remote: { [weak self] _, valid in
+                    if current() { self?.onRetype?(last, valid, nil) }
+                }, cancelled: { [weak self] in
+                    if current() { self?.onRetypeCancelled?(last) }
+                })
             })
         }
         targetMenu.addItem(.separator())

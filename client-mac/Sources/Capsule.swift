@@ -15,6 +15,18 @@ final class Capsule {
         case miss                   // 没听清
         case offline                // 连不上识别服务
         case note(String, String)   // 其它一句话的提示：SF Symbol 名、文字
+
+        static func paste(_ status: PasteStatus, count: Int) -> Mode {
+            switch status {
+            case .waitingForFocus: return .note("text.cursor", "等你回到输入框…")
+            case .queued, .syncing: return .note("clock", "等待发送…")
+            case .posted: return .note("keyboard", "已发送粘贴键")
+            case .observed: return .done(count)
+            case .targetChanged: return .note("exclamationmark.triangle", "焦点已变 · 菜单栏可复制")
+            case .clipboardChanged: return .note("exclamationmark.triangle", "剪贴板已变 · 菜单栏可复制")
+            case .failed: return .note("exclamationmark.triangle", "未能发送 · 菜单栏可复制")
+            }
+        }
     }
 
     var onContextMenu: (() -> NSMenu?)?
@@ -37,7 +49,6 @@ final class Capsule {
     private var timer: Timer?
     private var timerFPS: Double = 0
     private var hideWork: DispatchWorkItem?
-    private var dashWork: DispatchWorkItem?
     private var visible = false
     private var anchorTop: NSPoint?          // 跟着光标时：胶囊左上角；nil 表示屏幕底部正中
     private var screen: NSScreen?
@@ -263,10 +274,9 @@ final class Capsule {
         present()
     }
 
-    func show(_ mode: Mode, for seconds: Double?, switchMicrophone: (() -> Void)? = nil) {
+    func show(_ mode: Mode, for seconds: Double?, switchMicrophone: (() -> Void)? = nil,
+              writingDash: Bool = false) {
         clearAction()
-        dashWork?.cancel()
-        dashWork = nil
         if let switchMicrophone {
             view.offerMicrophoneSwitch(switchMicrophone)
         }
@@ -281,13 +291,8 @@ final class Capsule {
                 if ghostDockCenter != nil { ghostDockCenter = currentGhostCenter() }
                 resize(animated: false)
                 present()
-                if let startCaret = caretStart, !reduceMotion {
-                    // 等目标应用处理完 ⌘V（约 65ms）后再读取文字尾光标，让小幽灵从文字头快速飞到文字尾！
-                    let work = DispatchWorkItem { [weak self] in
-                        self?.launchWritingDash(from: startCaret, charCount: count)
-                    }
-                    dashWork = work
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.065, execute: work)
+                if writingDash, let startCaret = caretStart, !reduceMotion {
+                    launchWritingDash(from: startCaret, charCount: count)
                 } else {
                     view.ghostState.triggerDone()
                 }
@@ -316,8 +321,6 @@ final class Capsule {
     func hide() {
         clearAction()
         hideWork?.cancel()
-        dashWork?.cancel()
-        dashWork = nil
         guard visible else { return }
         if surface.skin.isPersistentCompanion {
             view.mode = .idle
@@ -503,8 +506,6 @@ final class Capsule {
     }
 
     private func cancelGhostFlight(clearDock: Bool) {
-        dashWork?.cancel()
-        dashWork = nil
         ghostFlight = nil
         view.ghostState.isFlying = false
         view.ghostState.isDashing = false

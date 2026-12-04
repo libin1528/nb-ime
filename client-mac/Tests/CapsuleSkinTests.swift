@@ -37,6 +37,19 @@ import Cocoa
         check(CapsuleSkin(storedValue: "unknown") == .intelligence, "未知皮肤安全回退")
         let surface = CapsuleSurface()
         let view = surface.content
+        for skin in [CapsuleSkin.intelligence, .ghost] {
+            surface.skin = skin
+            let posted = Capsule.Mode.paste(.posted, count: 10)
+            check(posted == .note("keyboard", "已发送粘贴键"), "\(skin)：只有发键时显示中性提示")
+            check(Capsule.Mode.paste(.observed, count: 10) == .done(10), "\(skin)：只在观察到收字后使用成功状态")
+            for status: PasteStatus in [.waitingForFocus, .queued, .syncing, .posted, .targetChanged, .clipboardChanged, .failed] {
+                view.mode = .paste(status, count: 10)
+                let size = view.desiredSize()
+                check(size.width > skin.rowHeight && size.width < 350 && size.height == skin.rowHeight,
+                      "\(skin) / \(status)：状态文案保留单行和正常高度")
+            }
+        }
+        view.mode = .listening
         view.setPreview("一段实际预览文字，切换皮肤后仍然保留。")
         view.freeze()
         for skin in CapsuleSkin.allCases + [.glass, .minimal, .intelligence] {

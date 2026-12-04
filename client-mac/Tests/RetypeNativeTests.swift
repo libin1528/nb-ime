@@ -41,11 +41,13 @@ import Cocoa
             command(op)
             check(wait(3) { RetypeFocus.capture(observe()) == nil }, "real \(op) excluded from remote fast path")
             if op == "field" {
-                check(EditWatcher.strayFocus(from: nil) == nil, "normal native text field still accepted")
+                check(PasteFocus.capture(app: NSWorkspace.shared.frontmostApplication)?.matchesCurrent() == true,
+                      "normal native text field still accepted")
                 check(RecentRepeat.Context.current()?.eligible == true,"原生文本框可以快捷重贴")
             }
             if op == "button" {
-                check(EditWatcher.strayFocus(from: nil) != nil, "native button still classified as stray")
+                check(PasteFocus.capture(app: NSWorkspace.shared.frontmostApplication)?.matchesCurrent() == false,
+                      "native button still classified as stray")
                 check(RecentRepeat.Context.current()?.eligible == false,"原生按钮不能快捷重贴")
             }
         }
@@ -65,10 +67,10 @@ import Cocoa
             if event.type == .keyDown && event.getIntegerValueField(.keyboardEventKeycode) == 9 { pasted = Date() }
         }, log: { print($0) })
         let bar = MenuBar(recentEntries: { [HistoryEntry(text: text,date: Date(),seconds: 0,app: "fixture")] }, hotkeys: { [] }, editedCount: { 0 }, retypeAction: action)
-        bar.onRetype = { value, valid in
-            if let valid { delivery.paste(value,restore: true,validating: valid) } else { regular = true }
+        bar.onRetype = { entry, valid, _ in
+            if let valid { delivery.paste(entry.text,restore: true,validating: valid) } else { regular = true }
         }
-        bar.onRetypeCancelled = { cancelled = true }
+        bar.onRetypeCancelled = { _ in cancelled = true }
         // 定位生产菜单项；只在 AX 命中本进程的测试标题时执行 Press。
         bar.menuNeedsUpdate(bar.menu)
         let item = bar.menu.items.first { $0.title.contains(text) }!
@@ -121,7 +123,8 @@ import Cocoa
         check(wait(4) { pb.string(forType: .string) == "BEFORE" }, "native paste queue restored isolated clipboard")
         pasted = nil
         var tapTime = 0.0, captures = 0, repeated = 0
-        let quick = RecentRepeat(recent: { HistoryEntry(text:text,date:Date(timeIntervalSince1970:100),seconds:0,app:"fixture") },context: {
+        let entry = HistoryEntry(text:text,date:Date(timeIntervalSince1970:100),seconds:0,app:"fixture")
+        let quick = RecentRepeat(recent: { entry },context: {
             captures += 1
             guard let o = observe() else { return nil }
             return RecentRepeat.Context(target:o.target,element:o.element,editable:false,remote:o)
@@ -131,7 +134,7 @@ import Cocoa
             guard let o = observe() else { return }
             quick.prepare(expectedPID:pid,expectedElement:o.element)
         }
-        keys.onRepeat = { repeated += 1;quick.send(paste:{ value,valid in delivery.paste(value,restore:true,validating:valid) },rejected:{ cancelled = true }) }
+        keys.onRepeat = { repeated += 1;quick.send(paste:{ entry,valid in delivery.paste(entry.text,restore:true,validating:valid) },rejected:{ cancelled = true }) }
         func key(_ down:Bool) {
             let e=CGEvent(keyboardEventSource:nil,virtualKey:63,keyDown:down)!
             e.type = .flagsChanged;e.flags=CGEventFlags(rawValue:down ? 0x800000 : 0)

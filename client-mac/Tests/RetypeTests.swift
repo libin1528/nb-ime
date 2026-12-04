@@ -84,19 +84,35 @@ import Cocoa
             let h = Harness()
             let text = "菜单重输测试"
             let menu = MenuBar(recentEntries: { [HistoryEntry(text: text,date: Date(),seconds: 0,app: "test")] }, hotkeys: { [] }, editedCount: { 0 }, retypeAction: h.action)
-            let native = NSMenu()
-            menu.onRetype = { value, valid in
-                if let valid { h.delivery.paste(value,restore: true,validating: valid) } else { h.regular.append(value) }
+            let native = menu.menu
+            menu.onRetype = { entry, valid, _ in
+                if let valid { h.delivery.paste(entry.text,restore: true,validating: valid) } else { h.regular.append(entry.text) }
             }
             menu.menuNeedsUpdate(native); menu.menuWillOpen(native)
             h.current = frame(role: "AXMenu"); menu.menuNeedsUpdate(native)
             check(h.observations == 1, "跟踪菜单时刷新不把菜单自身保存为原焦点")
             h.current = original
-            let index = menu.menu.items.firstIndex { $0.title.contains(text) }!
-            menu.menu.performActionForItem(at: index);h.clock.advance(0.85)
+            let index = native.items.firstIndex { $0.title.contains(text) }
+            check(index != nil, "原生菜单包含重新输入项")
+            if let index { native.performActionForItem(at: index) }
+            h.clock.advance(0.85)
             check(h.pasted == [text] && h.regular.isEmpty, "从生产菜单项打开并使用原焦点")
             menu.menuDidClose(native);let before = h.observations;menu.menuNeedsUpdate(native)
             check(h.observations == before + 1, "下次打开菜单重新获取焦点")
+        }
+        do {
+            let failed = HistoryEntry(text: "没有发送的原句", date: Date(), seconds: 0, app: "fixture", needsPasteRecovery: true)
+            let other = HistoryEntry(text: "迟到的另一次失败", date: Date(), seconds: 0, app: "fixture", needsPasteRecovery: true)
+            let recent = (0..<6).map { HistoryEntry(text: "后续句子 \($0)", date: Date(), seconds: 0, app: "fixture") }
+            var copied: [String] = []
+            let menu = MenuBar(recentEntries: { recent + [other, failed] }, hotkeys: { [] }, editedCount: { 0 },
+                               copy: { copied.append($0) })
+            menu.preferredRecovery = failed.id
+            menu.menuNeedsUpdate(menu.menu)
+            let index = menu.menu.items.firstIndex { $0.title.contains(failed.text) }
+            check(index != nil, "失败原句移出最近五条后仍有菜单恢复入口")
+            if let index { menu.menu.performActionForItem(at: index) }
+            check(copied == [failed.text], "恢复入口复制失败原句，不复制最新识别")
         }
         print("Retype: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

@@ -1,0 +1,50 @@
+[
+  {
+    "id": "short-question", "group": "short",
+    "speech": [["zh", "麦克风好了吗？"]],
+    "reference": "麦克风好了吗？", "keys": ["麦克风", "？"]
+  },
+  {
+    "id": "short-number", "group": "short",
+    "speech": [["zh", "编号四二零七。"]],
+    "reference": "编号4207。", "final_reference": "编号4207", "keys": ["4207"]
+  },
+  {
+    "id": "short-control", "group": "short",
+    "speech": [["zh", "今天是星期三。"]],
+    "reference": "今天是星期三。", "final_reference": "今天是星期三", "keys": ["星期三"]
+  },
+  {
+    "id": "long-question", "group": "long",
+    "speech": [["zh", "请先留着旧草稿，把新版发给测试小组，等他们回复以后再更新说明，可以吗？"]],
+    "reference": "请先留着旧草稿，把新版发给测试小组，等他们回复以后再更新说明，可以吗？",
+    "keys": ["旧草稿", "测试小组", "可以吗？"]
+  },
+  {
+    "id": "long-weak-tail", "group": "long",
+    "speech": [["zh", "请把蓝桥接口的测试日志和截图放在同一个目录里，最后那个旧日志"], ["zh", "先别删。", 0.18]],
+    "reference": "请把蓝桥接口的测试日志和截图放在同一个目录里，最后那个旧日志先别删。",
+    "keys": ["蓝桥", "旧日志", "先别删"]
+  },
+  {
+    "id": "long-control", "group": "long",
+    "speech": [["zh", "明天下午把三个测试样本放在同一个目录，先看短句，再核对长句，最后发给同事。"]],
+    "reference": "明天下午把三个测试样本放在同一个目录，先看短句，再核对长句，最后发给同事。",
+    "keys": ["三个", "短句", "长句", "最后发给同事"]
+  },
+  {
+    "id": "mixed-api", "group": "mixed",
+    "speech": [["zh", "请检查"], ["en", "WebSocket API"], ["zh", "的配置好吗？"]],
+    "reference": "请检查 WebSocket API 的配置好吗？", "keys": ["WebSocket", "API", "好吗？"]
+  },
+  {
+    "id": "mixed-version", "group": "mixed",
+    "speech": [["zh", "请把"], ["en", "Xcode"], ["zh", "十六点四的结果标为"], ["en", "QA"]],
+    "reference": "请把 Xcode 16.4 的结果标为 QA。", "keys": ["Xcode", "16.4", "QA"]
+  },
+  {
+    "id": "mixed-weak-tail", "group": "mixed",
+    "speech": [["zh", "检查"], ["en", "HTTP"], ["zh", "返回值以后，别忘了再核一次"], ["en", "JSON.", 0.18]],
+    "reference": "检查 HTTP 返回值以后，别忘了再核一次 JSON。", "keys": ["HTTP", "JSON"]
+  }
+]

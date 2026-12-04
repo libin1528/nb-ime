@@ -7,12 +7,14 @@ extension Notification.Name {
 }
 
 struct HistoryEntry {
+    var id = UUID()
     var text: String
     var date: Date
     var seconds: Double
     var app: String
     var audio: String? = nil
     var edited: String? = nil      // 输入后在输入框里被改成了什么（没改、没读到都是 nil），见 Edits.swift
+    var needsPasteRecovery = false
 }
 
 enum History {
@@ -30,9 +32,10 @@ enum History {
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
         return arr.compactMap { j in
             guard let text = j["text"] as? String, let t = j["time"] as? Double else { return nil }
-            return HistoryEntry(text: text, date: Date(timeIntervalSince1970: t),
+            return HistoryEntry(id: (j["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID(),
+                                text: text, date: Date(timeIntervalSince1970: t),
                                 seconds: j["seconds"] as? Double ?? 0, app: j["app"] as? String ?? "", audio: j["audio"] as? String,
-                                edited: j["edited"] as? String)
+                                edited: j["edited"] as? String, needsPasteRecovery: j["needsPasteRecovery"] as? Bool ?? false)
         }
     }
 
@@ -69,6 +72,8 @@ enum History {
     private static func write(_ items: [HistoryEntry]) {
         let arr: [[String: Any]] = items.map {
             var j: [String: Any] = ["text": $0.text, "time": $0.date.timeIntervalSince1970, "seconds": $0.seconds, "app": $0.app]
+            j["id"] = $0.id.uuidString
+            if $0.needsPasteRecovery { j["needsPasteRecovery"] = true }
             j["audio"] = $0.audio
             j["edited"] = $0.edited
             return j
@@ -81,6 +86,12 @@ enum History {
     static func add(_ e: HistoryEntry) {
         items.insert(e, at: 0)
         if items.count > limit { items.removeLast(items.count - limit) }
+        save()
+    }
+
+    static func markPasteRecovery(_ id: UUID, needed: Bool) {
+        guard let index = items.firstIndex(where: { $0.id == id }), items[index].needsPasteRecovery != needed else { return }
+        items[index].needsPasteRecovery = needed
         save()
     }
 

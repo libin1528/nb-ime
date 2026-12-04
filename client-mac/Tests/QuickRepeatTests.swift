@@ -36,7 +36,7 @@ import Cocoa
             hotkey.onRepeatPrepare = { [unowned self] in prepared += 1;repeatInput.prepare() }
             hotkey.onRepeat = { [unowned self] in
                 requested += 1;order.append("repeat")
-                repeatInput.send(paste: { [unowned self] text,valid in delivery.paste(text,restore: true,validating: valid) },rejected: { [unowned self] in rejected += 1 })
+                repeatInput.send(paste: { [unowned self] entry,valid in delivery.paste(entry.text,restore: true,validating: valid) },rejected: { [unowned self] in rejected += 1 })
             }
             pb.setString("原剪贴板",forType: .string)
         }

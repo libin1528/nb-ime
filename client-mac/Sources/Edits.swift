@@ -28,21 +28,28 @@ final class EditWatcher {
     static let anchor = 16, maxSeconds = 120.0
     private var watch: Watch?
     private var timer: Timer?
+    private var generation = 0
     private var unreadable = Set<String>()   // 读不到的应用，日志里只提一次
 
     /// 刚粘贴完：等目标应用把字放进去，再开始盯
-    func start(_ info: Inserted) {
+    func start(_ info: Inserted, at expectedFocus: AXUIElement? = nil) {
         finish()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.begin(info) }
+        let version = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            self?.begin(info, at: expectedFocus, generation: version)
+        }
     }
 
-    private func begin(_ info: Inserted, retried: Bool = false) {
-        guard let el = Self.focused(), !Self.isSecure(el) else { return }
+    private func begin(_ info: Inserted, at expectedFocus: AXUIElement?, generation version: Int, retried: Bool = false) {
+        guard version == generation, let el = Self.focused(), !Self.isSecure(el),
+              expectedFocus.map({ CFEqual($0, el) }) != false else { return }
         guard let value = Self.value(el) else {
             // Electron 应用（Claude、Slack……）默认不开辅助功能树，读不到输入框；请它打开一次再读
             if !retried, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
                 Self.exposeTree(pid)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.begin(info, retried: true) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    self?.begin(info, at: expectedFocus, generation: version, retried: true)
+                }
                 return
             }
             if unreadable.insert(info.app).inserted { Log.w("改字记录：\(info.app) 读不到输入框的文字（焦点在 \(Self.role(el))），跳过") }
@@ -74,6 +81,7 @@ final class EditWatcher {
 
     /// 停下来，记一条
     func finish() {
+        generation += 1
         timer?.invalidate()
         timer = nil
         guard let w = watch else { return }
@@ -94,16 +102,26 @@ final class EditWatcher {
         return el
     }
 
-    /// 焦点落在不能打字的地方时返回它的角色（比如 AXWindow），用来决定粘贴前要不要等一等。
-    /// 读不到焦点（应用不开辅助功能）、焦点还是开始说话时那个、或者是个输入框，都返回 nil
-    static func strayFocus(from start: AXUIElement?) -> String? {
-        guard let el = focused() else { return nil }
-        if let start, CFEqual(el, start) { return nil }
-        let r = role(el)
-        if ["AXTextField", "AXTextArea", "AXComboBox"].contains(r) { return nil }
-        var range: CFTypeRef?   // 网页编辑器、终端之类角色五花八门，有光标就算
-        if AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &range) == .success { return nil }
-        return r
+    static func isEditable(_ el: AXUIElement, role name: String? = nil) -> Bool {
+        ["AXTextField", "AXTextArea", "AXComboBox"].contains(name ?? role(el)) || selection(el) != nil
+    }
+
+    /// 只有读到同一个普通文本框的选区、替换前后值和预期光标位置，才显示「已输入」。
+    static func pasteObservation(for text: String, at el: AXUIElement) -> (() -> Bool)? {
+        guard let current = focused(), CFEqual(current, el), !isSecure(el),
+              let range = selection(el), let before = value(el) else { return nil }
+        let initial = before as NSString
+        guard initial.length <= 32_768, range.location <= initial.length,
+              range.length <= initial.length - range.location else { return nil }
+        let expected = initial.replacingCharacters(in: range, with: text)
+        let end = range.location + text.utf16.count
+        let afterRange = NSRange(location: end, length: 0)
+        guard !expected.utf16.elementsEqual(before.utf16) else { return nil }
+        return {
+            guard let current = focused(), CFEqual(current, el), !isSecure(current),
+                  selection(current) == afterRange, let after = value(current) else { return false }
+            return after.utf16.elementsEqual(expected.utf16)
+        }
     }
 
     /// 当前输入框里光标前面的字；读不到（应用不开辅助功能、密码框）返回 nil

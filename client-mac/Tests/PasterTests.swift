@@ -9,13 +9,14 @@ final class PasteHarness {
     var events: [CGEvent] = []
     var pasted: [String] = []
     var logs: [String] = []
+    var canPost = true
     lazy var delivery = PasteDelivery(pasteboard: pb, target: { [weak self] in self?.target }, post: { [weak self] event in
         guard let self else { return }
         self.events.append(event)
         if event.getIntegerValueField(.keyboardEventKeycode) == 9, event.type == .keyDown {
             self.pasted.append(self.text)
         }
-    }, later: clock.later, log: { [weak self] in self?.logs.append($0) })
+    }, canPost: { [weak self] in self?.canPost == true }, later: clock.later, log: { [weak self] in self?.logs.append($0) })
 
     var text: String { pb.string(forType: .string) ?? "" }
     func copy(_ text: String) { pb.clearContents(); pb.setString(text, forType: .string) }
@@ -191,6 +192,93 @@ final class PasteHarness {
             h.delivery.paste("语音", restore: true)
             h.clock.advance(10)
             check(h.text == "带格式的原文" && h.pb.data(forType: .rtf) == rtf, "恢复所有原有格式")
+        }
+        do {
+            let h = PasteHarness()
+            h.target = PasteTarget(pid: 7, bundleID: "com.apple.TextEdit")
+            var statuses: [PasteStatus] = []
+            h.delivery.paste("本机", restore: true, observe: { { h.pasted == ["本机"] } }, report: { statuses.append($0) })
+            check(statuses == [.posted], "发键发生时只报告已发键")
+            h.clock.advance(1)
+            check(statuses == [.posted, .observed], "独立观测成功后才报告落字")
+            h.delivery.paste("不可观测", restore: true, observe: { { false } }, report: { statuses.append($0) })
+            h.clock.advance(1)
+            check(statuses == [.posted, .observed, .posted], "不可读取不推断成功或失败")
+        }
+        do {
+            let h = PasteHarness()
+            h.target = PasteTarget(pid: 7, bundleID: "com.apple.TextEdit")
+            var one: [PasteStatus] = [], two: [PasteStatus] = []
+            h.delivery.paste("前句", restore: true, observe: { { true } }, report: { one.append($0) })
+            h.delivery.paste("后句", restore: true, observe: { { true } }, report: { two.append($0) })
+            h.clock.advance(1)
+            check(one == [.posted] && two == [.posted, .observed], "前句观察不会拿后一句变化当自己的落字")
+        }
+        do {
+            let h = PasteHarness()
+            var first: [PasteStatus] = [], second: [PasteStatus] = []
+            h.copy("原剪贴板")
+            h.delivery.paste("第一句", restore: true, report: { first.append($0) })
+            var sameField = true
+            h.delivery.paste("第二句", restore: true, validating: { sameField }, report: { second.append($0) })
+            check(first == [.syncing] && second == [.queued], "同步和排队分别报告给各自的请求")
+            h.clock.advance(0.7)
+            sameField = false
+            h.clock.advance(3)
+            check(first == [.syncing, .posted] && second == [.queued, .targetChanged] && h.pasted == ["第一句"],
+                  "第二句焦点变化只有第二句取消，没有成功回调或补发键")
+        }
+        do {
+            let h = PasteHarness()
+            h.copy("旧内容")
+            var statuses: [PasteStatus] = []
+            h.delivery.paste("不要误粘", restore: true, report: { statuses.append($0) })
+            h.copy("用户新复制")
+            h.clock.advance(1)
+            check(statuses == [.syncing, .clipboardChanged] && h.events.isEmpty && h.text == "用户新复制",
+                  "同步期间剪贴板被改写，保留用户内容并报告原因")
+            h.canPost = false
+            statuses = []
+            h.delivery.paste("无授权", restore: true, report: { statuses.append($0) })
+            check(statuses == [.failed] && h.events.isEmpty && h.text == "用户新复制",
+                  "可知无法发键时报告失败且不写剪贴板")
+        }
+        do {
+            let h = PasteHarness()
+            let flow = PasteFlow(now: { h.clock.now }, later: h.clock.later)
+            let first = UUID(), second = UUID()
+            var canPasteFirst = false
+            var results: [UUID: [PasteStatus]] = [:]
+            @discardableResult func submit(_ id: UUID, valid: @escaping () -> Bool) -> Bool {
+                flow.submit(id, wait: 4, valid: valid, send: { report in
+                    h.delivery.paste("相同正文", restore: true, validating: valid, report: report)
+                }, report: { results[id, default: []].append($0) })
+            }
+            submit(first) { canPasteFirst }
+            check(!submit(first) { true }, "同一条历史在等焦点时无法重复入队")
+            check(submit(second) { true }, "同样正文的下一轮仍有独立请求")
+            h.clock.advance(4)
+            check(results[first] == [.waitingForFocus, .targetChanged] && results[second] == [.syncing, .posted]
+                  && h.pasted == ["相同正文"], "首句超时未发键，次句状态独立")
+            canPasteFirst = true
+            h.clock.advance(3)
+            check(h.pasted.count == 1, "取消后切回原焦点不会自动补粘")
+            canPasteFirst = false
+            check(submit(first) { canPasteFirst }, "取消后可以按原条目显式重贴")
+            h.clock.advance(0.2)
+            check(h.pasted.count == 1, "焦点未回时显式重贴仍受保护")
+            canPasteFirst = true
+            h.clock.advance(1)
+            check(h.pasted.count == 2, "明确重贴并回到目标后只发送一次")
+        }
+        do {
+            let original = AXUIElementCreateApplication(100)
+            let other = AXUIElementCreateApplication(101)
+            let focus = PasteFocus(target: PasteTarget(pid: 7, bundleID: "com.apple.TextEdit"), element: original, remote: nil)
+            check(!focus.allows(other, editable: true, role: "AXTextField"), "同应用另一个可编辑框也不能替代原目标")
+            check(!focus.allows(nil, editable: false, role: nil), "已捕获原焦点时不能降低为不可读应用兜底")
+            check(focus.allows(original, editable: true, role: "AXTextField"), "回到原文本框可继续")
+            check(!focus.allows(original, editable: false, role: "AXButton"), "明显非输入控件不能因为相同就放行")
         }
         print("Paster: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
