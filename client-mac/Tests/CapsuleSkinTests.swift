@@ -39,15 +39,39 @@ import Cocoa
         let view = surface.content
         for skin in [CapsuleSkin.intelligence, .ghost] {
             surface.skin = skin
-            let posted = Capsule.Mode.paste(.posted, count: 10)
-            check(posted == .note("keyboard", "已发送粘贴键"), "\(skin)：只有发键时显示中性提示")
-            check(Capsule.Mode.paste(.observed, count: 10) == .done(10), "\(skin)：只在观察到收字后使用成功状态")
-            for status: PasteStatus in [.waitingForFocus, .queued, .syncing, .posted, .targetChanged, .clipboardChanged, .failed] {
-                view.mode = .paste(status, count: 10)
+            for status: PasteStatus in [.waitingForFocus, .targetChanged, .clipboardChanged, .failed, .clipboardRestoreFailed] {
+                guard let notice = Capsule.Mode.pasteNotice(status) else {
+                    check(false, "\(skin) / \(status)：保留等待或恢复提示")
+                    continue
+                }
+                view.mode = notice
                 let size = view.desiredSize()
                 check(size.width > skin.rowHeight && size.width < 350 && size.height == skin.rowHeight,
                       "\(skin) / \(status)：状态文案保留单行和正常高度")
             }
+            warningSurface.skin = skin
+            capsule.showThinking()
+            capsule.updatePasteFeedback(.queued, isCurrent: true)
+            capsule.updatePasteFeedback(.syncing, isCurrent: true)
+            check(warningSurface.content.mode == .thinking, "\(skin)：排队及同步沿用正在处理状态")
+            capsule.updatePasteFeedback(.posted, isCurrent: true)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            let folded = { skin == .ghost ? warningSurface.content.mode == .idle : !panel.isVisible }
+            check(folded(), "\(skin)：发键后收起，不显示成功面板")
+            capsule.updatePasteFeedback(.observed, isCurrent: true)
+            check(folded(), "\(skin)：落字观测到得晚也不会重新打开提示")
+            capsule.showThinking()
+            capsule.updatePasteFeedback(.targetChanged, isCurrent: true, canShowNotice: false)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            check(folded(), "\(skin)：短按新热键时上一句取消，旧等待状态收起且不弹出提示")
+            capsule.showListening()
+            capsule.updatePasteFeedback(.posted, isCurrent: false)
+            capsule.updatePasteFeedback(.clipboardRestoreFailed, isCurrent: false)
+            check(warningSurface.content.mode == .listening, "\(skin)：上一轮的发键和恢复失败都不覆盖下一轮录音")
+            capsule.updatePasteFeedback(.targetChanged, isCurrent: true)
+            check(warningSurface.content.mode == Capsule.Mode.pasteNotice(.targetChanged),
+                  "\(skin)：当前轮焦点取消时仍显示恢复入口")
+            capsule.hide()
         }
         view.mode = .listening
         view.setPreview("一段实际预览文字，切换皮肤后仍然保留。")

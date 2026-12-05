@@ -11,6 +11,10 @@ final class DictationTiming {
     private var asr: TimeInterval?
     private var polished: TimeInterval?
     private var posted: TimeInterval?
+    var pasteFocus: PasteFlow.FocusTiming?
+    var pasteDelivery: PasteDelivery.Timing?
+    var pasteJoinMS: Int?
+    var pasteSubmitted: TimeInterval?
 
     init(id: UUID, pressed: TimeInterval, previewEnabled: Bool) {
         self.id = id
@@ -36,8 +40,24 @@ final class DictationTiming {
         let line = "DICTATION_TIMING id=\(id.uuidString) outcome=\(outcome) preview=\(previewEnabled ? "on" : "off")"
             + " pressed_ms=0 voice_ms=\(ms(voice)) draft_ms=\(ms(draft)) released_ms=\(ms(released))"
             + " asr_ms=\(ms(asr)) polished_ms=\(ms(polished)) posted_ms=\(ms(posted))"
-        output(line, console: console)
+        output(line + pasteFields(), console: console)
     }
+
+    private func pasteFields() -> String {
+        guard let focus = pasteFocus else { return "" }
+        let delivery = pasteDelivery
+        let host = delivery.map { $0.remote ? "rustdesk" : "local" } ?? "-"
+        var fields = " paste_submit_ms=\(ms(pasteSubmitted)) paste_host=\(host)"
+        fields += " focus_ms=\(focus.elapsedMS) focus_check_ms=\(focus.checkMS) focus_checks=\(focus.checks)"
+        fields += " join_ms=\(field(pasteJoinMS)) queue_ms=\(field(delivery?.queueMS))"
+        fields += " target_initial_ms=\(field(delivery?.initialTargetMS)) clipboard_ms=\(field(delivery?.clipboardMS))"
+        fields += " sync_wait_ms=\(field(delivery?.syncWaitMS)) observe_setup_ms=\(field(delivery?.observationSetupMS))"
+        fields += " target_final_ms=\(field(delivery?.finalTargetMS)) clipboard_verify_ms=\(field(delivery?.clipboardVerifyMS))"
+        fields += " key_post_ms=\(field(delivery?.keyPostMS))"
+        return fields
+    }
+
+    private func field(_ value: Int?) -> String { value.map(String.init) ?? "-" }
 
     private func ms(_ stamp: TimeInterval?) -> String {
         stamp.map { String(Int((($0 - pressed) * 1_000).rounded())) } ?? "-"

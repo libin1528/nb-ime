@@ -178,6 +178,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        Paster.restoreClipboardBeforeExit()
         recorder.shutdown()
         mediaDuck.shutdown()
         releasedAt.removeAll()
@@ -320,6 +321,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             cancelRecording("上一次没收尾")
         }
         guard client.connected else {
+            feedbackOwner = nil
             edits.finish()
             Log.w("按下没反应：没连上识别服务")
             capsule.show(.offline, for: 2.2)
@@ -844,17 +846,21 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let replay = testFile != nil
         let wait = destination == nil ? 0 : Self.focusWait
         var postedText = entry.text
+        timing?.pasteSubmitted = DictationTiming.now
         pasteFlow.submit(entry.id, wait: wait, valid: valid, send: { [weak self] report in
             guard let self else { return }
+            let joining = DictationTiming.now
             if join { postedText = self.joined(entry.text) }
+            timing?.pasteJoinMS = Int(((DictationTiming.now - joining) * 1000).rounded())
             let observation: (() -> (() -> Bool)?)? = Settings.current.trackEdits || replay ? {
                 if let focus = destination?.element { return EditWatcher.pasteObservation(for: postedText, at: focus) }
                 guard valid(), let focus = EditWatcher.focused() else { return nil }
                 return EditWatcher.pasteObservation(for: postedText, at: focus)
             } : nil
-            Paster.paste(postedText, restore: Settings.current.restoreClipboard, validating: valid,
-                         observe: observation, report: report)
-        }, report: { [weak self] status in
+            Paster.paste(postedText, restore: Settings.current.restoreClipboard, destination: destination?.target,
+                         validating: { front in validating?() ?? (destination?.matchesCurrent(front: front) == true) },
+                         observe: observation, measure: { timing?.pasteDelivery = $0 }, report: report)
+        }, measure: { timing?.pasteFocus = $0 }, report: { [weak self] status in
             guard let self else { return }
             if status.needsRecovery {
                 if self.feedbackOwner == owner { self.menuBar?.preferredRecovery = entry.id }
@@ -881,21 +887,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             }
 
             guard !replay else { return }
-            if self.feedbackOwner == owner, self.phase == .idle {
-                self.showPasteStatus(status, count: postedText.count, writingDash: timing != nil && status == .observed)
-            }
+            self.capsule.updatePasteFeedback(status,
+                isCurrent: self.feedbackOwner == owner && (self.phase == .idle || self.phase == .holding),
+                canShowNotice: self.phase == .idle)
             self.refreshStatus()
         })
-    }
-
-    private func showPasteStatus(_ status: PasteStatus, count: Int, writingDash: Bool = false) {
-        let seconds: Double
-        switch status {
-        case .waitingForFocus, .queued, .syncing: seconds = Self.focusWait + 0.5
-        case .posted, .observed: seconds = 1.6
-        case .targetChanged, .clipboardChanged, .failed: seconds = 3
-        }
-        capsule.show(.paste(status, count: count), for: seconds, writingDash: writingDash)
     }
 
     /// 光标紧跟在上一句后面、上一句末尾没标点（短句去了句号，或者识别就没给），这一句开头补个逗号，免得两句粘成一句。
@@ -942,7 +938,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             self.menuBar?.preferredRecovery = entry.id
             History.markPasteRecovery(entry.id, needed: true)
             self.feedbackOwner = UUID()
-            self.showPasteStatus(.targetChanged, count: 0)
+            self.capsule.updatePasteFeedback(.targetChanged, isCurrent: true)
             self.refreshStatus()
         }
         m.onTune = { [weak self] in
@@ -1146,9 +1142,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             }
         case "think": capsule.showListening(); capsule.setPreview(text + "松开以后再一次性休整"); capsule.showThinking()
         case "done": capsule.show(.done(55), for: 600)
-        case "paste-wait": capsule.show(.paste(.waitingForFocus, count: 0), for: 600)
-        case "paste-posted": capsule.show(.paste(.posted, count: 0), for: 600)
-        case "paste-cancelled": capsule.show(.paste(.targetChanged, count: 0), for: 600)
+        case "paste-wait": capsule.updatePasteFeedback(.waitingForFocus, isCurrent: true)
+        case "paste-posted": capsule.updatePasteFeedback(.posted, isCurrent: true)
+        case "paste-cancelled": capsule.updatePasteFeedback(.targetChanged, isCurrent: true)
         case "miss": capsule.show(.miss, for: 600)
         case "offline": capsule.show(.offline, for: 600)
         case "nosound": capsule.show(.note("mic.slash", "没听到声音 · \(InputDevices.defaultName ?? "麦克风")"), for: 600)

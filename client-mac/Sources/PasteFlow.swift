@@ -14,8 +14,8 @@ struct PasteFocus {
         return PasteFocus(target: target, element: Self.owned(element, by: target.pid), remote: remote)
     }
 
-    func matchesCurrent() -> Bool {
-        guard PasteTarget.frontmost() == target else { return false }
+    func matchesCurrent(front: PasteTarget? = PasteTarget.frontmost()) -> Bool {
+        guard front == target else { return false }
         if let remote { return remote.matches(RetypeFocus.observe(target: target)) }
         let focus = EditWatcher.focused()
         if let focus, Self.owned(focus, by: target.pid) == nil { return false }
@@ -48,6 +48,12 @@ struct PasteFocus {
 
 /// 等焦点的计时器和 Paster 回调按历史条目关联，显式重贴不能再次提交同一条在途请求。
 final class PasteFlow {
+    struct FocusTiming {
+        var elapsedMS = 0
+        var checkMS = 0
+        var checks = 0
+    }
+
     private let now: () -> TimeInterval
     private let later: PasteDelivery.Later
     private var inFlight = Set<UUID>()
@@ -63,30 +69,50 @@ final class PasteFlow {
     @discardableResult
     func submit(_ id: UUID, wait: TimeInterval, valid: @escaping () -> Bool,
                 send: @escaping (@escaping (PasteStatus) -> Void) -> Void,
+                measure: ((FocusTiming) -> Void)? = nil,
                 report: @escaping (PasteStatus) -> Void) -> Bool {
         guard inFlight.insert(id).inserted else { return false }
-        let deadline = now() + wait
+        let submitted = now()
+        let deadline = submitted + wait
+        var focus = FocusTiming()
+        var checkTime = 0.0
+        func check() -> Bool {
+            let start = now()
+            let focused = valid()
+            checkTime += now() - start
+            focus.checks += 1
+            return focused
+        }
+        func endFocus() {
+            focus.elapsedMS = Int(((now() - submitted) * 1000).rounded())
+            focus.checkMS = Int((checkTime * 1000).rounded())
+            measure?(focus)
+        }
         func update(_ status: PasteStatus) {
             if status == .posted || status.needsRecovery { inFlight.remove(id) }
             report(status)
         }
         func poll() {
-            let focused = now() < deadline && valid()
+            let focused = now() < deadline && check()
             let remaining = deadline - now()
             if remaining <= 0 {
+                endFocus()
                 update(.targetChanged)
             } else if focused {
+                endFocus()
                 send(update)
             } else {
                 later(min(0.1, remaining), poll)
             }
         }
-        if valid(), wait == 0 || now() < deadline {
+        if check(), wait == 0 || now() < deadline {
+            endFocus()
             send(update)
         } else if wait > 0 {
             update(.waitingForFocus)
-            later(min(0.1, wait), poll)
+            later(max(0, min(0.1, deadline - now())), poll)
         } else {
+            endFocus()
             update(.targetChanged)
         }
         return true

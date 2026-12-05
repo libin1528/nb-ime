@@ -16,15 +16,14 @@ final class Capsule {
         case offline                // 连不上识别服务
         case note(String, String)   // 其它一句话的提示：SF Symbol 名、文字
 
-        static func paste(_ status: PasteStatus, count: Int) -> Mode {
+        static func pasteNotice(_ status: PasteStatus) -> Mode? {
             switch status {
             case .waitingForFocus: return .note("text.cursor", "等你回到输入框…")
-            case .queued, .syncing: return .note("clock", "等待发送…")
-            case .posted: return .note("keyboard", "已发送粘贴键")
-            case .observed: return .done(count)
+            case .queued, .syncing, .posted, .observed: return nil
             case .targetChanged: return .note("exclamationmark.triangle", "焦点已变 · 菜单栏可复制")
             case .clipboardChanged: return .note("exclamationmark.triangle", "剪贴板已变 · 菜单栏可复制")
             case .failed: return .note("exclamationmark.triangle", "未能发送 · 菜单栏可复制")
+            case .clipboardRestoreFailed: return .note("exclamationmark.triangle", "剪贴板未能恢复")
             }
         }
     }
@@ -272,6 +271,15 @@ final class Capsule {
         syncPanelMouseEvents()
         resize(animated: ghostFlight == nil)
         present()
+    }
+
+    func updatePasteFeedback(_ status: PasteStatus, isCurrent: Bool, canShowNotice: Bool = true) {
+        guard isCurrent else { return }
+        if status == .posted || (!canShowNotice && (status.needsRecovery || status == .clipboardRestoreFailed)) {
+            if view.mode == .thinking || view.mode == Mode.pasteNotice(.waitingForFocus) { hide() }
+        } else if canShowNotice, let notice = Mode.pasteNotice(status) {
+            show(notice, for: status == .waitingForFocus ? AppController.focusWait + 0.5 : 3)
+        }
     }
 
     func show(_ mode: Mode, for seconds: Double?, switchMicrophone: (() -> Void)? = nil,

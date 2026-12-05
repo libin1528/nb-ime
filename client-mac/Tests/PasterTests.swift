@@ -10,13 +10,19 @@ final class PasteHarness {
     var pasted: [String] = []
     var logs: [String] = []
     var canPost = true
-    lazy var delivery = PasteDelivery(pasteboard: pb, target: { [weak self] in self?.target }, post: { [weak self] event in
+    var targetReads = 0
+    var write: PasteDelivery.WriteItems = { $0.writeObjects($1) }
+    lazy var delivery = PasteDelivery(pasteboard: pb, target: { [weak self] in
+        self?.targetReads += 1
+        return self?.target
+    }, post: { [weak self] event in
         guard let self else { return }
         self.events.append(event)
         if event.getIntegerValueField(.keyboardEventKeycode) == 9, event.type == .keyDown {
             self.pasted.append(self.text)
         }
-    }, canPost: { [weak self] in self?.canPost == true }, later: clock.later, log: { [weak self] in self?.logs.append($0) })
+    }, canPost: { [weak self] in self?.canPost == true }, later: clock.later, now: { [clock] in clock.now },
+       log: { [weak self] in self?.logs.append($0) }, write: { [weak self] in self?.write($0, $1) == true })
 
     var text: String { pb.string(forType: .string) ?? "" }
     func copy(_ text: String) { pb.clearContents(); pb.setString(text, forType: .string) }
@@ -109,7 +115,9 @@ final class PasteHarness {
             h.copy("原文")
             h.delivery.paste("本机第一句", restore: true)
             h.delivery.paste("本机第二句", restore: false)
-            check(h.pasted == ["本机第一句", "本机第二句"], "本机连续输入不被远程等待串行阻塞")
+            check(h.pasted == ["本机第一句"] && h.text == "本机第一句", "本机上一句还没有消费完时保留它的剪贴板")
+            h.clock.advance(PasteDelivery.localRestoreDelay)
+            check(h.pasted == ["本机第一句", "本机第二句"], "本机只等本地消费窗口")
             h.clock.advance(10)
             check(h.text == "本机第二句", "前一句的恢复任务不覆盖后一句")
         }
@@ -176,11 +184,20 @@ final class PasteHarness {
         }
         do {
             let h = PasteHarness()
+            h.copy("原有内容")
             h.delivery.paste("取消的远程句子", restore: false)
             h.target = PasteTarget(pid: 7, bundleID: "com.apple.TextEdit")
             h.delivery.paste("转回本机的句子", restore: false)
             h.clock.advance(10)
             check(h.pasted == ["转回本机的句子"], "取消旧远程输入后队列能继续向本机输入")
+        }
+        do {
+            let h = PasteHarness()
+            h.copy("原有内容")
+            h.delivery.paste("取消的远程句子", restore: false)
+            h.target = PasteTarget(pid: 7, bundleID: "com.apple.TextEdit")
+            h.clock.advance(1)
+            check(h.pasted.isEmpty && h.text == "原有内容", "关闭成功恢复时，焦点取消仍回滚临时借用")
         }
         do {
             let h = PasteHarness()
@@ -211,9 +228,14 @@ final class PasteHarness {
             var one: [PasteStatus] = [], two: [PasteStatus] = []
             h.delivery.paste("前句", restore: true, observe: { { true } }, report: { one.append($0) })
             h.delivery.paste("后句", restore: true, observe: { { true } }, report: { two.append($0) })
+            h.clock.advance(0.08)
+            check(one == [.posted, .observed] && two == [.queued] && h.pasted == ["前句"],
+                  "第一句观测发生时，下一句的剪贴板和按键还未写入")
             h.clock.advance(1)
-            check(one == [.posted] && two == [.posted, .observed], "前句观察不会拿后一句变化当自己的落字")
+            check(two == [.queued, .posted, .observed], "后一句也独立报告实际观测")
         }
+        testClipboardOwnership()
+        testPasteTiming()
         do {
             let h = PasteHarness()
             var first: [PasteStatus] = [], second: [PasteStatus] = []
@@ -282,5 +304,148 @@ final class PasteHarness {
         }
         print("Paster: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
+    }
+
+    static func testClipboardOwnership() {
+        let custom = NSPasteboard.PasteboardType("com.newbaselab.nbime.fixture")
+        let promise = NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url")
+        func item(_ pairs: [(NSPasteboard.PasteboardType, Data)]) -> NSPasteboardItem {
+            let item = NSPasteboardItem()
+            for (type, data) in pairs { item.setData(data, forType: type) }
+            return item
+        }
+        func read(_ board: NSPasteboard) -> [[NSPasteboard.PasteboardType: Data]] {
+            (board.pasteboardItems ?? []).map { item in
+                Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
+            }
+        }
+        let h = PasteHarness()
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==")!
+        check(h.pb.writeObjects([
+            item([(.string, Data("富文本".utf8)), (.rtf, Data("{\\rtf1 original}".utf8)), (.html, Data("<b>test</b>".utf8))]),
+            item([(.png, png), (custom, Data([0, 255, 10]))]),
+            item([(.fileURL, Data("file:///tmp/nbime-fixture-A".utf8))]),
+            item([(.fileURL, Data("file:///tmp/nbime-fixture-B".utf8))]),
+        ]), "写入含富文本、图片和两个独立文件条目的合成剪贴板")
+        let original = read(h.pb)
+        check(original.count == 4 && original[1][.png] == png, "合成多项确实保存在 AppKit 剪贴板")
+        h.delivery.paste("远程文本", restore: true)
+        h.clock.advance(3)
+        check(h.pasted == ["远程文本"] && read(h.pb) == original, "远程粘贴后逐项逐类型恢复全部字节")
+        h.pb.clearContents()
+        check(h.pb.writeObjects([item([(promise, Data([1])), (.string, Data("承诺文件的说明".utf8))])]),
+              "系统板可声明无法安全转交的文件承诺")
+        let promisedChange = h.pb.changeCount
+        var statuses: [PasteStatus] = []
+        h.delivery.paste("不要覆盖文件承诺", restore: true, report: { statuses.append($0) })
+        h.clock.advance(3)
+        check(statuses == [.failed] && h.pb.changeCount == promisedChange && h.pasted == ["远程文本"],
+              "文件承诺即使还有文本类型也拒绝借用，原板未清空")
+
+        h.copy("原有内容")
+        let beforePreflight = h.pb.changeCount
+        h.write = { board, items in board.name == h.pb.name && board.writeObjects(items) }
+        statuses = []
+        h.delivery.paste("预检错误", restore: true, report: { statuses.append($0) })
+        check(statuses == [.failed] && h.text == "原有内容" && h.pb.changeCount == beforePreflight,
+              "预检拒绝时实际剪贴板从未清空")
+
+        h.write = { board, items in
+            if board.name != h.pb.name { h.copy("准备时的新复制") }
+            return board.writeObjects(items)
+        }
+        statuses = []
+        h.delivery.paste("竞争", restore: true, report: { statuses.append($0) })
+        check(statuses == [.clipboardChanged] && h.text == "准备时的新复制", "准备快照时的新复制优先")
+
+        h.write = { board, items in
+            if board.name == h.pb.name && items.first?.string(forType: .string) == "借用错误" { return false }
+            return board.writeObjects(items)
+        }
+        statuses = []
+        h.delivery.paste("借用错误", restore: true, report: { statuses.append($0) })
+        check(statuses == [.failed] && h.text == "准备时的新复制", "借用写入失败时仅回滚自己仍持有的空板")
+
+        h.write = { board, items in
+            if board.name == h.pb.name && items.first?.string(forType: .string) == "竞争写入" {
+                h.copy("另一个程序新写入")
+                return false
+            }
+            return board.writeObjects(items)
+        }
+        statuses = []
+        h.delivery.paste("竞争写入", restore: true, report: { statuses.append($0) })
+        check(statuses == [.clipboardChanged] && h.text == "另一个程序新写入", "借用写入失败后不回滚其他所有者")
+
+        var rejectedOnce = false
+        h.write = { board, items in
+            if board.name == h.pb.name && items.first?.string(forType: .string) == "另一个程序新写入" && !rejectedOnce {
+                rejectedOnce = true
+                return false
+            }
+            return board.writeObjects(items)
+        }
+        statuses = []
+        h.delivery.paste("恢复重试", restore: true, report: { statuses.append($0) })
+        let beforeRestore = h.pb.changeCount
+        h.clock.advance(3)
+        check(rejectedOnce && statuses == [.syncing, .posted] && h.text == "另一个程序新写入"
+              && h.pb.changeCount == beforeRestore + 1, "恢复瞬时失败时在自己仍持有的空板上重试，避免二次清空")
+
+        h.write = { board, items in
+            if board.name == h.pb.name && items.first?.string(forType: .string) == "另一个程序新写入" { return false }
+            return board.writeObjects(items)
+        }
+        statuses = []
+        h.delivery.paste("保住本句", restore: true, report: { statuses.append($0) })
+        h.clock.advance(3)
+        check(statuses == [.syncing, .posted, .clipboardRestoreFailed] && h.text == "保住本句",
+              "已预检的恢复若被实际板拒绝，保留本句并单独报告归还失败")
+
+        h.write = { $0.writeObjects($1) }
+        h.copy("排队前剪贴板")
+        h.delivery.paste("先说的", restore: true)
+        h.clock.advance(0.7)
+        statuses = []
+        h.delivery.paste("已排队的", restore: true, report: { statuses.append($0) })
+        h.copy("远端同步按新写入处理")
+        h.clock.advance(5)
+        check(statuses == [.queued, .clipboardChanged] && h.text == "远端同步按新写入处理"
+              && h.pasted.last == "先说的", "占用窗口内的外部改写使旧队列取消，不覆写新内容")
+        h.delivery.paste("后来主动重贴", restore: true)
+        h.clock.advance(3)
+        check(h.pasted.last == "后来主动重贴" && h.text == "远端同步按新写入处理", "外部改写后新请求可以重新借用并归还")
+
+        h.delivery.paste("退出前的临时内容", restore: true)
+        h.delivery.restoreBeforeExit()
+        check(h.text == "远端同步按新写入处理", "退出时归还自己仍持有的临时剪贴板")
+
+        let appended = PasteHarness()
+        appended.copy("追加前的内容")
+        appended.delivery.paste("已经发键", restore: true)
+        appended.clock.advance(0.7)
+        let borrowedChange = appended.pb.changeCount
+        check(appended.pb.writeObjects([item([(.string, Data("外部追加".utf8))])])
+              && appended.pb.changeCount == borrowedChange, "AppKit 追加项目时不会增加 changeCount")
+        appended.clock.advance(2)
+        check(appended.pb.pasteboardItems?.map { $0.string(forType: .string) } == ["已经发键", "外部追加"],
+              "同一 changeCount 内的新项目也不会被旧恢复清掉")
+    }
+
+    static func testPasteTiming() {
+        let h = PasteHarness()
+        var timings: [PasteDelivery.Timing] = []
+        let destination = h.target!
+        h.delivery.paste("第一句", restore: true, destination: destination,
+                         validatingTarget: { $0 == destination }, measure: { timings.append($0) })
+        h.delivery.paste("第二句", restore: true, destination: destination,
+                         validatingTarget: { $0 == destination }, measure: { timings.append($0) })
+        h.clock.advance(0.7)
+        check(h.targetReads == 2, "已有原目标时只在借用前和发键前各查一次实时 RustDesk 会话")
+        check(timings.first?.queueMS == 0 && timings.first?.syncWaitMS == 700,
+              "立即投递的同步窗口单独计时")
+        h.clock.advance(3)
+        check(timings.count == 2 && timings.last?.queueMS == 2700 && timings.last?.syncWaitMS == 700,
+              "后一句分开记录消费队列 2700ms 和自身同步 700ms")
     }
 }
