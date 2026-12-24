@@ -94,45 +94,51 @@ private struct NBCard<Content: View>: View {
     }
 }
 
-/// 极简精工品牌徽标（纯图形，无冗余文字）：深曜石超椭圆底 + 七彩声波 + 纯白 I-Beam 光标
+/// 极弱岩石盲压刻印品牌徽标（与桌面/App 图标几何基因一致：对称声波 + 中央 I-Beam 光标，无黑底不突兀）
 private struct NBBrandMark: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let dark = colorScheme == .dark
+        let topShadow = dark ? Color.black.opacity(0.65) : Color.black.opacity(0.16)
+        let bottomHighlight = dark ? Color.white.opacity(0.11) : Color.white.opacity(0.88)
+        let glyphFill = dark ? Color.white.opacity(0.22) : Color.black.opacity(0.20)
+
         ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.12, green: 0.13, blue: 0.19),
-                            Color(red: 0.05, green: 0.06, blue: 0.10)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
-                )
-                .shadow(color: Color.black.opacity(0.14), radius: 6, x: 0, y: 2)
+            // 1. 下方微弱受光反边（模拟光照从顶部打在岩石凹刻底缘）
+            glyphShape
+                .foregroundStyle(bottomHighlight)
+                .offset(y: 0.75)
 
-            // 极微弱底层七彩微光
-            Circle()
-                .fill(NBTheme.antigravityRibbon)
-                .frame(width: 24, height: 24)
-                .blur(radius: 7)
-                .opacity(0.32)
+            // 2. 上方极细内暗影（模拟雕刻凹槽上沿阴影）
+            glyphShape
+                .foregroundStyle(topShadow)
+                .offset(y: -0.5)
 
-            // 精工五色声波 + 纯白 I-Beam 核心光标
-            HStack(alignment: .center, spacing: 2.6) {
-                Capsule().fill(Color(red: 0.26, green: 0.57, blue: 1.00)).frame(width: 2.3, height: 7)
-                Capsule().fill(Color(red: 0.23, green: 0.79, blue: 0.48)).frame(width: 2.3, height: 13)
-                Capsule().fill(Color.white).frame(width: 2.6, height: 18)
-                Capsule().fill(Color(red: 1.00, green: 0.81, blue: 0.16)).frame(width: 2.3, height: 13)
-                Capsule().fill(Color(red: 1.00, green: 0.34, blue: 0.23)).frame(width: 2.3, height: 7)
-            }
+            // 3. 刻印主体（低对比度融入画布，克制不抢戏）
+            glyphShape
+                .foregroundStyle(glyphFill)
         }
-        .frame(width: 34, height: 34)
+        .frame(width: 34, height: 26)
         .accessibilityLabel("NB 输入法")
+    }
+
+    /// 与 App 图标一致的几何构图：两侧渐进声波 + 中央经典 I-Beam 光标
+    private var glyphShape: some View {
+        HStack(alignment: .center, spacing: 3.2) {
+            Capsule().frame(width: 2.4, height: 7)
+            Capsule().frame(width: 2.4, height: 13.5)
+
+            // 中央经典 I-Beam 光标（上下极细短横衬线 + 竖杆）
+            VStack(spacing: 0) {
+                Capsule().frame(width: 7.2, height: 1.8)
+                Rectangle().frame(width: 2.4, height: 15.4)
+                Capsule().frame(width: 7.2, height: 1.8)
+            }
+
+            Capsule().frame(width: 2.4, height: 13.5)
+            Capsule().frame(width: 2.4, height: 7)
+        }
     }
 }
 
