@@ -9,6 +9,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     private var pingTimer: Timer?
     private var monitor: NWPathMonitor?
     private var generation = 0
+    private var retryAttempt = 0
     private var config: NBConfig?
     private var pending: [String] = []
     private var pendingBytes = 0
@@ -53,6 +54,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         guard self.config?.connectionKey != config.connectionKey || stopped else { return }
         stop()
         stopped = false
+        retryAttempt = 0
         self.config = config
         createSession()
         let monitor = NWPathMonitor()
@@ -102,6 +104,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
 
     func stop() {
         stopped = true
+        retryAttempt = 0
         monitor?.cancel()
         monitor = nil
         discardAudio()
@@ -111,7 +114,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         config = nil
     }
 
-    private func retry(delay: Double = 2) {
+    private func retry(delay: Double? = nil) {
         guard !stopped else { return }
         closeSocket()
         if sentAudio {
@@ -119,8 +122,17 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
             onInterrupted?()
         }
         onUnavailable?()
+        // 网络切换等显式传入延迟时重置退避；常规断线按 2s → 4s → 8s → 16s → 30s 指数退避，降低射频和握手耗电
+        let wait: Double
+        if let explicit = delay {
+            retryAttempt = 0
+            wait = explicit
+        } else {
+            wait = min(30.0, 2.0 * pow(2.0, Double(min(retryAttempt, 4))))
+            retryAttempt += 1
+        }
         let ticket = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.generation == ticket else { return }
             self.open()
         }
@@ -225,13 +237,15 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         guard webSocketTask === task else { return }
+        retryAttempt = 0
         connected = true
         pending.forEach(send)
         pending.removeAll()
         pendingBytes = 0
         onOpen?()
         ping()
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+        // 空闲保活拉长到 45 秒，减少 4G/5G 蜂窝基带频繁唤醒
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 45, repeats: true) { [weak self] _ in
             self?.ping()
         }
     }

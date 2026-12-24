@@ -5,7 +5,7 @@ import WebKit
 /// 隐藏 WKWebView 麦克风采集桥（v0.5 · 热待机保活 + 120ms 环形预录缓冲）：
 /// - 键盘打开即预热 MediaStream + AudioContext，按下说话仅切换内存开关（< 2ms 启动，彻底消除 400ms 冷启动等待）
 /// - 内置 120ms 环形缓冲（仅 ~8 KB），按下瞬间自动回溯起音，实现和桌面端一样的「按下即说」
-/// - 离开键盘或 25 秒无操作自动彻底释放麦克风硬件，保障隐私与省电
+/// - 离开键盘或空闲超时（未说话 10 秒 / 说完后 15 秒）自动彻底释放麦克风硬件，保障隐私与省电
 final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
     var onReady: (() -> Void)?
     var onWarmChanged: ((Bool) -> Void)?
@@ -54,7 +54,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         webView.loadHTMLString(Self.captureHTML, baseURL: URL(string: "https://keyboard-dictation.invalid/")!)
     }
 
-    /// 键盘出现时静默预热音频流，按下说话时 0ms 即刻收音。
+    /// 键盘出现时静默预热音频流，按下说话时 0ms 即刻收音；若 10 秒内未开口则自动释放硬件省电。
     func warmUp() {
         cancelIdleRelease()
         if !isReady {
@@ -63,6 +63,9 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         }
         startHeartbeat()
         webView.evaluateJavaScript("window.nbWarmUp && window.nbWarmUp(); 0", completionHandler: nil)
+        if !isCapturing {
+            scheduleIdleRelease(after: 10.0)
+        }
     }
 
     /// 0ms 开始采集（若已热待机，仅切换内存开关并立刻吐出 120ms 起音预缓冲）。
@@ -83,13 +86,13 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         }
     }
 
-    /// 结束本次采集（刷新尾音后保持热待机，25 秒无操作自动释放硬件）。
+    /// 结束本次采集（刷新尾音后保持热待机，15 秒无操作自动释放硬件）。
     func stopCapture() {
         pendingStart = false
         guard isCapturing else { return }
         isCapturing = false
         webView.evaluateJavaScript("window.nbStopCapture && window.nbStopCapture(); 0", completionHandler: nil)
-        scheduleIdleRelease()
+        scheduleIdleRelease(after: 15.0)
     }
 
     /// 离开键盘或空闲超时：彻底关闭麦克风轨道与 AudioContext，熄灭系统橙色指示灯。
@@ -113,7 +116,8 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
 
     private func startHeartbeat() {
         guard heartbeatTimer == nil else { return }
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        // 每 3 秒发一次保活心跳（JS 侧 8 秒超时自毁），减少跨进程唤醒耗电
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             self?.webView.evaluateJavaScript("window.nbHeartbeat && window.nbHeartbeat(); 0", completionHandler: nil)
         }
     }
@@ -123,9 +127,9 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         heartbeatTimer = nil
     }
 
-    private func scheduleIdleRelease() {
+    private func scheduleIdleRelease(after seconds: TimeInterval = 15.0) {
         cancelIdleRelease()
-        idleReleaseTimer = Timer.scheduledTimer(withTimeInterval: 25.0, repeats: false) { [weak self] _ in
+        idleReleaseTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             guard let self, !self.isCapturing else { return }
             self.releaseAudio()
         }
@@ -183,6 +187,9 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         case "warm":
             isWarm = true
             onWarmChanged?(true)
+            if !isCapturing && idleReleaseTimer == nil {
+                scheduleIdleRelease(after: 10.0)
+            }
         case "released":
             isWarm = false
             onWarmChanged?(false)
@@ -375,10 +382,10 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
             lastHeartbeat = performance.now();
             clearInterval(watchdog);
             watchdog = setInterval(() => {
-              if (performance.now() - lastHeartbeat > 5000) {
+              if (performance.now() - lastHeartbeat > 8000) {
                 teardownPipeline(true);
               }
-            }, 1000);
+            }, 3000);
 
             post({ type: 'warm' });
           } catch (err) {
