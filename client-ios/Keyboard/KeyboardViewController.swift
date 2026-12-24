@@ -1556,7 +1556,35 @@ private final class NBJellyDragonBackdropView: UIView {
             cloudPuff(cx: rect.width * 0.52, cy: rect.height * 0.90, rx: rect.width * 0.52, ry: rect.height * 0.30, color: UIColor(red: 1.00, green: 0.86, blue: 0.82, alpha: 0.26))
         }
 
-        // 3. 顶部玫瑰金细丝光边（呼应 Jellycat 龙翼的微闪玫瑰金光泽）
+        // 3. 毛绒面料纤维质感：一次性绘制上千根极短的细绒丝（顺毛方向略微向下），营造真实的绒布 / 毛绒玩偶表面
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func rnd() -> CGFloat {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return CGFloat((seed >> 33) & 0xFFFFFF) / CGFloat(0xFFFFFF)
+        }
+        let fiberCount = Int(rect.width * rect.height / 70)
+        let fiberLight = dark ? UIColor(red: 1.00, green: 0.86, blue: 0.93, alpha: 1) : UIColor.white
+        let fiberDeep = dark ? UIColor(red: 0.98, green: 0.62, blue: 0.80, alpha: 1) : UIColor(red: 0.93, green: 0.62, blue: 0.75, alpha: 1)
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        for i in 0..<fiberCount {
+            let x = rnd() * rect.width
+            let y = rnd() * rect.height
+            let angle = CGFloat.pi / 2 + (rnd() - 0.5) * 1.6
+            let len = 1.6 + rnd() * 2.8
+            let isHighlight = (i % 2 == 0)
+            let alpha = isHighlight
+                ? (dark ? 0.05 + rnd() * 0.07 : 0.22 + rnd() * 0.26)
+                : (dark ? 0.04 + rnd() * 0.06 : 0.06 + rnd() * 0.08)
+            ctx.setStrokeColor((isHighlight ? fiberLight : fiberDeep).withAlphaComponent(alpha).cgColor)
+            ctx.setLineWidth(0.4 + rnd() * 0.35)
+            ctx.move(to: CGPoint(x: x, y: y))
+            ctx.addLine(to: CGPoint(x: x + cos(angle) * len, y: y + sin(angle) * len))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+
+        // 4. 顶部玫瑰金细丝光边（呼应 Jellycat 龙翼的微闪玫瑰金光泽）
         let silkBar: CFArray = dark
             ? [
                 UIColor(red: 0.96, green: 0.72, blue: 0.82, alpha: 0.10).cgColor,
@@ -2703,72 +2731,148 @@ private final class NBArcaneSigilView: UIView {
     }
 }
 
-/// 绒云粉龙 · 梦境绒雾与玫瑰金星尘粒子（GPU 硬件合成，0 CPU 占用）：
-/// - 软绵绵的多层奶霜粉 + 薰衣草紫 + 蜜桃绒云呼吸光晕（像呆呆的小魔法龙窝在云里打盹）
-/// - 双重粒子：蓬松毛绒棉球（fluffyPuff）+ 梦幻四角玫瑰金翼尘星光（fourPointStar）缓缓漂浮
+/// 绒云粉龙 · 梦境毛绒光晕（GPU 合成，0 CPU 常驻）：
+/// - 中央是一团带「真实绒毛边」的粉云：静态预渲染数百根极细绒毛丝，边缘毛茸茸地向外炸开，而非一团模糊色块
+/// - 粒子只保留两种干净元素：蓬松绒球（像蒲公英 / 毛线球的放射状绒丝）+ 极少量玫瑰金四角星
+/// - 浅色模式不用白色叠白色（避免灰脏感），统一使用干净的玫瑰粉 / 奶霜粉同色系，不混冷色
 private final class NBFluffyDragonAuraView: UIView {
-    private let cloudLeft = CAGradientLayer()
-    private let cloudRight = CAGradientLayer()
-    private let cloudCenter = CAGradientLayer()
+    private let furCloudLayer = CALayer()
+    private let blushGlow = CAGradientLayer()
     private let emitterLayer = CAEmitterLayer()
     private var isEmitting = false
 
-    private static let fluffyPuffImage: CGImage? = {
-        let size = CGSize(width: 36, height: 36)
-        UIGraphicsBeginImageContextWithOptions(size, false, 1.0)
+    private static let auraSize = CGSize(width: 176, height: 104)
+
+    /// 可复现的伪随机数（保证每次绘制的绒毛分布一致，不闪烁）
+    private struct SeededRNG {
+        private var state: UInt64
+        init(seed: UInt64) { state = seed &* 6364136223846793005 &+ 1442695040888963407 }
+        mutating func next() -> CGFloat {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return CGFloat((state >> 33) & 0xFFFFFF) / CGFloat(0xFFFFFF)
+        }
+        mutating func range(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * next() }
+    }
+
+    /// 蒲公英 / 毛线绒球粒子：中心柔核 + 放射状细绒丝（白色底图，由 cell.color 染色）
+    private static let pompomImage: CGImage? = {
+        let size = CGSize(width: 40, height: 40)
+        UIGraphicsBeginImageContextWithOptions(size, false, 2.0)
         defer { UIGraphicsEndImageContext() }
         guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
-        // 用略微错位的多团极柔羽化圆叠加出蓬松毛茸茸的绒球质感
-        let lobes: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (18, 18, 16, 0.72),
-            (13, 17, 11, 0.46),
-            (23, 17, 11, 0.46),
-            (18, 13, 10, 0.42),
-            (18, 22, 10, 0.38)
-        ]
-        for (lx, ly, lr, peak) in lobes {
-            let colors = [
-                UIColor.white.withAlphaComponent(peak).cgColor,
-                UIColor.white.withAlphaComponent(peak * 0.45).cgColor,
-                UIColor.white.withAlphaComponent(0.0).cgColor
-            ] as CFArray
-            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.48, 1]) {
-                let c = CGPoint(x: lx, y: ly)
-                ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: lr, options: [])
-            }
+        let c = CGPoint(x: 20, y: 20)
+        let core = [
+            UIColor.white.withAlphaComponent(0.85).cgColor,
+            UIColor.white.withAlphaComponent(0.35).cgColor,
+            UIColor.white.withAlphaComponent(0.0).cgColor
+        ] as CFArray
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: core, locations: [0, 0.5, 1]) {
+            ctx.drawRadialGradient(g, startCenter: c, startRadius: 0, endCenter: c, endRadius: 9, options: [])
+        }
+        var rng = SeededRNG(seed: 7)
+        ctx.setLineCap(.round)
+        for _ in 0..<110 {
+            let a = rng.range(0, .pi * 2)
+            let r0 = rng.range(2, 6)
+            let len = rng.range(8, 17)
+            let bend = rng.range(-0.25, 0.25)
+            let p0 = CGPoint(x: c.x + cos(a) * r0, y: c.y + sin(a) * r0)
+            let p1 = CGPoint(x: c.x + cos(a + bend) * (r0 + len), y: c.y + sin(a + bend) * (r0 + len))
+            ctx.setStrokeColor(UIColor.white.withAlphaComponent(rng.range(0.28, 0.75)).cgColor)
+            ctx.setLineWidth(rng.range(0.35, 0.7))
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.strokePath()
         }
         return UIGraphicsGetImageFromCurrentImageContext()?.cgImage
     }()
 
-    private static let fourPointStarImage: CGImage? = {
-        let size = CGSize(width: 24, height: 24)
-        UIGraphicsBeginImageContextWithOptions(size, false, 1.0)
+    /// 圆润四角星（极少量点缀，模拟 Jellycat 龙翼的玫瑰金微闪）
+    private static let starImage: CGImage? = {
+        let size = CGSize(width: 20, height: 20)
+        UIGraphicsBeginImageContextWithOptions(size, false, 2.0)
         defer { UIGraphicsEndImageContext() }
         guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
-        let c = CGPoint(x: 12, y: 12)
-        // 中心柔光晕
-        let glowColors = [
-            UIColor.white.withAlphaComponent(0.75).cgColor,
-            UIColor.white.withAlphaComponent(0.0).cgColor
-        ] as CFArray
-        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: glowColors, locations: [0, 1]) {
-            ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: 10, options: [])
-        }
-        // 精致圆润四角星
+        let c = CGPoint(x: 10, y: 10)
+        let o: CGFloat = 8
+        let i: CGFloat = 1.6
         let path = UIBezierPath()
-        let outer: CGFloat = 9.5
-        let inner: CGFloat = 2.0
-        path.move(to: CGPoint(x: c.x, y: c.y - outer))
-        path.addQuadCurve(to: CGPoint(x: c.x + outer, y: c.y), controlPoint: CGPoint(x: c.x + inner, y: c.y - inner))
-        path.addQuadCurve(to: CGPoint(x: c.x, y: c.y + outer), controlPoint: CGPoint(x: c.x + inner, y: c.y + inner))
-        path.addQuadCurve(to: CGPoint(x: c.x - outer, y: c.y), controlPoint: CGPoint(x: c.x - inner, y: c.y + inner))
-        path.addQuadCurve(to: CGPoint(x: c.x, y: c.y - outer), controlPoint: CGPoint(x: c.x - inner, y: c.y - inner))
+        path.move(to: CGPoint(x: c.x, y: c.y - o))
+        path.addQuadCurve(to: CGPoint(x: c.x + o, y: c.y), controlPoint: CGPoint(x: c.x + i, y: c.y - i))
+        path.addQuadCurve(to: CGPoint(x: c.x, y: c.y + o), controlPoint: CGPoint(x: c.x + i, y: c.y + i))
+        path.addQuadCurve(to: CGPoint(x: c.x - o, y: c.y), controlPoint: CGPoint(x: c.x - i, y: c.y + i))
+        path.addQuadCurve(to: CGPoint(x: c.x, y: c.y - o), controlPoint: CGPoint(x: c.x - i, y: c.y - i))
         path.close()
         ctx.setFillColor(UIColor.white.cgColor)
         ctx.addPath(path.cgPath)
         ctx.fillPath()
         return UIGraphicsGetImageFromCurrentImageContext()?.cgImage
     }()
+
+    /// 预渲染「绒毛边粉云」：柔和粉核 + 沿椭圆边缘向外炸开的数百根细绒毛
+    private static func makeFurCloud(dark: Bool) -> CGImage? {
+        let size = auraSize
+        UIGraphicsBeginImageContextWithOptions(size, false, UIScreen.main.scale)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+        let c = CGPoint(x: size.width / 2, y: size.height / 2)
+        let rx: CGFloat = 54
+        let ry: CGFloat = 28
+
+        // 1. 干净的粉色绒核（同色系渐隐，不叠白，避免灰脏）
+        let coreColor = dark
+            ? UIColor(red: 1.00, green: 0.70, blue: 0.84, alpha: 1)
+            : UIColor(red: 1.00, green: 0.76, blue: 0.86, alpha: 1)
+        let coreStops = [
+            coreColor.withAlphaComponent(dark ? 0.34 : 0.42).cgColor,
+            coreColor.withAlphaComponent(dark ? 0.16 : 0.22).cgColor,
+            coreColor.withAlphaComponent(0).cgColor
+        ] as CFArray
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: coreStops, locations: [0, 0.6, 1]) {
+            ctx.saveGState()
+            ctx.translateBy(x: c.x, y: c.y)
+            ctx.scaleBy(x: rx * 1.05, y: ry * 1.05)
+            ctx.drawRadialGradient(g, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: 1, options: [])
+            ctx.restoreGState()
+        }
+
+        // 2. 沿边缘向外的绒毛丝：内层密、外层稀，长短不一，略带弯曲，形成毛茸茸的轮廓
+        let furA = dark
+            ? UIColor(red: 1.00, green: 0.80, blue: 0.90, alpha: 1)
+            : UIColor(red: 0.95, green: 0.62, blue: 0.76, alpha: 1)
+        let furB = dark
+            ? UIColor(red: 1.00, green: 0.92, blue: 0.95, alpha: 1)
+            : UIColor(red: 1.00, green: 0.80, blue: 0.88, alpha: 1)
+        var rng = SeededRNG(seed: 42)
+        ctx.setLineCap(.round)
+        for i in 0..<620 {
+            let t = rng.range(0, .pi * 2)
+            let depth = rng.range(0.55, 1.0)
+            let base = CGPoint(x: c.x + cos(t) * rx * depth, y: c.y + sin(t) * ry * depth)
+            // 法线方向（椭圆外法线）+ 轻微随机偏转
+            var nx = cos(t) / rx
+            var ny = sin(t) / ry
+            let nl = max(0.0001, sqrt(nx * nx + ny * ny))
+            nx /= nl; ny /= nl
+            let jitter = rng.range(-0.55, 0.55)
+            let dx = nx * cos(jitter) - ny * sin(jitter)
+            let dy = nx * sin(jitter) + ny * cos(jitter)
+            let len = rng.range(3.5, 10.5) * (0.6 + 0.6 * depth)
+            let curl = rng.range(-2.2, 2.2)
+            let end = CGPoint(x: base.x + dx * len, y: base.y + dy * len)
+            let ctrl = CGPoint(x: (base.x + end.x) / 2 - dy * curl, y: (base.y + end.y) / 2 + dx * curl)
+            let color = (i % 3 == 0) ? furB : furA
+            ctx.setStrokeColor(color.withAlphaComponent(rng.range(dark ? 0.16 : 0.20, dark ? 0.46 : 0.52)).cgColor)
+            ctx.setLineWidth(rng.range(0.35, 0.75))
+            ctx.move(to: base)
+            ctx.addQuadCurve(to: end, control: ctrl)
+            ctx.strokePath()
+        }
+        return UIGraphicsGetImageFromCurrentImageContext()?.cgImage
+    }
+
+    private static let furCloudLight = makeFurCloud(dark: false)
+    private static let furCloudDark = makeFurCloud(dark: true)
 
     var isOnline: Bool = true {
         didSet { applyStyle() }
@@ -2784,24 +2888,24 @@ private final class NBFluffyDragonAuraView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func setupLayers() {
-        let w: CGFloat = 176
-        let h: CGFloat = 104
+        let w = Self.auraSize.width
+        let h = Self.auraSize.height
 
-        for (layerObj, frameRect) in [
-            (cloudLeft, CGRect(x: 6, y: 12, width: 104, height: 82)),
-            (cloudRight, CGRect(x: 66, y: 10, width: 104, height: 82)),
-            (cloudCenter, CGRect(x: 34, y: 4, width: 108, height: 92))
-        ] {
-            layerObj.type = .radial
-            layerObj.frame = frameRect
-            layerObj.startPoint = CGPoint(x: 0.5, y: 0.5)
-            layerObj.endPoint = CGPoint(x: 1.0, y: 1.0)
-            layer.addSublayer(layerObj)
-        }
+        // 极淡的外圈腮红晕，让绒云和底色自然过渡
+        blushGlow.type = .radial
+        blushGlow.frame = CGRect(x: -6, y: -4, width: w + 12, height: h + 8)
+        blushGlow.startPoint = CGPoint(x: 0.5, y: 0.5)
+        blushGlow.endPoint = CGPoint(x: 1.0, y: 1.0)
+        layer.addSublayer(blushGlow)
+
+        furCloudLayer.frame = CGRect(x: 0, y: 0, width: w, height: h)
+        furCloudLayer.contentsScale = UIScreen.main.scale
+        furCloudLayer.contentsGravity = .resize
+        layer.addSublayer(furCloudLayer)
 
         emitterLayer.frame = CGRect(x: 0, y: 0, width: w, height: h)
-        emitterLayer.emitterPosition = CGPoint(x: w * 0.5, y: h * 0.56)
-        emitterLayer.emitterSize = CGSize(width: 124, height: 36)
+        emitterLayer.emitterPosition = CGPoint(x: w * 0.5, y: h * 0.58)
+        emitterLayer.emitterSize = CGSize(width: 110, height: 30)
         emitterLayer.emitterShape = .rectangle
         emitterLayer.emitterMode = .volume
         emitterLayer.renderMode = .unordered
@@ -2818,99 +2922,84 @@ private final class NBFluffyDragonAuraView: UIView {
         applyStyle()
     }
 
-    private func makePuffCell(color: UIColor, birthRate: Float, scale: CGFloat) -> CAEmitterCell {
+    private func makePompomCell(color: UIColor, birthRate: Float, scale: CGFloat) -> CAEmitterCell {
         let cell = CAEmitterCell()
-        cell.contents = Self.fluffyPuffImage
+        cell.contents = Self.pompomImage
+        cell.contentsScale = 2.0
         cell.color = color.cgColor
         cell.birthRate = birthRate
-        cell.lifetime = 3.2
-        cell.lifetimeRange = 1.0
-        cell.velocity = 7.5
-        cell.velocityRange = 4.0
+        cell.lifetime = 3.6
+        cell.lifetimeRange = 0.8
+        cell.velocity = 6
+        cell.velocityRange = 3
         cell.emissionLongitude = -.pi / 2
-        cell.emissionRange = .pi * 0.65
-        cell.yAcceleration = -1.6
+        cell.emissionRange = .pi * 0.5
+        cell.yAcceleration = -1.2
+        cell.spin = 0.25
+        cell.spinRange = 0.6
         cell.scale = scale
-        cell.scaleRange = scale * 0.4
-        cell.scaleSpeed = 0.04
-        cell.alphaSpeed = -0.26
+        cell.scaleRange = scale * 0.3
+        cell.alphaRange = 0.15
+        cell.alphaSpeed = -0.22
         return cell
     }
 
     private func makeStarCell(color: UIColor, birthRate: Float, scale: CGFloat) -> CAEmitterCell {
         let cell = CAEmitterCell()
-        cell.contents = Self.fourPointStarImage
+        cell.contents = Self.starImage
+        cell.contentsScale = 2.0
         cell.color = color.cgColor
         cell.birthRate = birthRate
-        cell.lifetime = 2.4
-        cell.lifetimeRange = 0.8
-        cell.velocity = 10.0
-        cell.velocityRange = 5.0
+        cell.lifetime = 2.2
+        cell.lifetimeRange = 0.6
+        cell.velocity = 8
+        cell.velocityRange = 4
         cell.emissionLongitude = -.pi / 2
-        cell.emissionRange = .pi * 0.55
-        cell.yAcceleration = -2.2
-        cell.spin = 0.5
-        cell.spinRange = 1.0
+        cell.emissionRange = .pi * 0.5
+        cell.yAcceleration = -1.8
+        cell.spin = 0.6
+        cell.spinRange = 0.8
         cell.scale = scale
-        cell.scaleRange = scale * 0.45
-        cell.scaleSpeed = -scale * 0.16
-        cell.alphaSpeed = -0.34
+        cell.scaleRange = scale * 0.35
+        cell.scaleSpeed = -scale * 0.2
+        cell.alphaSpeed = -0.4
         return cell
     }
 
     private func applyStyle() {
         let dark = traitCollection.userInterfaceStyle == .dark
         guard isOnline else {
-            cloudLeft.colors = [UIColor.clear.cgColor, UIColor.clear.cgColor]
-            cloudRight.colors = [UIColor.clear.cgColor, UIColor.clear.cgColor]
-            cloudCenter.colors = [UIColor.clear.cgColor, UIColor.clear.cgColor]
+            furCloudLayer.contents = nil
+            blushGlow.colors = [UIColor.clear.cgColor, UIColor.clear.cgColor]
             emitterLayer.birthRate = 0
             return
         }
 
+        furCloudLayer.contents = dark ? Self.furCloudDark : Self.furCloudLight
+        let blush = dark
+            ? UIColor(red: 1.00, green: 0.66, blue: 0.82, alpha: 1)
+            : UIColor(red: 1.00, green: 0.78, blue: 0.87, alpha: 1)
+        blushGlow.colors = [
+            blush.withAlphaComponent(dark ? 0.12 : 0.18).cgColor,
+            blush.withAlphaComponent(0).cgColor
+        ]
+        blushGlow.locations = [0.0, 1.0]
+
         if dark {
-            cloudLeft.colors = [
-                UIColor(red: 1.00, green: 0.64, blue: 0.80, alpha: 0.30).cgColor,
-                UIColor.clear.cgColor
-            ]
-            cloudRight.colors = [
-                UIColor(red: 0.84, green: 0.68, blue: 1.00, alpha: 0.26).cgColor,
-                UIColor.clear.cgColor
-            ]
-            cloudCenter.colors = [
-                UIColor(red: 1.00, green: 0.82, blue: 0.78, alpha: 0.24).cgColor,
-                UIColor.clear.cgColor
-            ]
             emitterLayer.renderMode = .additive
             emitterLayer.emitterCells = [
-                makePuffCell(color: UIColor(red: 1.00, green: 0.76, blue: 0.88, alpha: 0.42), birthRate: 3.5, scale: 0.38),
-                makeStarCell(color: UIColor(red: 1.00, green: 0.84, blue: 0.88, alpha: 0.86), birthRate: 3.2, scale: 0.34),
-                makeStarCell(color: UIColor(red: 0.74, green: 0.90, blue: 1.00, alpha: 0.72), birthRate: 1.8, scale: 0.28)
+                makePompomCell(color: UIColor(red: 1.00, green: 0.78, blue: 0.90, alpha: 0.62), birthRate: 2.2, scale: 0.62),
+                makeStarCell(color: UIColor(red: 1.00, green: 0.86, blue: 0.80, alpha: 0.78), birthRate: 1.0, scale: 0.42)
             ]
         } else {
-            cloudLeft.colors = [
-                UIColor(red: 1.00, green: 0.72, blue: 0.84, alpha: 0.38).cgColor,
-                UIColor.clear.cgColor
-            ]
-            cloudRight.colors = [
-                UIColor(red: 0.86, green: 0.76, blue: 1.00, alpha: 0.30).cgColor,
-                UIColor.clear.cgColor
-            ]
-            cloudCenter.colors = [
-                UIColor(red: 1.00, green: 0.98, blue: 0.99, alpha: 0.56).cgColor,
-                UIColor(red: 1.00, green: 0.86, blue: 0.82, alpha: 0.22).cgColor,
-                UIColor.clear.cgColor
-            ]
+            // 浅色：同色系干净玫瑰粉绒球，不用白色、不混冷蓝，杜绝灰脏感
             emitterLayer.renderMode = .unordered
             emitterLayer.emitterCells = [
-                makePuffCell(color: UIColor(red: 1.00, green: 0.98, blue: 0.99, alpha: 0.78), birthRate: 4.0, scale: 0.40),
-                makeStarCell(color: UIColor(red: 0.92, green: 0.62, blue: 0.74, alpha: 0.80), birthRate: 3.0, scale: 0.34),
-                makeStarCell(color: UIColor(red: 0.64, green: 0.84, blue: 0.98, alpha: 0.68), birthRate: 1.6, scale: 0.28)
+                makePompomCell(color: UIColor(red: 0.98, green: 0.64, blue: 0.79, alpha: 0.78), birthRate: 1.6, scale: 0.62),
+                makePompomCell(color: UIColor(red: 1.00, green: 0.78, blue: 0.87, alpha: 0.85), birthRate: 1.2, scale: 0.50),
+                makeStarCell(color: UIColor(red: 0.93, green: 0.58, blue: 0.66, alpha: 0.85), birthRate: 0.8, scale: 0.40)
             ]
         }
-        cloudLeft.locations = [0.0, 1.0]
-        cloudRight.locations = [0.0, 1.0]
-        cloudCenter.locations = dark ? [0.0, 1.0] : [0.0, 0.55, 1.0]
         emitterLayer.birthRate = isEmitting ? 1.0 : 0.0
     }
 
@@ -2918,51 +3007,41 @@ private final class NBFluffyDragonAuraView: UIView {
         isEmitting = true
         if isOnline { emitterLayer.birthRate = 1.0 }
 
-        // 软绵绵的呆萌云朵呼吸（慢速微弹缩放 + 轻柔左右晃动）
+        // 软绵绵的呆萌呼吸：横向微微压扁 / 纵向微微鼓起，像毛绒玩偶在打盹
         let squishX = CABasicAnimation(keyPath: "transform.scale.x")
-        squishX.fromValue = 0.94
-        squishX.toValue = 1.08
-        squishX.duration = 2.9
+        squishX.fromValue = 0.96
+        squishX.toValue = 1.05
+        squishX.duration = 2.8
         squishX.autoreverses = true
         squishX.repeatCount = .infinity
         squishX.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        cloudCenter.add(squishX, forKey: "nbDragonSquishX")
+        furCloudLayer.add(squishX, forKey: "nbDragonSquishX")
 
         let squishY = CABasicAnimation(keyPath: "transform.scale.y")
-        squishY.fromValue = 1.06
-        squishY.toValue = 0.94
-        squishY.duration = 2.9
+        squishY.fromValue = 1.05
+        squishY.toValue = 0.96
+        squishY.duration = 2.8
         squishY.autoreverses = true
         squishY.repeatCount = .infinity
         squishY.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        cloudCenter.add(squishY, forKey: "nbDragonSquishY")
+        furCloudLayer.add(squishY, forKey: "nbDragonSquishY")
 
-        let leftBob = CABasicAnimation(keyPath: "position.y")
-        leftBob.fromValue = 50
-        leftBob.toValue = 56
-        leftBob.duration = 3.4
-        leftBob.autoreverses = true
-        leftBob.repeatCount = .infinity
-        leftBob.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        cloudLeft.add(leftBob, forKey: "nbDragonLeftBob")
-
-        let rightBob = CABasicAnimation(keyPath: "position.y")
-        rightBob.fromValue = 55
-        rightBob.toValue = 49
-        rightBob.duration = 3.6
-        rightBob.autoreverses = true
-        rightBob.repeatCount = .infinity
-        rightBob.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        cloudRight.add(rightBob, forKey: "nbDragonRightBob")
+        let bob = CABasicAnimation(keyPath: "position.y")
+        bob.fromValue = Self.auraSize.height / 2 + 1.5
+        bob.toValue = Self.auraSize.height / 2 - 1.5
+        bob.duration = 3.6
+        bob.autoreverses = true
+        bob.repeatCount = .infinity
+        bob.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        furCloudLayer.add(bob, forKey: "nbDragonBob")
     }
 
     func stopFloating() {
         isEmitting = false
         emitterLayer.birthRate = 0
-        cloudCenter.removeAnimation(forKey: "nbDragonSquishX")
-        cloudCenter.removeAnimation(forKey: "nbDragonSquishY")
-        cloudLeft.removeAnimation(forKey: "nbDragonLeftBob")
-        cloudRight.removeAnimation(forKey: "nbDragonRightBob")
+        furCloudLayer.removeAnimation(forKey: "nbDragonSquishX")
+        furCloudLayer.removeAnimation(forKey: "nbDragonSquishY")
+        furCloudLayer.removeAnimation(forKey: "nbDragonBob")
     }
 }
 
