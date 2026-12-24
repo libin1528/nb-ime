@@ -5,8 +5,8 @@
 <h1 align="center">NB 输入法</h1>
 
 <p align="center">
-  原生 macOS 语音输入法。按住说话，松开输入，同一个听写键也能用在远程桌面上。<br>
-  <b>通过 RustDesk 在 Windows 选中文字，在 Mac 上说出修改要求、预览改稿，确认后才写回。</b>
+  原生 macOS 语音输入法。按住说话，松开输入，拥有自己的个人记忆，越用越懂你的说话习惯与近期工作。<br>
+  <b>不再手动维护词库——由 Agent 定期迭代记忆，并支持在 Mac 与 RustDesk 远程 Windows 上听写与改稿。</b>
 </p>
 
 <p align="center">
@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <img alt="v0.4.0" src="https://img.shields.io/badge/version-0.4.0-111111?style=flat-square">
   <img alt="macOS 26+" src="https://img.shields.io/badge/macOS-26%2B-111111?style=flat-square&logo=apple&logoColor=white">
   <img alt="Swift / AppKit" src="https://img.shields.io/badge/Swift-AppKit-111111?style=flat-square&logo=swift&logoColor=white">
   <img alt="无第三方依赖" src="https://img.shields.io/badge/dependencies-none-111111?style=flat-square">
@@ -21,12 +22,12 @@
 </p>
 
 <p align="center">
+  <a href="#输入法该有自己的记忆">个人记忆</a> ·
   <a href="#用-rustdesk-在远程-windows-上听写和改稿">远程桌面</a> ·
   <a href="#皮肤与界面">皮肤与界面</a> ·
   <a href="#交给-ai-当上下文">交给 AI 用</a> ·
   <a href="#工作架构">工作架构</a> ·
-  <a href="#工程细节与踩坑记录">工程笔记</a> ·
-  <a href="#致谢与协议">协议</a>
+  <a href="#工程细节与踩坑记录">工程笔记</a>
 </p>
 
 <br>
@@ -37,6 +38,24 @@
     <img src="design/readme/skins-showcase-en.png" width="880" alt="四款原生 macOS 胶囊皮肤：Antigravity、AI 流光、通透玻璃、极简平面">
   </picture>
 </p>
+
+## 输入法该有自己的记忆
+
+> 过去输入法靠词库记字，现在输入法靠记忆懂人。
+
+传统语音输入法要越用越准，往往意味着用户要不停伺候一份越来越长的热词表和替换规则。**在 `0.4.0` 里，NB 输入法做了一次彻底的减法**：撤下主界面所有手动词库管理控件，把核心收束为一份存在本机、透明可读、会随工作新陈代谢的纯文本记忆——[`memory.md`](docs/tune-with-agent.md)。
+
+| 维度 | 传统词库 | 0.4.0 个人记忆 |
+|---|---|---|
+| **记什么** | 孤立的词条与硬替换规则 | **常用人名与角色**、**表达与场景习惯**、**近期工作背景与消歧** |
+| **怎么生效** | 全局一刀切替换，词一多就容易误伤或抄表 | 带着角色与语境理解槽位；如登记了协作同事的名字，模型在人名位置就能按语境消歧，不误伤日常词 |
+| **怎么维护** | 手动加词、去重、删旧词 | 定期一键「复制给 Agent」，由 Agent 复盘真实改字与日志迭代 `memory.md`，改完热生效、免重启 |
+| **界面形态** | 加词框、词库表、去重与学习建议列表 | 设置侧栏收束为极简的 **「记忆」** 页：只留「当前记忆」预览编辑与「与 Agent 更新记忆」两张卡 |
+
+- **双引擎前缀缓存**：无论使用本地自托管 **Qwen3.5-4B** 还是线上 **DeepSeek Flash**，记忆都注入固定 `system` 前缀以命中 Prompt Cache，几乎不增加推理延迟。
+- **克制的保真护栏**：记忆只负责更懂你要表达什么，不替你编造没说过的话；仅对记忆中明确登记的人名/角色开放同槽位近音纠错白名单，严禁凭空插入、覆盖数字或改动否定词。
+
+---
 
 ## 用 RustDesk 在远程 Windows 上听写和改稿
 
@@ -60,7 +79,7 @@
 
 - **隐私可控，本地自建** — 录音经 SSH 隧道直连局域网显卡机跑识别（`CapsWriter-Offline` + `Qwen3-ASR-1.7B`）和本地 Q4 润色；手动切换 DeepSeek Flash 时也只发送待润色文字，录音始终留在本地。
 - **缩短松键后的等待** — 自适应尾音缩短、首段静音裁剪、前端 128 窗 LRU 编码缓存（长句实省 100–345ms）、`temperature = 0.0` 确定性解码（一致率 100%），以及干净短句直出快路径。
-- **上下文感知与自动学词** — 按下热键时后台读取当前应用类别、窗口标题与光标前文，动态补全技术热词；从本机改字记录生成建议，在「热词」调优详情中确认「始终替换」、撤销或忽略。已知专名和有多种改法的词会受到保护。
+- **记忆驱动与界面减法** — 用本机 `memory.md` 取代繁杂的手动词库管理，记录常用人名与角色、说话习惯与近期工作背景；定期交由 Agent 复盘使用记录自动迭代，底层词表退居幕后。
 - **零依赖原生 AppKit** — 纯 Swift 常驻菜单栏，没有任何第三方依赖，从同心圆角、文字基线到临界阻尼动效逐项打磨。
 
 ---
@@ -153,8 +172,8 @@ Mac 客户端负责收音、悬浮预览、本地纠错与焦点校验后的文�
 | 全局快捷键 | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | 基于 `CGEventTap` 同时监听键鼠：单按修饰键、F 键、鼠标侧键（可设两个）；钩子被系统停用后自动重对齐；RustDesk 中单按不透传、组合键完好保留 |
 | 录音与音频前端 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | 指定麦克风与插拔/唤醒自动恢复、短按防误报无声、自适应尾音、前导静音裁剪（留 150ms 起音）、+12 dB 软限幅 AGC，本地保留最近 20 段 WAV |
 | 流式预览与编码缓存 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | 音频单次上传共享给预览与定稿；服务端 128 窗 LRU Mel 缓存让定稿位一致复用预览算过的音频窗 |
-| 上下文与自动学词 | [`InputContext.swift`](client-mac/Sources/InputContext.swift) · [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`EditLearner.swift`](client-mac/Sources/EditLearner.swift) | 异步抓取当前应用类别、窗口标题与光标前文，动态召回热词且不破坏 `cache_prompt`；从 `edits.jsonl` 自动挖掘高频改字（≥ 2 次）生成一键建议 |
-| 确定性护栏与润色 | [`Replace.swift`](client-mac/Sources/Replace.swift) · [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) · [`Spelling.swift`](client-mac/Sources/Spelling.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) | 最长优先固定替换、声调同音热词纠正、防抄热词表重认、干净短句免润色快路径，以及机械输出核验兜底 |
+| 个人记忆与界面 | [`MemoryStore.swift`](client-mac/Sources/MemoryStore.swift) · [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`InputContext.swift`](client-mac/Sources/InputContext.swift) · [`Tuning.swift`](client-mac/Sources/Tuning.swift) | 按修改时间热加载 `memory.md`（800 字安全上限、自动提取登记人名/角色）；极简两卡「记忆」页取代旧词库管理；异步抓取当前应用类别与窗口场景 |
+| 确定性护栏与润色 | [`Replace.swift`](client-mac/Sources/Replace.swift) · [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) · [`Spelling.swift`](client-mac/Sources/Spelling.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) · [`PolishFidelity.swift`](client-mac/Sources/PolishFidelity.swift) | 最长优先固定替换、声调同音热词纠正、防抄热词表重认、干净短句免润色快路径，以及记忆前缀缓存、同槽位人名白名单与机械保真核验 |
 | 文本投递与取回 | [NativeTextDelivery.swift](client-mac/Sources/NativeTextDelivery.swift) · [History.swift](client-mac/Sources/History.swift) | ClawChat 和 Codex 使用定向系统文字事件，其余支持的本地控件直接替换选区。自动输入保留剪贴板。未发出的原句可在可用编辑器中重新输入，发出后无法确认的原句可从历史复制。 |
 
 </details>
@@ -190,7 +209,7 @@ cd client-mac && ./build.sh
 
 **服务端（可选局域网显卡机）**：见 [`server/README.md`](server/README.md)。
 
-**本地数据**：全部保存在本机 `~/Library/Application Support/NBIME/`（`config.json`、`hotwords.txt`、`history.json`、`recordings/`、`edits/edits.jsonl`），日志在 `~/Library/Logs/NBIME.log`。
+**本地数据**：全部保存在本机 `~/Library/Application Support/NBIME/`（`memory.md`、`config.json`、`hotwords.txt`、`history.json`、`recordings/`、`edits/edits.jsonl`、`tuning.md`），日志在 `~/Library/Logs/NBIME.log`。
 
 **常用自测命令**
 

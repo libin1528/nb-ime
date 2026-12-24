@@ -5,8 +5,8 @@
 <h1 align="center">NB Voice Input</h1>
 
 <p align="center">
-  Hold to talk, release to type. Use the same shortcut on your Mac and on a remote Windows PC.<br>
-  <b>With RustDesk, select text in Windows, revise it by voice, and preview the change on your Mac before you commit.</b>
+  Hold to talk, release to type — a native macOS voice IME with personal memory that learns your habits, people, and active work.<br>
+  <b>No manual word lists to maintain: your AI agent evolves its memory over time, working seamlessly on Mac and remote Windows via RustDesk.</b>
 </p>
 
 <p align="center">
@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <img alt="v0.4.0" src="https://img.shields.io/badge/version-0.4.0-111111?style=flat-square">
   <img alt="macOS 26+" src="https://img.shields.io/badge/macOS-26%2B-111111?style=flat-square&logo=apple&logoColor=white">
   <img alt="Swift / AppKit" src="https://img.shields.io/badge/Swift-AppKit-111111?style=flat-square&logo=swift&logoColor=white">
   <img alt="Zero Dependencies" src="https://img.shields.io/badge/dependencies-none-111111?style=flat-square">
@@ -21,12 +22,12 @@
 </p>
 
 <p align="center">
+  <a href="#an-ime-with-memory">Memory</a> ·
   <a href="#voice-input-on-windows-over-rustdesk">Remote desktop</a> ·
   <a href="#skins--interface">Skins &amp; UI</a> ·
   <a href="#use-with-your-ai-agent">Use with AI</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="#deep-dives">Engineering Notes</a> ·
-  <a href="#credits--license">License</a>
+  <a href="#deep-dives">Engineering Notes</a>
 </p>
 
 <br>
@@ -37,6 +38,24 @@
     <img src="design/readme/skins-showcase-en.png" width="880" alt="Four native macOS capsule skins: Antigravity, AI Glow, Frosted Glass, and Minimal Flat">
   </picture>
 </p>
+
+## An IME with memory
+
+> Traditional voice IMEs memorize words. **0.4.0 remembers how you speak, who you work with, and what you are working on.**
+
+Keeping a voice IME accurate usually means babysitting a growing list of hotwords and replacement rules. In **0.4.0**, NB takes a radical subtraction step: all manual word-list management UI is removed from Settings and replaced by a single, plain-text, human-readable memory file on your Mac — [`memory.md`](docs/tune-with-agent.md).
+
+| | Traditional word lists | 0.4.0 personal memory |
+|---|---|---|
+| **What it stores** | Isolated tokens & rigid string rules | **People & roles**, **speaking habits & tone**, **active projects & disambiguation** |
+| **How it works** | Global blind find-and-replace that risks false positives | Context-aware slot disambiguation — knowing someone is a collaborator lets the model fix near-homophones in name slots without touching normal words |
+| **How it evolves** | Manual editing, deduplication, pruning stale words | One click to copy your local usage prompt to your AI agent; it updates `memory.md` and hot-reloads on the next utterance |
+| **Interface** | Input boxes, tables, dedupe & suggestion lists | A quiet **Memory** tab with just two cards: live preview/edit of `memory.md` and one-click agent update |
+
+- **Prefix-cached across both engines**: Both local **Qwen3.5-4B** (`llama-server`) and **DeepSeek Flash** place `memory.md` in the fixed `system` prefix to hit prompt caching with virtually zero extra latency.
+- **Strict fidelity guardrails**: Memory guides disambiguation without inventing new facts. A tight slot-level allowlist permits near-homophone fixes only for people/roles registered in `memory.md`, while blocking insertions, number changes, and dropped negations.
+
+---
 
 ## Voice input on Windows over RustDesk
 
@@ -60,7 +79,7 @@ Remote editing requires an SSH connection to the paired Windows 11 PC and a fiel
 
 - **Private & self-hosted** — Audio streams over an SSH tunnel to a LAN GPU box running local speech recognition (`CapsWriter-Offline` + `Qwen3-ASR-1.7B`) and optional local Q4 polishing. Choosing DeepSeek Flash sends only draft text, never audio.
 - **Faster release-to-paste** — Adaptive VAD tail trimming, leading-silence crop, a 128-window LRU frontend encoder cache (saving 100–345 ms on longer clips), deterministic `temperature = 0.0` decoding (100% run-to-run consistency), and a fast path that skips LLM polishing on clean short sentences.
-- **Context-aware accuracy** — Reads the active app category, window title, and text before the caret on key-down to inject dynamic technical hotwords, and mines recurring manual edits from local logs into one-click dictionary suggestions.
+- **Memory-driven simplicity** — Replaces manual hotword management with a single local `memory.md` capturing your people, speaking style, and active work context; updated periodically by your AI agent and hot-reloaded without restart.
 - **Zero-dependency native AppKit** — Pure Swift, resident in the menu bar, built with zero third-party packages and tuned down to concentric corner radii, optical baseline alignment, and critically damped motion.
 
 ---
@@ -154,8 +173,8 @@ The Mac client handles audio capture, floating preview, post-processing guardrai
 | Global hotkeys | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | `CGEventTap` across keyboard & mouse: lone modifiers, F-keys, or mouse side buttons (up to two); auto-resyncs if macOS disables the tap; clean pass-through in RustDesk |
 | Audio & VAD frontend | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | Explicit mic selection with plug/unplug recovery, short-tap silence guard, adaptive tail trimming, leading-silence crop (150 ms pre-roll), +12 dB soft-limiting AGC, last 20 WAV clips kept locally |
 | Streaming & encoder cache | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | Single audio upload shared between live preview and final pass; 128-window LRU mel cache reuses encoded preview windows bit-identically on finalization |
-| Context & auto-learning | [`InputContext.swift`](client-mac/Sources/InputContext.swift) · [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`EditLearner.swift`](client-mac/Sources/EditLearner.swift) | Async active-app/window/caret capture for dynamic hotwords & cache-friendly scene prompts; mines recurring edits (≥ 2×) from `edits.jsonl` into one-click lexicon suggestions |
-| Deterministic guards | [`Replace.swift`](client-mac/Sources/Replace.swift) · [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) · [`Spelling.swift`](client-mac/Sources/Spelling.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) | Longest-first exact rules, tone-aware homophone fix, hotword-echo retry guard, clean short-sentence fast path, and mechanical post-polish verification |
+| Personal memory & UI | [`MemoryStore.swift`](client-mac/Sources/MemoryStore.swift) · [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`InputContext.swift`](client-mac/Sources/InputContext.swift) · [`Tuning.swift`](client-mac/Sources/Tuning.swift) | Hot-reloading `memory.md` loader (800-char cap + registered people/role extraction); minimalist two-card Memory tab replacing manual lexicon UI; async active-app/window context |
+| Deterministic guards | [`Replace.swift`](client-mac/Sources/Replace.swift) · [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) · [`Spelling.swift`](client-mac/Sources/Spelling.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) · [`PolishFidelity.swift`](client-mac/Sources/PolishFidelity.swift) | Longest-first exact rules, tone-aware homophone fix, hotword-echo retry guard, clean short-sentence fast path, prefix-cached memory, slot-level name allowlist, and mechanical post-polish verification |
 | Text delivery and recovery | [NativeTextDelivery.swift](client-mac/Sources/NativeTextDelivery.swift) · [History.swift](client-mac/Sources/History.swift) | ClawChat and Codex receive a targeted system text event. Other supported local fields use direct selection replacement. Automatic input preserves the clipboard. Unsent results can be retyped in a supported editor. History offers a copy action when the outcome is uncertain. |
 
 </details>
@@ -191,7 +210,7 @@ Installs `~/Applications/NB 输入法.app` and launches it (`--no-run` builds wi
 
 **Server (optional LAN GPU box)** — see [`server/README.md`](server/README.md) for `CapsWriter-Offline`, `Qwen3-ASR`, and `llama-server` setup.
 
-**Local data** — Stored only on this Mac under `~/Library/Application Support/NBIME/` (`config.json`, `hotwords.txt`, `history.json`, `recordings/`, `edits/edits.jsonl`) and `~/Library/Logs/NBIME.log`.
+**Local data** — Stored only on this Mac under `~/Library/Application Support/NBIME/` (`memory.md`, `config.json`, `hotwords.txt`, `history.json`, `recordings/`, `edits/edits.jsonl`, `tuning.md`) and `~/Library/Logs/NBIME.log`.
 
 **Debug & benchmark commands**
 

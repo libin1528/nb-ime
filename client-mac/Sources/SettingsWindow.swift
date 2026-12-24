@@ -40,7 +40,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     enum Tab: Int { case tuning, general, appearance, history, service }
 
     private static let tabTitles: [Tab: String] = [
-        .tuning: "AI 调优",
+        .tuning: "记忆",
         .general: "常用",
         .appearance: "外观",
         .history: "历史",
@@ -61,7 +61,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
     func makeContent(host: SettingsHost) -> NSViewController {
         let specs: [(Tab, String, String, Pane)] = [
-            (.tuning, "AI 调优", "wand.and.stars", WordsPane()),
+            (.tuning, "记忆", "sparkles", WordsPane()),
             (.general, "常用", "slider.horizontal.3", GeneralPane(host: host)),
             (.appearance, "外观", "paintpalette", AppearancePane()),
             (.history, "历史", "clock", HistoryPane()),
@@ -712,7 +712,7 @@ final class HistoryPane: Pane, NSTableViewDataSource, NSTableViewDelegate {
         empty.centerXAnchor.constraint(equalTo: group.centerXAnchor).isActive = true
         empty.centerYAnchor.constraint(equalTo: group.centerYAnchor).isActive = true
         add(group, after: 10)
-        add(UI.footnote("仅存本机 · 最近 \(History.limit) 条听写与 \(Recordings.limit) 段录音。改字记录用于 Agent 调优。", width: SettingsWindow.inner - 4), after: 0)
+        add(UI.footnote("仅存本机 · 最近 \(History.limit) 条听写与 \(Recordings.limit) 段录音。改字记录用于 Agent 更新记忆。", width: SettingsWindow.inner - 4), after: 0)
         reload()
         NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in
             guard let self, self.view.window?.isVisible == true else { return }

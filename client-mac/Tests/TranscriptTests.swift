@@ -218,6 +218,38 @@ import Foundation
         let merged = Polish.mergedHotwords(["ClawChat"], dynamicTerms: ["AppController", "UnusedSymbol"], in: "帮我改一下 AppController。")
         check(merged == ["ClawChat", "AppController"], "只将实际出现在原文中的屏幕动态词纳入润色保护词表")
 
+        // 「的/地」助词规范和单复数紧邻人称口吃放行；真正孤立删人称仍拦截。
+        check(Polish.problem(raw: "你一定要注意持续的提炼我们的优化策略。", out: "你一定要注意持续地提炼我们的优化策略。", clean: .strong, hotwords: words) == nil, "的→地规范放行")
+        check(Polish.problem(raw: "我们我希望这个功能作为辅助工具。", out: "我们希望这个功能作为辅助工具。", clean: .strong, hotwords: words) == nil, "我们我紧邻口吃放行")
+        check(Polish.problem(raw: "就是我们我在用播放器的时候经常息屏。", out: "我们在用播放器的时候经常息屏。", clean: .strong, hotwords: words) == nil, "我们我紧邻口吃放行2")
+        check(Polish.problem(raw: "我们有了新的方案。", out: "有了新的方案。", clean: .strong, hotwords: words) != nil, "孤立删人称继续拦截")
+        check(Polish.problem(raw: "这轮修改提交以后，你也提醒一下同事。", out: "这轮修改提交以后，也提醒一下同事。", clean: .strong, hotwords: words) != nil, "句中孤立删你继续拦截")
+
+        // 记忆存储清洗与前缀缓存位置检查。
+        let rawMem = "<!-- 注释不进入提示词 -->\n\n## 表达习惯\n- 工作分条\n\n\n- 保留版本号整数"
+        check(MemoryStore.sanitize(rawMem) == "## 表达习惯\n- 工作分条\n- 保留版本号整数", "MemoryStore 剥离注释与多余空行")
+        check(MemoryStore.sanitize(String(repeating: "测", count: 900), maxChars: 800).count == 800, "MemoryStore 按安全上限截断")
+        let memMsgs = Polish.messages("准备51版本预发布", clean: .strong, format: .mid, hotwords: words, sceneHint: "工作群", memory: "近期版本 51/52/53 不加小数点")
+        check(memMsgs[0]["content"]?.contains("用户说话习惯与近期背景") == true && memMsgs[0]["content"]?.contains("51/52/53") == true, "记忆放入 system 固定前缀以命中 KV Cache")
+        check(memMsgs.last?["content"]?.contains("51/52/53") == false, "记忆不污染动态 user 尾消息")
+
+        // 记忆人名提取与同槽位语义纠错白名单（非凭空插入、不吞数字或否定词）。
+        let sampleMem = """
+        ## 常用人名与角色
+        - joe（全小写）：研发与发版协作同事。
+        - 小柚、软糖：ClawChat 协作伙伴。
+        ## 近期工作背景与消歧
+        - 主线项目：Liveware 2.0
+        """
+        let people = MemoryStore.entityNames(from: sampleMem)
+        check(people == ["joe", "小柚", "软糖"], "仅从人名与角色小节提取标准名")
+        check(Polish.problem(raw: "你提醒周做一下紧急发版。", out: "你提醒 joe 做一下紧急发版。", clean: .strong, hotwords: words, memoryNames: people) == nil, "记忆人名同槽位纠错放行（周→joe）")
+        check(Polish.problem(raw: "还有个典型的是 joy 给我们提供了接口。", out: "还有个典型的是 joe 给我们提供了接口。", clean: .strong, hotwords: words, memoryNames: people) == nil, "记忆人名同槽位纠错放行（joy→joe）")
+        check(Polish.problem(raw: "把任务交给小友处理。", out: "把任务交给小柚处理。", clean: .strong, hotwords: words, memoryNames: people) == nil, "记忆人名同槽位纠错放行（小友→小柚）")
+        check(Polish.problem(raw: "周三开会。", out: "周三和 joe 开会。", clean: .strong, hotwords: words, memoryNames: people) != nil, "禁止凭空插入记忆人名")
+        check(Polish.problem(raw: "你提醒周三做一下发版。", out: "你提醒 joe 做一下发版。", clean: .strong, hotwords: words, memoryNames: people) != nil, "禁止覆盖含数字的槽位")
+        check(Polish.problem(raw: "你不要做一下发版。", out: "你 joe 做一下发版。", clean: .strong, hotwords: words, memoryNames: people) != nil, "禁止覆盖含否定词的槽位")
+
         if let path = CommandLine.arguments.dropFirst().first {
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
             let rows = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]

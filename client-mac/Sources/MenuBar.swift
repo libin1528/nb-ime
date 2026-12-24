@@ -223,8 +223,8 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let pause = item("暂停语音输入", "") { [weak self] in self?.onPause?() }
         pause.state = state.status == .paused ? .on : .off
         targetMenu.addItem(pause)
-        // 和 Agent 迭代一轮：达到节奏时高亮提醒，点一下直接复制提示词
-        let tune = item("和 Agent 迭代一轮…", "") { [weak self] in self?.onTune?() }
+        // 与 Agent 更新记忆：达到节奏时高亮提醒，点一下直接复制提示词
+        let tune = item("与 Agent 更新记忆…", "") { [weak self] in self?.onTune?() }
         if let badge = tuningHint() {
             let color: NSColor = badge.due
                 ? UI.dynamic(light: NSColor(hex: 0x1A73E8), dark: NSColor(hex: 0x669DF6))

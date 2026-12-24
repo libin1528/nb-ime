@@ -60,6 +60,16 @@ class TranscribeApiTests(unittest.TestCase):
         self.assertNotIn("专有名词照原样写", msgs[0]["content"])
         self.assertEqual(msgs[-1]["content"], "<原文>测试文本</原文>")
 
+    def test_flash_messages_puts_memory_in_system_prefix(self):
+        msgs = api.build_flash_messages(
+            "准备51版本预发布", "strong", "mid",
+            hotwords=["Liveware"], scene="工作群", memory="近期版本 51/52/53 不加小数点",
+        )
+        self.assertIn("用户说话习惯与近期背景", msgs[0]["content"])
+        self.assertIn("51/52/53", msgs[0]["content"])
+        self.assertNotIn("51/52/53", msgs[-1]["content"])
+        self.assertEqual(msgs[-1]["content"], "<场景>工作群</场景>\n<原文>准备51版本预发布</原文>")
+
     def test_keep_alive_reuses_connection_and_retries_stale_socket(self):
         created = []
         c1 = FakeConn([

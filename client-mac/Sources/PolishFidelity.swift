@@ -20,7 +20,7 @@ enum PolishFidelity {
         // 比较原文中已有的完整引文。允许模型给未加引号的正文加引号。
         if !quoted.isEmpty && quoted != matches(quotes, in: out) { return false }
         if verbatim.contains(where: raw.contains) ||
-            (quoted.isEmpty && ["他说", "她说", "例如我说", "比如说"].contains(where: raw.contains)) {
+            (quoted.isEmpty && ["他说", "她说", "例如我说"].contains(where: raw.contains)) {
             // 没有可靠边界，或用户明确要求照录，连引号外的限定一起保护。
             return compact(raw) == compact(out)
         }
@@ -44,9 +44,24 @@ enum PolishFidelity {
     private static let limits = try! NSRegularExpression(pattern:
         #"不要|不能|不得|不许|不用|不允许|没有|无需|禁止|除非|至少|最多|必须|只有|仅限|不|没|别|勿|未|无|非|只|仅|才|方可|负(?=\s*[0-9零一二两三四五六七八九十])"#)
 
-    private static func values(_ text: String) -> [String] {
-        matches(literals, in: text).map { token in
+    private static let nonNumericYi = try! NSRegularExpression(pattern:
+        #"一下子?|一样|一般|一直|一起|一边|一定|一些|一切|一会儿?|一方面|一并|一致|一旦|一开始|一直以来"#)
+    private static let stutterOneUnit = try! NSRegularExpression(pattern: #"一个(?=一[轮次个份项遍段套步批])"#)
+
+    private static func values(_ text: String, hotwords: [String] = []) -> [String] {
+        // 排除「一下 / 一样 / 一直」等非数值口语词里的汉字「一」，避免删口语词被误判成改数值。
+        let scrubbed = nonNumericYi.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " "
+        )
+        var hotwordMap: [String: String] = [:]
+        for hw in hotwords where !hw.isEmpty && !hw.contains(" ") {
+            hotwordMap[hw.lowercased()] = hw
+        }
+        return matches(literals, in: scrubbed).map { token in
             let t = token.filter { !$0.isWhitespace }
+            if let canonical = hotwordMap[t.lowercased()] {
+                return canonical
+            }
             // 沿用 2 天/两天、15 个/十五个的读法等价。前导零、符号和小数均不折算。
             let digits = t.prefix(while: \.isNumber)
             if !digits.isEmpty, !t.contains("."), !t.contains(":"),
@@ -139,7 +154,7 @@ enum PolishFidelity {
         }
     }
 
-    static func problem(_ raw: String, _ out: String, clean: Polish.Level) -> String? {
+    static func problem(_ raw: String, _ out: String, clean: Polish.Level, hotwords: [String] = []) -> String? {
         if raw == out { return nil }
         var source = raw
         if clean != .off, raw.contains("不对"), !out.contains("不对"),
@@ -148,14 +163,20 @@ enum PolishFidelity {
             let before = String(raw[..<r.lowerBound]), after = String(raw[r.upperBound...])
             guard preservesRestatement(before: before, after: after, output: out) else { return "改口遗漏条件" }
             // 改口后整句重说时，允许“一份”等同一个量跟着重说一次。仍须通过原有删减检查。
-            if compact(out) == compact(after), values(before) == values(after.components(separatedBy: clauses).first ?? ""),
+            if compact(out) == compact(after), values(before, hotwords: hotwords) == values(after.components(separatedBy: clauses).first ?? "", hotwords: hotwords),
                matches(limits, in: before).isEmpty {
                 source = after
             } else {
                 source.replaceSubrange(r, with: "，")
             }
         }
-        if values(source) != values(out) { return "改动了数值、单位或技术内容" }
+        var valueSource = source
+        if clean != .off {
+            valueSource = stutterOneUnit.stringByReplacingMatches(
+                in: valueSource, range: NSRange(valueSource.startIndex..., in: valueSource), withTemplate: ""
+            )
+        }
+        if values(valueSource, hotwords: hotwords) != values(out, hotwords: hotwords) { return "改动了数值、单位或技术内容" }
         let outputLimits = matches(limits, in: out)
         if matches(limits, in: source) == outputLimits { return nil }
         if clean != .off {

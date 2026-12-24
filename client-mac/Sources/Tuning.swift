@@ -124,12 +124,13 @@ enum Tuning {
         let src = sourceDir.map { "源码在本机 \($0)" } ?? "源码：\(repo)，clone 到本地"
         let guide = sourceDir.map { "\($0)/docs/tune-with-agent.md" } ?? "仓库里的 docs/tune-with-agent.md"
         return """
-        帮我迭代优化 NB 输入法（我每天在用的、围绕 Agent 持续调优的语音输入法）：看看最近哪里老出错，从热词/替换规则、config.json 参数或代码上一起改好。照 \(guide) 做，改之前先给我看。
+        帮我迭代优化 NB 输入法（我每天在用的、围绕 Agent 持续调优的语音输入法）：根据最近的使用记录和日志，迭代输入法的个人记忆（\(MemoryStore.url.path)），包括我的说话习惯、场景偏好和近期工作背景，并按需清理或调整底层识别兜底与代码规则。照 \(guide) 做，改之前先给我看。
         \(src)。
         我的使用数据都在本机，只在本机读，别贴到网上：
+        - 输入法记忆（核心迭代目标，控制精简、随近期工作自然衰减）：\(MemoryStore.url.path)
         - 日志：\(NSHomeDirectory())/Library/Logs/NBIME.log
         - 改字记录（我输入后又改成了什么，最有用）：\(EditLog.url.path)
-        - 词库与替换规则（热词、固定替换 =、读音别名 ~=）：\(Settings.hotwordsURL.path)
+        - 底层识别兜底词表（仅必要时处理 ASR 声学听错）：\(Settings.hotwordsURL.path)
         - 设置（包含由 AI 维护的细节参数）：\(data)/config.json
         - 录音：最近 20 段在 \(data)/recordings，改过字的在 \(EditLog.dir.path)
         - 调优记录：\(recordURL.path)

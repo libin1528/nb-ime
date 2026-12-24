@@ -83,7 +83,7 @@ private class Host: SettingsHost {
                     let file = "build/preview-\(tab)-\(appearance.rawValue).png"
                     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: file))
                 }
-                for button in buttons(stack) where ["管理词库", "调优详情", "连接设置"].contains(button.title) {
+                for button in buttons(stack) where ["连接设置"].contains(button.title) {
                     let before = stack.frame.height
                     _ = button.sendAction(button.action, to: button.target)
                     canvas.layoutSubtreeIfNeeded()

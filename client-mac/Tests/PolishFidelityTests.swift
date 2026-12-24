@@ -87,6 +87,18 @@ import Foundation
         check("比如我说不要提交，不对，提交吧，这句话怎么识别？", "比如我说提交吧，这句话怎么识别？", false)
         check("他说的原话是“先发邮件”。请逐字记录。", "他说的原话是“先发邮件”。", false)
         check("这次是2天，做了15个测试。", "这次是两天，做了十五个测试。", true)
+        // 日常举例词「比如说」不锁死整句；热词大小写规范放行，非热词大小写仍拦截。
+        check("就是我们要统一底部抽屉的交互，比如说类似快捷聊天的交互方式。", "我们要统一底部抽屉的交互，比如说类似快捷聊天的交互方式。", true)
+        check("这个版本有一个更新是 LiveWare 的 2.0。", "这个版本有一个更新是 Liveware 的 2.0。", true, hot: ["Liveware"])
+        check("大家最关心的是两类 agent 的体验对比。", "大家最关心的是两类 Agent 的体验对比。", true, hot: ["Agent"])
+        check("请保留 feature/Alpha 这个分支名。", "请保留 feature/alpha 这个分支名。", false, hot: ["Agent"])
+        // 非数值口语词里的「一」与口误「一个一轮」放行；真实版本号改错继续严格拦截。
+        check("所以，一样的，在做完优化之后把说明列出来。", "所以，在做完优化之后把说明列出来。", true, .strong)
+        check("把这4个功能看一下怎么收缩起来。", "把这4个功能怎么收缩起来。", true, .strong)
+        check("你继续去完成一个一轮的测试，然后找找问题。", "你继续去完成一轮测试，然后找找问题。", true, .strong)
+        check("明天一点见，记得带资料。", "明天见，记得带资料。", false, .strong)
+        check("我们今天准备51版本的预发布。", "我们今天准备5.1版本的预发布。", false, .strong)
+        check("不要改52的版本计划，放到53。", "不要改5.2的版本计划，放到5.3。", false, .strong)
         let verbatim = "请逐字记录：“请检查请检查配置”。"
         expect(Polish.prepare(verbatim, clean: .mid, hotwords: []).text == verbatim, "本机预处理保护引文")
         expect(Polish.prepare("请检查请检查配置。", clean: .mid, hotwords: []).text == "请检查配置。", "普通重说仍清理")
