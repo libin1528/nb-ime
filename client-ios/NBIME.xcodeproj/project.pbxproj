@@ -1,0 +1,505 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B00100010000000000000001 /* NBIMEApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010000000000000001 /* NBIMEApp.swift */; };
+		B00100020000000000000001 /* NBConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100020000000000000001 /* NBConfig.swift */; };
+		B00100030000000000000001 /* NBTextPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100030000000000000001 /* NBTextPipeline.swift */; };
+		B00100040000000000000001 /* NBASRClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100040000000000000001 /* NBASRClient.swift */; };
+		B00100050000000000000001 /* NBAntigravityHalo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100050000000000000001 /* NBAntigravityHalo.swift */; };
+		B00100060000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00100060000000000000001 /* Assets.xcassets */; };
+		B00100070000000000000001 /* NBIMEKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = P00200010000000000000001 /* NBIMEKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+
+		B00200010000000000000001 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00200010000000000000001 /* KeyboardViewController.swift */; };
+		B00200020000000000000001 /* WebAudioBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00200020000000000000001 /* WebAudioBridge.swift */; };
+		B00200070000000000000001 /* NBCanvasGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00200050000000000000001 /* NBCanvasGesture.swift */; };
+		B00200030000000000000001 /* NBConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100020000000000000001 /* NBConfig.swift */; };
+		B00200040000000000000001 /* NBTextPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100030000000000000001 /* NBTextPipeline.swift */; };
+		B00200050000000000000001 /* NBASRClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100040000000000000001 /* NBASRClient.swift */; };
+		B00200060000000000000001 /* NBAntigravityHalo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100050000000000000001 /* NBAntigravityHalo.swift */; };
+		B00300010000000000000001 /* AdaptiveTail.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300010000000000000001 /* AdaptiveTail.swift */; };
+		B00300020000000000000001 /* DeterminerRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300020000000000000001 /* DeterminerRestart.swift */; };
+		B00300030000000000000001 /* SentenceRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300030000000000000001 /* SentenceRestart.swift */; };
+		B00300040000000000000001 /* Signfix.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300040000000000000001 /* Signfix.swift */; };
+		B00300050000000000000001 /* Spelling.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300050000000000000001 /* Spelling.swift */; };
+		B00300060000000000000001 /* Hotfix.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300060000000000000001 /* Hotfix.swift */; };
+		B00300070000000000000001 /* HotwordEcho.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300070000000000000001 /* HotwordEcho.swift */; };
+		B00300080000000000000001 /* HotwordLexicon.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300080000000000000001 /* HotwordLexicon.swift */; };
+		B00300090000000000000001 /* Replace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300090000000000000001 /* Replace.swift */; };
+		B00300100000000000000001 /* PolishFidelity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300100000000000000001 /* PolishFidelity.swift */; };
+		B00300110000000000000001 /* VoiceEditCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300110000000000000001 /* VoiceEditCommand.swift */; };
+		B00400010000000000000001 /* AdaptiveTail.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300010000000000000001 /* AdaptiveTail.swift */; };
+		B00400020000000000000001 /* DeterminerRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300020000000000000001 /* DeterminerRestart.swift */; };
+		B00400030000000000000001 /* SentenceRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300030000000000000001 /* SentenceRestart.swift */; };
+		B00400040000000000000001 /* Signfix.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300040000000000000001 /* Signfix.swift */; };
+		B00400050000000000000001 /* Spelling.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300050000000000000001 /* Spelling.swift */; };
+		B00400060000000000000001 /* Hotfix.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300060000000000000001 /* Hotfix.swift */; };
+		B00400070000000000000001 /* HotwordEcho.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300070000000000000001 /* HotwordEcho.swift */; };
+		B00400080000000000000001 /* HotwordLexicon.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300080000000000000001 /* HotwordLexicon.swift */; };
+		B00400090000000000000001 /* Replace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300090000000000000001 /* Replace.swift */; };
+		B00400100000000000000001 /* PolishFidelity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300100000000000000001 /* PolishFidelity.swift */; };
+		B00400110000000000000001 /* VoiceEditCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300110000000000000001 /* VoiceEditCommand.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D00100010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = R00100010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T00200010000000000000001;
+			remoteInfo = NBIMEKeyboard;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C00100010000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B00100070000000000000001 /* NBIMEKeyboard.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		P00100010000000000000001 /* NBIME.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NBIME.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		P00200010000000000000001 /* NBIMEKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NBIMEKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+
+		F00100010000000000000001 /* NBIMEApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/NBIMEApp.swift; sourceTree = "<group>"; };
+		F00100020000000000000001 /* NBConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBConfig.swift; sourceTree = "<group>"; };
+		F00100030000000000000001 /* NBTextPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBTextPipeline.swift; sourceTree = "<group>"; };
+		F00100040000000000000001 /* NBASRClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBASRClient.swift; sourceTree = "<group>"; };
+		F00100050000000000000001 /* NBAntigravityHalo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBAntigravityHalo.swift; sourceTree = "<group>"; };
+		F00100060000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App/Assets.xcassets; sourceTree = "<group>"; };
+		F00100070000000000000001 /* App/Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = App/Info.plist; sourceTree = "<group>"; };
+		F00100080000000000000001 /* App/NBIME.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App/NBIME.entitlements; sourceTree = "<group>"; };
+
+		F00200010000000000000001 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/KeyboardViewController.swift; sourceTree = "<group>"; };
+		F00200020000000000000001 /* WebAudioBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/WebAudioBridge.swift; sourceTree = "<group>"; };
+		F00200050000000000000001 /* NBCanvasGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/NBCanvasGesture.swift; sourceTree = "<group>"; };
+		F00200030000000000000001 /* Keyboard/Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Keyboard/Info.plist; sourceTree = "<group>"; };
+		F00200040000000000000001 /* Keyboard/NBIMEKeyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Keyboard/NBIMEKeyboard.entitlements; sourceTree = "<group>"; };
+		F00300010000000000000001 /* AdaptiveTail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AdaptiveTail.swift; path = "../client-mac/Sources/AdaptiveTail.swift"; sourceTree = "<group>"; };
+		F00300020000000000000001 /* DeterminerRestart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DeterminerRestart.swift; path = "../client-mac/Sources/DeterminerRestart.swift"; sourceTree = "<group>"; };
+		F00300030000000000000001 /* SentenceRestart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SentenceRestart.swift; path = "../client-mac/Sources/SentenceRestart.swift"; sourceTree = "<group>"; };
+		F00300040000000000000001 /* Signfix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Signfix.swift; path = "../client-mac/Sources/Signfix.swift"; sourceTree = "<group>"; };
+		F00300050000000000000001 /* Spelling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Spelling.swift; path = "../client-mac/Sources/Spelling.swift"; sourceTree = "<group>"; };
+		F00300060000000000000001 /* Hotfix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Hotfix.swift; path = "../client-mac/Sources/Hotfix.swift"; sourceTree = "<group>"; };
+		F00300070000000000000001 /* HotwordEcho.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HotwordEcho.swift; path = "../client-mac/Sources/HotwordEcho.swift"; sourceTree = "<group>"; };
+		F00300080000000000000001 /* HotwordLexicon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HotwordLexicon.swift; path = "../client-mac/Sources/HotwordLexicon.swift"; sourceTree = "<group>"; };
+		F00300090000000000000001 /* Replace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Replace.swift; path = "../client-mac/Sources/Replace.swift"; sourceTree = "<group>"; };
+		F00300100000000000000001 /* PolishFidelity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PolishFidelity.swift; path = "../client-mac/Sources/PolishFidelity.swift"; sourceTree = "<group>"; };
+		F00300110000000000000001 /* VoiceEditCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = VoiceEditCommand.swift; path = "../client-mac/Sources/VoiceEditCommand.swift"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		K00100010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		K00200010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G00100010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G00100020000000000000001 /* App */,
+				G00100030000000000000001 /* Keyboard */,
+				G00100040000000000000001 /* Shared */,
+				G00100060000000000000001 /* DesktopCore */,
+				G00100050000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G00100020000000000000001 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				F00100010000000000000001 /* NBIMEApp.swift */,
+				F00100060000000000000001 /* Assets.xcassets */,
+				F00100070000000000000001 /* App/Info.plist */,
+				F00100080000000000000001 /* App/NBIME.entitlements */,
+			);
+			name = App;
+			sourceTree = "<group>";
+		};
+		G00100030000000000000001 /* Keyboard */ = {
+			isa = PBXGroup;
+			children = (
+				F00200010000000000000001 /* KeyboardViewController.swift */,
+				F00200020000000000000001 /* WebAudioBridge.swift */,
+				F00200050000000000000001 /* NBCanvasGesture.swift */,
+				F00200030000000000000001 /* Keyboard/Info.plist */,
+				F00200040000000000000001 /* Keyboard/NBIMEKeyboard.entitlements */,
+			);
+			name = Keyboard;
+			sourceTree = "<group>";
+		};
+		G00100040000000000000001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				F00100020000000000000001 /* NBConfig.swift */,
+				F00100030000000000000001 /* NBTextPipeline.swift */,
+				F00100040000000000000001 /* NBASRClient.swift */,
+				F00100050000000000000001 /* NBAntigravityHalo.swift */,
+			);
+			name = Shared;
+			sourceTree = "<group>";
+		};
+		G00100060000000000000001 /* DesktopCore */ = {
+			isa = PBXGroup;
+			children = (
+				F00300010000000000000001 /* AdaptiveTail.swift */,
+				F00300020000000000000001 /* DeterminerRestart.swift */,
+				F00300030000000000000001 /* SentenceRestart.swift */,
+				F00300040000000000000001 /* Signfix.swift */,
+				F00300050000000000000001 /* Spelling.swift */,
+				F00300060000000000000001 /* Hotfix.swift */,
+				F00300070000000000000001 /* HotwordEcho.swift */,
+				F00300080000000000000001 /* HotwordLexicon.swift */,
+				F00300090000000000000001 /* Replace.swift */,
+				F00300100000000000000001 /* PolishFidelity.swift */,
+				F00300110000000000000001 /* VoiceEditCommand.swift */,
+			);
+			name = DesktopCore;
+			sourceTree = "<group>";
+		};
+		G00100050000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				P00100010000000000000001 /* NBIME.app */,
+				P00200010000000000000001 /* NBIMEKeyboard.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T00100010000000000000001 /* NBIME */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L00100010000000000000001 /* Build configuration list for PBXNativeTarget "NBIME" */;
+			buildPhases = (
+				S00100010000000000000001 /* Sources */,
+				K00100010000000000000001 /* Frameworks */,
+				M00100010000000000000001 /* Resources */,
+				C00100010000000000000001 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E00100010000000000000001 /* PBXTargetDependency */,
+			);
+			name = NBIME;
+			productName = NBIME;
+			productReference = P00100010000000000000001 /* NBIME.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T00200010000000000000001 /* NBIMEKeyboard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L00200010000000000000001 /* Build configuration list for PBXNativeTarget "NBIMEKeyboard" */;
+			buildPhases = (
+				S00200010000000000000001 /* Sources */,
+				K00200010000000000000001 /* Frameworks */,
+				M00200010000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NBIMEKeyboard;
+			productName = NBIMEKeyboard;
+			productReference = P00200010000000000000001 /* NBIMEKeyboard.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		R00100010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					T00100010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+						DevelopmentTeam = Y4SL9Z98Q9;
+						ProvisioningStyle = Automatic;
+					};
+					T00200010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+						DevelopmentTeam = Y4SL9Z98Q9;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = L00000010000000000000001 /* Build configuration list for PBXProject "NBIME" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = G00100010000000000000001;
+			productRefGroup = G00100050000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T00100010000000000000001 /* NBIME */,
+				T00200010000000000000001 /* NBIMEKeyboard */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		M00100010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00100060000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		M00200010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		S00100010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00100010000000000000001 /* NBIMEApp.swift in Sources */,
+				B00100020000000000000001 /* NBConfig.swift in Sources */,
+				B00100030000000000000001 /* NBTextPipeline.swift in Sources */,
+				B00100040000000000000001 /* NBASRClient.swift in Sources */,
+				B00100050000000000000001 /* NBAntigravityHalo.swift in Sources */,
+				B00300010000000000000001 /* AdaptiveTail.swift in Sources */,
+				B00300020000000000000001 /* DeterminerRestart.swift in Sources */,
+				B00300030000000000000001 /* SentenceRestart.swift in Sources */,
+				B00300040000000000000001 /* Signfix.swift in Sources */,
+				B00300050000000000000001 /* Spelling.swift in Sources */,
+				B00300060000000000000001 /* Hotfix.swift in Sources */,
+				B00300070000000000000001 /* HotwordEcho.swift in Sources */,
+				B00300080000000000000001 /* HotwordLexicon.swift in Sources */,
+				B00300090000000000000001 /* Replace.swift in Sources */,
+				B00300100000000000000001 /* PolishFidelity.swift in Sources */,
+				B00300110000000000000001 /* VoiceEditCommand.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		S00200010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00200010000000000000001 /* KeyboardViewController.swift in Sources */,
+				B00200020000000000000001 /* WebAudioBridge.swift in Sources */,
+				B00200070000000000000001 /* NBCanvasGesture.swift in Sources */,
+				B00200030000000000000001 /* NBConfig.swift in Sources */,
+				B00200040000000000000001 /* NBTextPipeline.swift in Sources */,
+				B00200050000000000000001 /* NBASRClient.swift in Sources */,
+				B00200060000000000000001 /* NBAntigravityHalo.swift in Sources */,
+				B00400010000000000000001 /* AdaptiveTail.swift in Sources */,
+				B00400020000000000000001 /* DeterminerRestart.swift in Sources */,
+				B00400030000000000000001 /* SentenceRestart.swift in Sources */,
+				B00400040000000000000001 /* Signfix.swift in Sources */,
+				B00400050000000000000001 /* Spelling.swift in Sources */,
+				B00400060000000000000001 /* Hotfix.swift in Sources */,
+				B00400070000000000000001 /* HotwordEcho.swift in Sources */,
+				B00400080000000000000001 /* HotwordLexicon.swift in Sources */,
+				B00400090000000000000001 /* Replace.swift in Sources */,
+				B00400100000000000000001 /* PolishFidelity.swift in Sources */,
+				B00400110000000000000001 /* VoiceEditCommand.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		E00100010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T00200010000000000000001 /* NBIMEKeyboard */;
+			targetProxy = D00100010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		X00000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = Y4SL9Z98Q9;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.2.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		X00000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = Y4SL9Z98Q9;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.2.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		X00100010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/NBIME.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = Y4SL9Z98Q9;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.clawling.nbime;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+			};
+			name = Debug;
+		};
+		X00100020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/NBIME.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = Y4SL9Z98Q9;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.clawling.nbime;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+			};
+			name = Release;
+		};
+		X00200010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Keyboard/NBIMEKeyboard.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = Y4SL9Z98Q9;
+				INFOPLIST_FILE = Keyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.clawling.nbime.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+			};
+			name = Debug;
+		};
+		X00200020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Keyboard/NBIMEKeyboard.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = Y4SL9Z98Q9;
+				INFOPLIST_FILE = Keyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.clawling.nbime.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		L00000010000000000000001 /* Build configuration list for PBXProject "NBIME" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X00000010000000000000001 /* Debug */,
+				X00000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		L00100010000000000000001 /* Build configuration list for PBXNativeTarget "NBIME" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X00100010000000000000001 /* Debug */,
+				X00100020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		L00200010000000000000001 /* Build configuration list for PBXNativeTarget "NBIMEKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X00200010000000000000001 /* Debug */,
+				X00200020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = R00100010000000000000001 /* Project object */;
+}
