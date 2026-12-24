@@ -37,6 +37,8 @@ final class KeyboardViewController: UIInputViewController {
     private var recordingIntent: RecordingIntent = .dictate
     private var editTouchStartPoint: CGPoint = .zero
     private var editTouchDownAt: Date?
+    /// 改稿完成但尚未发送的暂存样本：仅在用户点击/上滑发送（且未右滑撤销）后才入记忆学习队列
+    private var pendingConfirmedEdit: (before: String, instruction: String, after: String)?
 
     private var currentTaskId: String?
     private var taskStartTime: TimeInterval = 0
@@ -637,12 +639,23 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private func commitPendingEditIfNeeded() {
+        guard let item = pendingConfirmedEdit else { return }
+        pendingConfirmedEdit = nil
+        NBLearningStore.recordConfirmedEdit(
+            before: item.before,
+            instruction: item.instruction,
+            after: item.after
+        )
+    }
+
     private func performSendGesture(spell: NBAntigravityHaloView.SpellKind, endPoint: CGPoint?) {
         let hasContent = textDocumentProxy.hasText || !readFullInputText().isEmpty
         guard isSubmitReturnKey, hasContent else {
             triggerFizzle(at: endPoint)
             return
         }
+        commitPendingEditIfNeeded()
         textDocumentProxy.insertText("\n")
         undoStack.removeAll()
         if config.haptics { impactMedium.impactOccurred() }
@@ -721,6 +734,8 @@ final class KeyboardViewController: UIInputViewController {
             if config.haptics { impactLight.impactOccurred() }
             haloView.triggerSpell(spell)
         case .replaceAll(let previous, let current):
+            // 用户右滑还原了改稿原文，说明不满意本次改稿，丢弃待学习样本
+            pendingConfirmedEdit = nil
             replaceAllInputText(with: previous)
             pushUndo(.replaceAll(previous: current, current: previous))
             if config.haptics { impactLight.impactOccurred() }
@@ -1168,6 +1183,7 @@ final class KeyboardViewController: UIInputViewController {
                 if let edited, !edited.isEmpty, edited != snapshot {
                     self.replaceAllInputText(with: edited)
                     self.pushUndo(.replaceAll(previous: snapshot, current: edited))
+                    self.pendingConfirmedEdit = (before: snapshot, instruction: raw, after: edited)
                     NBHistoryStore.append(
                         raw: "[\(raw)] \(snapshot)",
                         final: edited,
@@ -1302,6 +1318,7 @@ final class KeyboardViewController: UIInputViewController {
                 updateReturnButtonState()
                 return
             }
+            commitPendingEditIfNeeded()
             textDocumentProxy.insertText("\n")
             undoStack.removeAll()
             if config.haptics { impactLight.impactOccurred() }

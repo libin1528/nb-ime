@@ -193,6 +193,7 @@ final class NBAppModel: ObservableObject {
     @Published var hotwordsText: String = NBHotwordsStore.loadRaw()
     @Published var memoryText: String = NBMemoryStore.loadRaw()
     @Published var history: [NBHistoryItem] = NBHistoryStore.load()
+    @Published var suggestions: [NBMemorySuggestion] = []
 
     @Published var micGranted: Bool = false
     @Published var keyboardEnabled: Bool = false
@@ -223,6 +224,40 @@ final class NBAppModel: ObservableObject {
         hotwordsText = NBHotwordsStore.loadRaw()
         memoryText = NBMemoryStore.loadRaw()
         config = NBConfig.load()
+        refreshSuggestions()
+    }
+
+    func refreshSuggestions() {
+        suggestions = NBLearningStore.pendingSuggestions(memoryText: memoryText, hotwordsText: hotwordsText)
+    }
+
+    func acceptSuggestion(_ suggestion: NBMemorySuggestion) {
+        let entry = "- 常用写法：将「\(suggestion.wrong)」写为「\(suggestion.right)」"
+        if !memoryText.contains(entry) {
+            memoryText = memoryText.isEmpty || memoryText.hasSuffix("\n")
+                ? memoryText + entry + "\n"
+                : memoryText + "\n" + entry + "\n"
+            saveMemory()
+        }
+        NBLearningStore.ignoreSuggestion(key: suggestion.key)
+        refreshSuggestions()
+        pushFeedbackToMac(extraMemoryLines: [entry])
+        showToast("已加入个人记忆并同步")
+    }
+
+    func ignoreSuggestion(_ suggestion: NBMemorySuggestion) {
+        NBLearningStore.ignoreSuggestion(key: suggestion.key)
+        refreshSuggestions()
+    }
+
+    func pushFeedbackToMac(extraMemoryLines: [String] = []) {
+        let unsynced = NBLearningStore.unsyncedFeedbacks()
+        guard !unsynced.isEmpty || !extraMemoryLines.isEmpty else { return }
+        NBProfileSync.pushFeedback(config: config, edits: unsynced, memoryLines: extraMemoryLines) { ok in
+            if ok && !unsynced.isEmpty {
+                NBLearningStore.markSynced(ids: Set(unsynced.map(\.id)))
+            }
+        }
     }
 
     func requestMicPermission() {
@@ -357,11 +392,13 @@ struct NBRootView: View {
         .onAppear {
             model.refreshLocalState()
             model.probeServices()
+            model.pushFeedbackToMac()
             model.syncFromMac(silent: true)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.refreshLocalState()
+                model.pushFeedbackToMac()
                 if !model.asrConnected || model.polishOK != true { model.probeServices() }
             }
         }
@@ -1128,6 +1165,60 @@ private struct MemoryTab: View {
                         .overlay(Capsule().strokeBorder(NBTheme.hairline, lineWidth: isEditing ? 0 : 0.5))
                     }
                     .padding(.top, 8)
+
+                    // 改稿自学习建议卡（仅在有新发现时克制浮现，一键采纳写入 memory.md 并回传 Mac）
+                    if !model.suggestions.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            NBSectionHeader(title: "从最近改稿中发现")
+                            NBCard(padding: 0, radius: 20) {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(model.suggestions.enumerated()), id: \.element.id) { idx, item in
+                                        if idx > 0 {
+                                            Divider().opacity(0.28).padding(.leading, 16)
+                                        }
+                                        HStack(spacing: 10) {
+                                            HStack(spacing: 6) {
+                                                Text(item.wrong)
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                                    .strikethrough(true, color: .secondary.opacity(0.5))
+                                                Image(systemName: "arrow.right")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(.tertiary)
+                                                Text(item.right)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(NBTheme.primaryInk)
+                                            }
+                                            .lineLimit(1)
+
+                                            Spacer(minLength: 6)
+
+                                            Button("忽略") {
+                                                withAnimation(.easeOut(duration: 0.2)) {
+                                                    model.ignoreSuggestion(item)
+                                                }
+                                            }
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+
+                                            Button("采纳") {
+                                                withAnimation(.easeOut(duration: 0.2)) {
+                                                    model.acceptSuggestion(item)
+                                                }
+                                            }
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 11)
+                                            .frame(height: 28)
+                                            .background(Capsule().fill(NBTheme.primaryButtonBg))
+                                            .foregroundStyle(NBTheme.primaryButtonFg)
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 12)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     // 上卡：当前记忆（透明只读展示 / 点击编辑热生效）
                     NBCard(padding: 18, radius: 20) {

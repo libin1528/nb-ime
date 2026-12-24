@@ -21,6 +21,8 @@ enum NBSharedStore {
     static var hotwordsURL: URL { containerURL.appendingPathComponent("hotwords.txt") }
     static var memoryURL: URL { containerURL.appendingPathComponent("memory.md") }
     static var historyURL: URL { containerURL.appendingPathComponent("history.json") }
+    static var editFeedbackURL: URL { containerURL.appendingPathComponent("edit_feedback.json") }
+    static var ignoredSuggestionsURL: URL { containerURL.appendingPathComponent("ignored_suggestions.json") }
 
     static func ensureDirectory() {
         try? FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
@@ -290,6 +292,15 @@ struct NBConfig: Codable, Equatable {
             return URL(string: host.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/nb/sync/profile")
         }
         return URL(string: "http://\(host):\(syncPort)/nb/sync/profile")
+    }
+
+    var syncFeedbackURL: URL? {
+        let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { return nil }
+        if host.hasPrefix("http://") || host.hasPrefix("https://") {
+            return URL(string: host.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/nb/sync/feedback")
+        }
+        return URL(string: "http://\(host):\(syncPort)/nb/sync/feedback")
     }
 
     static func load() -> NBConfig {
@@ -601,5 +612,200 @@ enum NBProfileSync {
                 completion(.success(Result(hotwords: hotwords, memory: memory, updatedConfig: next)))
             }
         }.resume()
+    }
+
+    /// 反向回传：将手机端已确认发送的改稿学习样本与新采纳的记忆条目同步回 Mac
+    static func pushFeedback(
+        config: NBConfig,
+        edits: [NBEditFeedbackItem],
+        memoryLines: [String],
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard let url = config.syncFeedbackURL else {
+            DispatchQueue.main.async { completion(false) }
+            return
+        }
+        let iso = ISO8601DateFormatter()
+        let editDicts: [[String: Any]] = edits.map {
+            [
+                "time": iso.string(from: $0.date),
+                "before": $0.before,
+                "instruction": $0.instruction,
+                "after": $0.after
+            ]
+        }
+        let payload: [String: Any] = [
+            "edits": editDicts,
+            "memoryLines": memoryLines
+        ]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 4
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        URLSession.shared.dataTask(with: req) { data, response, err in
+            let ok = err == nil && (response as? HTTPURLResponse)?.statusCode == 200
+                && (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["status"] as? String == "ok")
+            DispatchQueue.main.async { completion(ok) }
+        }.resume()
+    }
+}
+
+// MARK: - 手机端改稿自学习与记忆建议闭环（复用桌面端 EditLearner 词级纠错提取逻辑）
+
+struct NBEditFeedbackItem: Codable, Identifiable, Equatable {
+    let id: UUID
+    let date: Date
+    let before: String
+    let instruction: String
+    let after: String
+    var syncedToMac: Bool
+}
+
+struct NBMemorySuggestion: Codable, Identifiable, Equatable {
+    var id: String { key }
+    let wrong: String
+    let right: String
+    let count: Int
+    var key: String { "\(wrong.lowercased())=>\(right)" }
+}
+
+enum NBLearningStore {
+    private static let stopHan = Set("的了是在把和也都就这那呢吗吧啊哦嗯呃与及或并被让给对从到向为有没不很更最")
+    private static let sentenceBreaks = CharacterSet(charactersIn: "。！？!?；;\r\n")
+    private static let trimChars = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "，,、。！？!?；;：:\"'“”‘’()（）[]【】"))
+    private static let creativePattern = #"文艺|火星文|古风|诗意|幽默|风趣|俏皮|浪漫|翻译|英文|英语|日语|日文|韩语|法语|德语|小红书|朋友圈|分点|分段|总结|扩写"#
+
+    static func loadFeedbacks() -> [NBEditFeedbackItem] {
+        NBSharedStore.ensureDirectory()
+        guard let data = try? Data(contentsOf: NBSharedStore.editFeedbackURL),
+              let items = try? JSONDecoder().decode([NBEditFeedbackItem].self, from: data) else {
+            return []
+        }
+        return items
+    }
+
+    private static func saveFeedbacks(_ items: [NBEditFeedbackItem]) {
+        NBSharedStore.ensureDirectory()
+        if let data = try? JSONEncoder().encode(items) {
+            try? data.write(to: NBSharedStore.editFeedbackURL, options: .atomic)
+        }
+    }
+
+    static func recordConfirmedEdit(before: String, instruction: String, after: String) {
+        let b = before.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = after.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inst = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !b.isEmpty, !a.isEmpty, b != a else { return }
+
+        var items = loadFeedbacks()
+        items.insert(
+            NBEditFeedbackItem(id: UUID(), date: Date(), before: b, instruction: inst, after: a, syncedToMac: false),
+            at: 0
+        )
+        if items.count > 120 { items = Array(items.prefix(120)) }
+        saveFeedbacks(items)
+    }
+
+    static func unsyncedFeedbacks() -> [NBEditFeedbackItem] {
+        loadFeedbacks().filter { !$0.syncedToMac }
+    }
+
+    static func markSynced(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        var items = loadFeedbacks()
+        for i in items.indices where ids.contains(items[i].id) {
+            items[i].syncedToMac = true
+        }
+        saveFeedbacks(items)
+    }
+
+    static func loadIgnoredKeys() -> Set<String> {
+        guard let data = try? Data(contentsOf: NBSharedStore.ignoredSuggestionsURL),
+              let list = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return Set(list)
+    }
+
+    static func ignoreSuggestion(key: String) {
+        var set = loadIgnoredKeys()
+        set.insert(key)
+        NBSharedStore.ensureDirectory()
+        if let data = try? JSONEncoder().encode(Array(set)) {
+            try? data.write(to: NBSharedStore.ignoredSuggestionsURL, options: .atomic)
+        }
+    }
+
+    /// 从已确认发送的改稿样本中提取值得沉淀到个人记忆的局部词级纠错建议（自动过滤一次性创意改写与已有记忆）。
+    static func pendingSuggestions(memoryText: String, hotwordsText: String, limit: Int = 5) -> [NBMemorySuggestion] {
+        let ignored = loadIgnoredKeys()
+        var counts: [String: (wrong: String, right: String, count: Int)] = [:]
+
+        for item in loadFeedbacks() {
+            // 过滤明显的一次性风格/翻译/结构重写，只保留真实专名/用词纠错
+            if item.instruction.range(of: creativePattern, options: .regularExpression) != nil {
+                continue
+            }
+            guard let pair = extractCorrection(typed: item.before, final: item.after) else { continue }
+            let key = "\(pair.wrong.lowercased())=>\(pair.right)"
+            if ignored.contains(key) { continue }
+            if memoryText.contains(pair.right) || hotwordsText.localizedCaseInsensitiveContains(pair.right) { continue }
+            let cur = counts[key]
+            counts[key] = (pair.wrong, pair.right, (cur?.count ?? 0) + 1)
+        }
+
+        return counts.values
+            .map { NBMemorySuggestion(wrong: $0.wrong, right: $0.right, count: $0.count) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.right.count > $1.right.count }
+            .prefix(limit)
+            .map { $0 }
+    }
+
+    /// 精确复用桌面端 EditLearner.extractCorrection 词级 diff 算法。
+    static func extractCorrection(typed: String, final: String) -> (wrong: String, right: String)? {
+        let a = Array(typed.trimmingCharacters(in: .whitespacesAndNewlines))
+        let b = Array(final.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !a.isEmpty, !b.isEmpty, a != b else { return nil }
+
+        var p = 0
+        while p < a.count, p < b.count, a[p] == b[p] { p += 1 }
+        var sa = a.count, sb = b.count
+        while sa > p, sb > p, a[sa - 1] == b[sb - 1] { sa -= 1; sb -= 1 }
+
+        func isASCIIWord(_ c: Character) -> Bool {
+            c.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-") }
+        }
+        while p > 0, (p < a.count && isASCIIWord(a[p]) || p < b.count && isASCIIWord(b[p]) || isASCIIWord(a[p - 1])) && isASCIIWord(a[p - 1]) {
+            p -= 1
+        }
+        while sa < a.count, sb < b.count, isASCIIWord(a[sa]) && isASCIIWord(b[sb]) {
+            sa += 1; sb += 1
+        }
+
+        func isContentHan(_ c: Character) -> Bool {
+            c.unicodeScalars.allSatisfy { (0x4E00...0x9FFF).contains($0.value) } && !stopHan.contains(c)
+        }
+        if sa - p == 1, sb - p == 1, isContentHan(a[p]), isContentHan(b[p]) {
+            if sa < a.count, sb < b.count, a[sa] == b[sb], isContentHan(a[sa]) {
+                sa += 1; sb += 1
+            } else if p > 0, isContentHan(a[p - 1]) {
+                p -= 1
+            }
+        }
+
+        let wrong = String(a[p..<sa]).trimmingCharacters(in: trimChars)
+        let right = String(b[p..<sb]).trimmingCharacters(in: trimChars)
+        guard wrong.count >= 2, wrong.count <= 12,
+              right.count >= 2, right.count <= 20,
+              wrong != right else { return nil }
+        if wrong.rangeOfCharacter(from: sentenceBreaks) != nil || right.rangeOfCharacter(from: sentenceBreaks) != nil { return nil }
+        if wrong.filter({ $0 == " " }).count > 2 || right.filter({ $0 == " " }).count > 2 { return nil }
+        if a.count >= 8, b.count >= 8, min(wrong.count, right.count) >= 4,
+           Double(wrong.count) / Double(a.count) > 0.65, Double(right.count) / Double(b.count) > 0.65 {
+            return nil
+        }
+        return (wrong, right)
     }
 }
