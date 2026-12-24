@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// 与桌面端 Network.swift 完全一致的 CapsWriter WebSocket 识别客户端。
 /// 协议：JSON 文本帧，音频为 16 kHz 单声道 Float32 的 Base64。
@@ -6,10 +7,24 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     private var session: URLSession!
     private var task: URLSessionWebSocketTask?
     private var pingTimer: Timer?
-    private var reconnectScheduled = false
+    private var monitor: NWPathMonitor?
+    private var generation = 0
+    private var config: NBConfig?
+    private var pending: [String] = []
+    private var pendingBytes = 0
+    private var audioID: String?
+    private var sentAudio = false
+    var onInterrupted: (() -> Void)?
+    var onUnavailable: (() -> Void)?
+    var onOpen: (() -> Void)?
+    func discardAudio() {
+        pending.removeAll()
+        pendingBytes = 0
+        audioID = nil
+        sentAudio = false
+    }
     private var stopped = false
 
-    private(set) var url: URL?
     private(set) var connected = false {
         didSet {
             if oldValue != connected { onState?(connected) }
@@ -18,40 +33,97 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     private(set) var latencyMs: Double?
 
     var onState: ((Bool) -> Void)?
-    var onResult: ((_ taskId: String, _ isFinal: Bool, _ text: String) -> Void)?
+    var onResult: ((_ taskId: String, _ isFinal: Bool, _ text: String, _ serverMs: Int?) -> Void)?
 
-    override init() {
-        super.init()
+    // Compare two timestamps from the same machine. Never subtract the phone's
+    // clock from the server's clock. Older servers may omit either field.
+    static func serverDuration(_ json: [String: Any]) -> Int? {
+        guard let start = json["time_submit"] as? Double, let end = json["time_complete"] as? Double,
+              start > 0, end >= start, end - start <= 120 else { return nil }
+        return Int(((end - start) * 1000).rounded())
+    }
+
+    private func createSession() {
         let cfg = URLSessionConfiguration.default
-        cfg.waitsForConnectivity = true
+        cfg.waitsForConnectivity = false
         session = URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
     }
 
-    func connect(to url: URL) {
-        self.url = url
+    func connect(_ config: NBConfig) {
+        guard self.config?.connectionKey != config.connectionKey || stopped else { return }
+        stop()
         stopped = false
-        reconnectScheduled = false
-        task?.cancel(with: .goingAway, reason: nil)
+        self.config = config
+        createSession()
+        let monitor = NWPathMonitor()
+        self.monitor = monitor
+        var prior: NWPath?
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            guard let self, let monitor, self.monitor === monitor else { return }
+            defer { prior = path }
+            guard let prior, path != prior else { return }
+            self.retry(delay: 0.15)
+        }
+        monitor.start(queue: .main)
+        open()
+    }
 
-        let ws = session.webSocketTask(with: url, protocols: ["binary"])
-        ws.maximumMessageSize = 32 << 20
-        task = ws
-        ws.resume()
-        receive(ws)
-
-        pingTimer?.invalidate()
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
-            self?.ping()
+    private func open() {
+        guard !stopped, let config else { return }
+        let ticket = generation
+        NBRemote.shared.prepare(config) { [weak self] ok in
+            guard let self, self.generation == ticket else { return }
+            guard ok, let url = config.asrURL else {
+                self.retry()
+                return
+            }
+            let ws = self.session.webSocketTask(with: url, protocols: ["binary"])
+            ws.maximumMessageSize = 32 << 20
+            self.task = ws
+            ws.resume()
+            self.receive(ws)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak ws] in
+                guard let self, let ws, ws === self.task, !self.connected else { return }
+                self.retry()
+            }
         }
     }
 
-    func stop() {
-        stopped = true
+    private func closeSocket() {
+        generation += 1
         pingTimer?.invalidate()
         pingTimer = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
         connected = false
+        latencyMs = nil
+        if config?.usesSSH == true { NBRemote.shared.reset() }
+    }
+
+    func stop() {
+        stopped = true
+        monitor?.cancel()
+        monitor = nil
+        discardAudio()
+        closeSocket()
+        session?.invalidateAndCancel()
+        session = nil
+        config = nil
+    }
+
+    private func retry(delay: Double = 2) {
+        guard !stopped else { return }
+        closeSocket()
+        if sentAudio {
+            discardAudio()
+            onInterrupted?()
+        }
+        onUnavailable?()
+        let ticket = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.generation == ticket else { return }
+            self.open()
+        }
     }
 
     func ping(_ done: ((Double?) -> Void)? = nil) {
@@ -62,8 +134,10 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         let t0 = Date()
         t.sendPing { [weak self] err in
             DispatchQueue.main.async {
-                let ms = err == nil ? Date().timeIntervalSince(t0) * 1000 : nil
-                if let ms { self?.latencyMs = ms }
+                guard let self, t === self.task else { return }
+                if err != nil { self.retry(); done?(nil); return }
+                let ms = Date().timeIntervalSince(t0) * 1000
+                self.latencyMs = ms
                 done?(ms)
             }
         }
@@ -96,23 +170,29 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
             "context": context,
             "language": language
         ]
-        sendJSON(payload)
-    }
-
-    private func sendJSON(_ obj: [String: Any]) {
-        guard let task,
-              let data = try? JSONSerialization.data(withJSONObject: obj),
+        if audioID != taskId { discardAudio(); audioID = taskId }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let text = String(data: data, encoding: .utf8) else { return }
-        task.send(.string(text)) { _ in }
+        if connected { send(text); return }
+        // Only buffer a cold start. Never splice a partially delivered utterance across sockets.
+        pendingBytes += data.count
+        guard pendingBytes <= 1_000_000 else {
+            discardAudio()
+            onInterrupted?()
+            return
+        }
+        pending.append(text)
     }
 
-    private func scheduleReconnect() {
-        connected = false
-        guard !stopped, !reconnectScheduled, let url else { return }
-        reconnectScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            guard let self, !self.stopped else { return }
-            self.connect(to: url)
+    private func send(_ text: String) {
+        guard let task else { return }
+        sentAudio = true
+        task.send(.string(text)) { [weak self, weak task] error in
+            guard error != nil else { return }
+            DispatchQueue.main.async {
+                guard let self, let task, task === self.task else { return }
+                self.retry()
+            }
         }
     }
 
@@ -133,11 +213,11 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
                        let id = json["task_id"] as? String {
                         let isFinal = json["is_final"] as? Bool ?? false
                         let text = json["text"] as? String ?? ""
-                        self.onResult?(id, isFinal, text)
+                        self.onResult?(id, isFinal, text, isFinal ? Self.serverDuration(json) : nil)
                     }
                     self.receive(ws)
                 case .failure:
-                    self.scheduleReconnect()
+                    self.retry()
                 }
             }
         }
@@ -146,16 +226,23 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         guard webSocketTask === task else { return }
         connected = true
+        pending.forEach(send)
+        pending.removeAll()
+        pendingBytes = 0
+        onOpen?()
         ping()
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            self?.ping()
+        }
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         guard webSocketTask === task else { return }
-        scheduleReconnect()
+        retry()
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard task === self.task else { return }
-        scheduleReconnect()
+        retry()
     }
 }

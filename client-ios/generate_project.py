@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成零依赖的 NBIME.xcodeproj（含主 App、键盘扩展双 Target，并直接共享桌面端 10 个核心护栏文件）。"""
+"""生成含本地 NBTunnel 包的 NBIME.xcodeproj（含主 App、键盘扩展双 Target，并直接共享桌面端 10 个核心护栏文件）。"""
 import os
 import shutil
 
@@ -68,6 +68,14 @@ PBXPROJ = f"""// !$*UTF8*$!
 	objects = {{
 
 /* Begin PBXBuildFile section */
+		A10000000000000000000001 = {{isa = PBXBuildFile; productRef = A20000000000000000000001; }};
+		A10000000000000000000002 = {{isa = PBXBuildFile; productRef = A20000000000000000000002; }};
+		A10000000000000000000003 = {{isa = PBXBuildFile; fileRef = A30000000000000000000001; }};
+		A10000000000000000000004 = {{isa = PBXBuildFile; fileRef = A30000000000000000000001; }};
+		A10000000000000000000005 = {{isa = PBXBuildFile; fileRef = A30000000000000000000002; }};
+		A10000000000000000000007 = {{isa = PBXBuildFile; fileRef = A30000000000000000000003; }};
+		A10000000000000000000006 = {{isa = PBXBuildFile; fileRef = A30000000000000000000002; }};
+		A10000000000000000000008 = {{isa = PBXBuildFile; fileRef = A30000000000000000000003; }};
 		B00100010000000000000001 /* NBIMEApp.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100010000000000000001 /* NBIMEApp.swift */; }};
 		B00100020000000000000001 /* NBConfig.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100020000000000000001 /* NBConfig.swift */; }};
 		B00100030000000000000001 /* NBTextPipeline.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100030000000000000001 /* NBTextPipeline.swift */; }};
@@ -112,6 +120,9 @@ PBXPROJ = f"""// !$*UTF8*$!
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A30000000000000000000001 = {{isa = PBXFileReference; lastKnownFileType = folder; path = RoseDragon; sourceTree = "<group>"; }};
+		A30000000000000000000002 = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBRemote.swift; sourceTree = "<group>"; }};
+		A30000000000000000000003 = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBRoseArt.swift; sourceTree = "<group>"; }};
 		P00100010000000000000001 /* NBIME.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NBIME.app; sourceTree = BUILT_PRODUCTS_DIR; }};
 		P00200010000000000000001 /* NBIMEKeyboard.appex */ = {{isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NBIMEKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; }};
 
@@ -132,11 +143,16 @@ PBXPROJ = f"""// !$*UTF8*$!
 {chr(10).join(core_file_refs)}
 /* End PBXFileReference section */
 
+		A40000000000000000000001 = {{isa = XCLocalSwiftPackageReference; relativePath = Tunnel; }};
+		A20000000000000000000001 = {{isa = XCSwiftPackageProductDependency; productName = NBTunnel; }};
+		A20000000000000000000002 = {{isa = XCSwiftPackageProductDependency; productName = NBTunnel; }};
+
 /* Begin PBXFrameworksBuildPhase section */
 		K00100010000000000000001 /* Frameworks */ = {{
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000001,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -144,6 +160,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000002,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -153,6 +170,9 @@ PBXPROJ = f"""// !$*UTF8*$!
 		G00100010000000000000001 = {{
 			isa = PBXGroup;
 			children = (
+				A30000000000000000000001,
+				A30000000000000000000002,
+				A30000000000000000000003,
 				G00100020000000000000001 /* App */,
 				G00100030000000000000001 /* Keyboard */,
 				G00100040000000000000001 /* Shared */,
@@ -218,6 +238,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 		T00100010000000000000001 /* NBIME */ = {{
 			isa = PBXNativeTarget;
 			buildConfigurationList = L00100010000000000000001 /* Build configuration list for PBXNativeTarget "NBIME" */;
+			packageProductDependencies = (A20000000000000000000001,);
 			buildPhases = (
 				S00100010000000000000001 /* Sources */,
 				K00100010000000000000001 /* Frameworks */,
@@ -237,6 +258,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 		T00200010000000000000001 /* NBIMEKeyboard */ = {{
 			isa = PBXNativeTarget;
 			buildConfigurationList = L00200010000000000000001 /* Build configuration list for PBXNativeTarget "NBIMEKeyboard" */;
+			packageProductDependencies = (A20000000000000000000002,);
 			buildPhases = (
 				S00200010000000000000001 /* Sources */,
 				K00200010000000000000001 /* Frameworks */,
@@ -283,6 +305,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 				Base,
 			);
 			mainGroup = G00100010000000000000001;
+			packageReferences = (A40000000000000000000001,);
 			productRefGroup = G00100050000000000000001 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -298,6 +321,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000003,
 				B00100060000000000000001 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -306,6 +330,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000004,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -316,6 +341,8 @@ PBXPROJ = f"""// !$*UTF8*$!
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000005,
+				A10000000000000000000007,
 				B00100010000000000000001 /* NBIMEApp.swift in Sources */,
 				B00100020000000000000001 /* NBConfig.swift in Sources */,
 				B00100030000000000000001 /* NBTextPipeline.swift in Sources */,
@@ -329,6 +356,8 @@ PBXPROJ = f"""// !$*UTF8*$!
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000006,
+				A10000000000000000000008,
 				B00200010000000000000001 /* KeyboardViewController.swift in Sources */,
 				B00200020000000000000001 /* WebAudioBridge.swift in Sources */,
 				B00200070000000000000001 /* NBCanvasGesture.swift in Sources */,

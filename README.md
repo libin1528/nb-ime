@@ -69,8 +69,8 @@ Most voice IMEs ask you to babysit endless hotword tables and brittle find-and-r
 
 **Your voice stays yours — and you choose every layer of the stack.**
 
-- **100% local audio** — Audio never touches a third-party cloud. Stream over SSH to your own LAN GPU box (`CapsWriter-Offline` + `Qwen3-ASR-1.7B`), or run completely offline with macOS 26's built-in on-device speech recognition.
-- **Freely composable polishing** — Mix and match local **Qwen3.5-4B (Q4)** and cloud **DeepSeek Flash** with a single tap on either Mac or iPhone. Even when Flash is active, only draft text is sent — never audio — and clean short sentences bypass the LLM entirely.
+- **Self-hosted speech recognition** — Paired iPhones and Macs can stream audio over SSH to your own GPU box (`CapsWriter-Offline` + `Qwen3-ASR-1.7B`), or run completely offline with macOS 26's built-in on-device speech recognition.
+- **Freely composable polishing** — Mix and match local **Qwen3.5-4B (Q4)** and cloud **DeepSeek Flash** with a single tap on either Mac or iPhone. Flash receives text and relevant context. Audio stays on your own infrastructure. Clean short sentences can skip the model.
 - **Shared deterministic guardrails** — Both macOS and iPhone run the same 11 pure-Foundation Swift guardrails: hotword-echo retry, literal 0 ms voice-edit parsing ([`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift)), and mechanical post-polish verification that rejects hallucinated insertions, dropped negations, or altered numbers.
 - **Built for sub-second feel** — Adaptive VAD tail trimming, leading-silence crop, a 128-window LRU mel encoder cache (saving 100–345 ms on longer utterances), and deterministic `temperature = 0.0` decoding.
 
@@ -207,7 +207,7 @@ python3 client-ios/generate_project.py
 open client-ios/NBIME.xcodeproj
 ```
 
-Select your Apple Development Team and install to a connected iPhone. Start `python3 tools/ios_sync_server.py --port 16119` on your Mac for two-way LAN `memory.md` & edit feedback sync.
+Select your Apple Development Team, configure the shared App Group for both targets and install to a connected iPhone. [Pair the phone for SSH](client-ios/REMOTE.md) to use dictation, polishing and editing away from the office. For two-way memory sync, switch to direct mode on a trusted LAN and start `python3 tools/ios_sync_server.py --port 16119` on your Mac.
 
 **Server (optional LAN GPU box)** — see [`server/README.md`](server/README.md) for `CapsWriter-Offline`, `Qwen3-ASR`, and `llama-server` setup.
 

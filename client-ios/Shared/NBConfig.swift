@@ -49,7 +49,7 @@ enum NBPolishProvider: String, CaseIterable, Codable {
 
     var summary: String {
         switch self {
-        case .local: return "显卡机本地 Q4 离线润色（录音与文本全留局域网）"
+        case .local: return "显卡机本地 Q4 离线润色（录音与文本由自建服务处理）"
         case .flash: return "经 ITX 调用云端 DeepSeek Flash（仅发文本，录音留本地）"
         }
     }
@@ -97,7 +97,7 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .default: return "通透原生质感 · 七彩光学呼吸"
         case .azeroth: return "魔兽世界主题 · 达拉然法阵与奥术施法"
-        case .jellyDragon: return "半透奶霜粉云 · 毛茸茸绒雾与玫瑰金星尘"
+        case .jellyDragon: return "按住说话，发呆的小龙会抬头看你"
         }
     }
 
@@ -226,6 +226,9 @@ struct NBConfig: Codable, Equatable {
     var polishPort: Int = 16117
     var transcribePort: Int = 16118
     var syncPort: Int = 16119
+    var useSSH: Bool?
+    var independentProfile: Bool?
+    var usesSSH: Bool { useSSH ?? NBRemote.provisioned }
     var language: String = "auto"
     var polishProvider: NBPolishProvider = .flash
     var polishClean: NBPolishLevel = .strong
@@ -267,10 +270,11 @@ struct NBConfig: Codable, Equatable {
 
     /// 仅包含网络与引擎相关字段，用于连接探测防竞态（不受 lastSyncedAt 影响）。
     var connectionKey: String {
-        "\(serverHost)|\(serverPort)|\(polishPort)|\(transcribePort)|\(polishProvider.rawValue)"
+        "\(usesSSH)|\(serverHost)|\(serverPort)|\(polishPort)|\(transcribePort)|\(polishProvider.rawValue)"
     }
 
     var asrURL: URL? {
+        if usesSSH { return NBRemote.shared.url(6016) }
         let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
         if host.hasPrefix("ws://") || host.hasPrefix("wss://") {
@@ -279,10 +283,12 @@ struct NBConfig: Codable, Equatable {
         return URL(string: "ws://\(host):\(serverPort)")
     }
 
-    func polishURL(path: String) -> URL? {
+    func polishURL(path: String, localOnly: Bool = false) -> URL? {
+        let flash = !localOnly && polishProvider == .flash
+        if usesSSH { return NBRemote.shared.url(flash ? 6018 : 6017, path: path) }
         let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
-        let port = polishProvider == .flash ? transcribePort : polishPort
+        let port = flash ? transcribePort : polishPort
         if host.hasPrefix("http://") || host.hasPrefix("https://") {
             return URL(string: host.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + path)
         }
@@ -290,6 +296,7 @@ struct NBConfig: Codable, Equatable {
     }
 
     var syncProfileURL: URL? {
+        guard !usesSSH, independentProfile != true else { return nil }
         let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
         if host.hasPrefix("http://") || host.hasPrefix("https://") {
@@ -299,6 +306,7 @@ struct NBConfig: Codable, Equatable {
     }
 
     var syncFeedbackURL: URL? {
+        guard !usesSSH, independentProfile != true else { return nil }
         let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
         if host.hasPrefix("http://") || host.hasPrefix("https://") {
@@ -328,9 +336,14 @@ struct NBConfig: Codable, Equatable {
                 cfg.syncPort = 16119
                 cfg.save()
             }
+            if cfg.useSSH == nil && NBRemote.provisioned {
+                cfg.useSSH = true
+                cfg.save()
+            }
             return cfg
         }
-        let initial = NBConfig()
+        var initial = NBConfig()
+        if NBRemote.provisioned { initial.useSSH = true }
         initial.save()
         return initial
     }
@@ -484,6 +497,8 @@ struct NBHistoryItem: Codable, Identifiable, Equatable {
     let final: String
     let providerTag: String
     let note: String
+    let tailMs: Int?
+    let serverMs: Int?
     let asrMs: Int?
     let polishMs: Int?
     let totalMs: Int?
@@ -509,6 +524,8 @@ enum NBHistoryStore {
         final: String,
         providerTag: String,
         note: String,
+        tailMs: Int? = nil,
+        serverMs: Int? = nil,
         asrMs: Int? = nil,
         polishMs: Int? = nil,
         totalMs: Int? = nil
@@ -524,6 +541,8 @@ enum NBHistoryStore {
                 final: trimmed,
                 providerTag: providerTag,
                 note: note,
+                tailMs: tailMs,
+                serverMs: serverMs,
                 asrMs: asrMs,
                 polishMs: polishMs,
                 totalMs: totalMs

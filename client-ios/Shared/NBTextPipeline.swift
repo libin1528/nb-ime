@@ -342,9 +342,7 @@ final class NBPolishClient {
             break
         }
 
-        let host = config.serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty,
-              let url = URL(string: host.hasPrefix("http") ? host + "/v1/chat/completions" : "http://\(host):\(config.polishPort)/v1/chat/completions") else {
+        guard let url = config.polishURL(path: "/v1/chat/completions", localOnly: true) else {
             completion(nil, "未配置改稿服务")
             return
         }

@@ -1,9 +1,17 @@
 import AVFoundation
+import CFNetwork
 import SwiftUI
 import UIKit
 
 @main
 struct NBIMEApp: App {
+    init() {
+        let args = ProcessInfo.processInfo.arguments
+        if let flag = args.firstIndex(of: "--nb-pair-independent"), args.indices.contains(flag + 1) {
+            try? NBRemote.pairIndependentDevice(args[flag + 1])
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             NBRootView()
@@ -213,6 +221,9 @@ final class NBAppModel: ObservableObject {
 
     private let probeASR = NBASRClient()
     private var probeGeneration: Int = 0
+    private var alternateOK: Bool?
+    private var probeStart: TimeInterval = 0
+    private var openMs = -1
 
     var allReady: Bool {
         micGranted && keyboardEnabled && asrConnected && (polishOK == true)
@@ -248,7 +259,7 @@ final class NBAppModel: ObservableObject {
         NBLearningStore.ignoreSuggestion(key: suggestion.key)
         refreshSuggestions()
         pushFeedbackToMac(extraMemoryLines: [entry])
-        showToast("已加入个人记忆并同步")
+        showToast("已加入个人记忆")
     }
 
     func ignoreSuggestion(_ suggestion: NBMemorySuggestion) {
@@ -288,47 +299,86 @@ final class NBAppModel: ObservableObject {
         asrLatencyMs = nil
         polishOK = nil
 
-        NBPolishClient.shared.ping(config: config) { [weak self] ok in
-            guard let self, self.config.connectionKey == key else { return }
-            self.polishOK = ok
-            if self.asrConnected || self.probeGeneration != gen { self.isProbing = false }
+        alternateOK = nil
+        probeASR.stop()
+        probeASR.onUnavailable = { [weak self] in
+            guard let self, self.probeGeneration == gen else { return }
+            self.asrConnected = false
+            self.polishOK = false
+            self.isProbing = false
+            self.recordProbe()
         }
-
-        if let url = config.asrURL {
-            probeASR.stop()
-            probeASR.onState = { [weak self] connected in
+        probeASR.onOpen = { [weak self] in
+            guard let self, self.probeGeneration == gen, self.config.connectionKey == key else { return }
+            self.openMs = Int((ProcessInfo.processInfo.systemUptime - self.probeStart) * 1000)
+            self.asrConnected = true
+            self.probeASR.ping { [weak self] ms in
                 guard let self, self.probeGeneration == gen else { return }
-                self.asrConnected = connected
-                if connected {
-                    self.probeASR.ping { [weak self] ms in
-                        guard let self, self.probeGeneration == gen else { return }
-                        self.asrLatencyMs = ms.map { Int($0.rounded()) }
-                        if self.polishOK != nil { self.isProbing = false }
-                    }
+                self.asrLatencyMs = ms.map { Int($0.rounded()) }
+                self.recordProbe()
+            }
+            if self.config.usesSSH {
+                var alternate = self.config
+                alternate.polishProvider = self.config.polishProvider == .flash ? .local : .flash
+                NBPolishClient.shared.ping(config: alternate) { [weak self] ok in
+                    guard let self, self.probeGeneration == gen, self.config.connectionKey == key else { return }
+                    self.alternateOK = ok
+                    self.recordProbe()
                 }
             }
-            probeASR.connect(to: url)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in
-                guard let self, self.probeGeneration == gen else { return }
-                if self.polishOK == nil { self.polishOK = false }
+            NBPolishClient.shared.ping(config: self.config) { [weak self] ok in
+                guard let self, self.probeGeneration == gen, self.config.connectionKey == key else { return }
+                self.polishOK = ok
                 self.isProbing = false
+                self.recordProbe()
             }
-        } else {
-            polishOK = false
-            isProbing = false
         }
+        probeStart = ProcessInfo.processInfo.systemUptime
+        openMs = -1
+        probeASR.connect(config)
     }
 
-    func probePolishOnly() {
-        let key = config.connectionKey
-        polishOK = nil
-        NBPolishClient.shared.ping(config: config) { [weak self] ok in
-            guard let self, self.config.connectionKey == key else { return }
-            self.polishOK = ok
+    // Only service readiness and timestamps. Never write transcripts, addresses or credentials.
+    private func recordProbe() {
+        guard config.usesSSH else { return }
+        var status: [String: Any] = [
+            "timestamp": Date().timeIntervalSince1970, "ssh": NBRemote.shared.detail,
+            "asr": asrConnected, "ping": asrLatencyMs ?? -1, "polish": polishOK == true,
+            "provider": config.polishProvider.rawValue, "alternate": alternateOK == true,
+            "skin": config.activeSkin.rawValue
+        ]
+        if config.independentProfile == true {
+            status["independent"] = true
+            status["emptyLexicon"] = hotwordsText.isEmpty && memoryText.isEmpty
         }
+        if ProcessInfo.processInfo.arguments.contains("--nb-timing") {
+            let proxy = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any]
+            status["proxyFlags"] = ["HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable",
+                                    "ProxyAutoDiscoveryEnable"].map { (proxy?[$0] as? NSNumber)?.intValue ?? 0 }
+            status["coldOpenMs"] = openMs
+            // Numeric diagnostic only. No text, hotwords, stable IDs or endpoint details.
+            status["recent"] = history.prefix(32).map { row -> [Int] in
+                let provider = ["原样", "Q4", "Flash", "改稿"].firstIndex(of: row.providerTag) ?? -1
+                let route = ["短句直出", "护栏直出", "已整理", "原文已洁净", "润色超时，保留护栏结果",
+                             "润色失败，保留护栏结果", "已改稿"].firstIndex(of: row.note) ?? -1
+                return [Int(row.date.timeIntervalSince1970), provider, route,
+                        row.asrMs ?? -1, row.polishMs ?? -1, row.totalMs ?? -1, row.tailMs ?? -1, row.serverMs ?? -1]
+            }
+        }
+        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("connection-status.json")
+        try? JSONSerialization.data(withJSONObject: status).write(to: url, options: .atomic)
     }
 
     func syncFromMac(silent: Bool = false) {
+        guard config.independentProfile != true else {
+            if !silent { showToast("此设备使用独立词库和记忆") }
+            return
+        }
+        guard !config.usesSSH else {
+            if !silent { showToast("请在可信局域网切换到直连后同步 Mac") }
+            return
+        }
         guard !isSyncing else { return }
         isSyncing = true
         let oldKey = config.connectionKey
@@ -397,6 +447,9 @@ struct NBRootView: View {
         .tint(NBTheme.primaryInk)
         .onAppear {
             model.refreshLocalState()
+            if ProcessInfo.processInfo.arguments.contains("--rose-dragon") {
+                model.config.keyboardSkin = .jellyDragon
+            }
             model.probeServices()
             model.pushFeedbackToMac()
             model.syncFromMac(silent: true)
@@ -405,7 +458,7 @@ struct NBRootView: View {
             if phase == .active {
                 model.refreshLocalState()
                 model.pushFeedbackToMac()
-                if !model.asrConnected || model.polishOK != true { model.probeServices() }
+                if !model.isProbing && (!model.asrConnected || model.polishOK != true) { model.probeServices() }
             }
         }
     }
@@ -1077,6 +1130,9 @@ private struct LogEntryRow: View {
     }()
 
     private var timingLine: String {
+        if let tail = item.tailMs, let total = item.totalMs {
+            return "松手至定稿 \(tail + total) ms"
+        }
         if let total = item.totalMs {
             return "\(total)ms"
         }
@@ -1113,6 +1169,16 @@ private struct LogEntryRow: View {
                         .foregroundStyle(isCopied ? NBTheme.mint : Color.secondary.opacity(0.6))
                 }
                 .buttonStyle(.plain)
+            }
+
+            if let asr = item.asrMs, let polish = item.polishMs {
+                let tail = item.tailMs.map { "收尾 \($0) · " } ?? ""
+                let detail = item.serverMs.map { "（服务端 \($0)）" } ?? ""
+                let action = item.providerTag == "改稿" ? "改稿" : "润色"
+                Text("\(tail)识别 \(asr)\(detail) · \(action) \(polish) ms")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             // 第二行：干净最终正文
@@ -1367,12 +1433,12 @@ private struct SettingsTab: View {
                         HStack(spacing: 12) {
                             ProviderCard(
                                 title: "本地 Q4",
-                                subtitle: "显卡机离线推理\n文本全留局域网",
+                                subtitle: "显卡机离线推理\n自建服务处理",
                                 icon: "cpu",
                                 selected: model.config.polishProvider == .local
                             ) {
                                 model.config.polishProvider = .local
-                                model.probePolishOnly()
+                                model.probeServices()
                             }
 
                             ProviderCard(
@@ -1382,7 +1448,7 @@ private struct SettingsTab: View {
                                 selected: model.config.polishProvider == .flash
                             ) {
                                 model.config.polishProvider = .flash
-                                model.probePolishOnly()
+                                model.probeServices()
                             }
                         }
                     }
@@ -1435,7 +1501,7 @@ private struct SettingsTab: View {
                                 SettingsNavRow(
                                     icon: "network",
                                     title: "服务端连接",
-                                    detail: model.config.serverHost
+                                    detail: model.config.usesSSH ? "加密远程 · SSH" : model.config.serverHost
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1490,6 +1556,8 @@ private struct SettingsNavRow: View {
 private struct NBSkinCenterView: View {
     @ObservedObject var model: NBAppModel
     @Environment(\.colorScheme) private var colorScheme
+    @GestureState private var pressingDragon = false
+    @State private var previewListening = false
 
     var body: some View {
         ScrollView {
@@ -1534,7 +1602,7 @@ private struct NBSkinCenterView: View {
                     .buttonStyle(.plain)
                 }
 
-                Text("切换皮肤后，拉起 NB 键盘即刻生效。支持随系统浅色 / 深色模式自动适配，内置 GPU 硬件粒子与专属法术光效。")
+                Text("按住小龙可以预览它的反应。选择皮肤后，下次打开 NB 键盘时生效。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
@@ -1627,73 +1695,36 @@ private struct NBSkinCenterView: View {
             }
 
         case .jellyDragon:
-            let dark = colorScheme == .dark
             ZStack {
-                LinearGradient(
-                    colors: dark
-                        ? [Color(red: 0.16, green: 0.10, blue: 0.15), Color(red: 0.22, green: 0.13, blue: 0.20)]
-                        : [Color(red: 1.00, green: 0.945, blue: 0.965), Color(red: 0.985, green: 0.885, blue: 0.928)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-
-                // 蓬松粉云绒雾团
-                ZStack {
-                    Circle()
-                        .fill(Color(red: 1.00, green: 0.72, blue: 0.84).opacity(dark ? 0.34 : 0.52))
-                        .frame(width: 72, height: 72)
-                        .offset(x: -24, y: 4)
-                        .blur(radius: 16)
-                    Circle()
-                        .fill(Color(red: 0.86, green: 0.74, blue: 1.00).opacity(dark ? 0.28 : 0.38))
-                        .frame(width: 62, height: 62)
-                        .offset(x: 24, y: -4)
-                        .blur(radius: 16)
-                    Circle()
-                        .fill(Color(red: 1.00, green: 0.86, blue: 0.78).opacity(dark ? 0.24 : 0.45))
-                        .frame(width: 54, height: 54)
-                        .offset(x: 2, y: 10)
-                        .blur(radius: 14)
-
-                    // 漂浮毛绒云团 + 玫瑰金四角星尘
-                    ForEach(Array([
-                        (CGFloat(-48), CGFloat(-16), CGFloat(7.5), false),
-                        (CGFloat(-28), CGFloat(18), CGFloat(5.5), false),
-                        (CGFloat(42), CGFloat(14), CGFloat(8.0), false),
-                        (CGFloat(52), CGFloat(-18), CGFloat(6.0), false),
-                        (CGFloat(-16), CGFloat(-22), CGFloat(8.5), true),
-                        (CGFloat(22), CGFloat(-20), CGFloat(7.5), true),
-                        (CGFloat(6), CGFloat(24), CGFloat(6.5), true)
-                    ].enumerated()), id: \.offset) { _, pt in
-                        if pt.3 {
-                            Image(systemName: "sparkle")
-                                .font(.system(size: pt.2, weight: .regular))
-                                .foregroundStyle(
-                                    dark
-                                        ? Color(red: 1.00, green: 0.84, blue: 0.88).opacity(0.86)
-                                        : Color(red: 0.90, green: 0.62, blue: 0.72).opacity(0.84)
-                                )
-                                .offset(x: pt.0, y: pt.1)
-                        } else {
-                            Circle()
-                                .fill(Color.white.opacity(dark ? 0.35 : 0.78))
-                                .frame(width: pt.2, height: pt.2)
-                                .blur(radius: 1.8)
-                                .offset(x: pt.0, y: pt.1)
-                        }
-                    }
-                }
-
-                Text("按住轻声说")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .tracking(1.2)
-                    .foregroundStyle(
-                        dark
-                            ? Color(red: 0.99, green: 0.90, blue: 0.94).opacity(0.92)
-                            : Color(red: 0.44, green: 0.25, blue: 0.33).opacity(0.84)
-                    )
+                Image(uiImage: NBRoseArt.nest).resizable()
+                NBDragonPreview(listening: previewListening)
+                    .padding(.vertical, 8)
+            }
+            .simultaneousGesture(LongPressGesture(minimumDuration: 30, maximumDistance: 24)
+                .updating($pressingDragon) { value, state, _ in state = value })
+            .task(id: pressingDragon) {
+                previewListening = false
+                guard pressingDragon else { return }
+                do { try await Task.sleep(nanoseconds: 110_000_000) }
+                catch { return }
+                previewListening = true
             }
         }
+    }
+}
+
+private struct NBDragonPreview: UIViewRepresentable {
+    let listening: Bool
+
+    func makeUIView(context: Context) -> NBDragonView {
+        let dragon = NBDragonView()
+        dragon.show(true)
+        return dragon
+    }
+
+    func updateUIView(_ dragon: NBDragonView, context: Context) {
+        dragon.setMood(listening ? .listening : .resting)
+        if listening { dragon.sound(0.6) }
     }
 }
 
@@ -1750,16 +1781,32 @@ private struct NBServerSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 NBCard(padding: 16, radius: 20) {
-                    VStack(spacing: 12) {
-                        FieldRow(label: "主机地址", text: $model.config.serverHost)
-                        Divider().opacity(0.3)
-                        PortRow(label: "语音识别 (WS)", value: $model.config.serverPort)
-                        Divider().opacity(0.3)
-                        PortRow(label: "本地 Q4 端口", value: $model.config.polishPort)
-                        Divider().opacity(0.3)
-                        PortRow(label: "云端 Flash 端口", value: $model.config.transcribePort)
-                        Divider().opacity(0.3)
-                        PortRow(label: "Mac 同步端口", value: $model.config.syncPort)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("加密远程连接", isOn: Binding(
+                            get: { model.config.usesSSH },
+                            set: { model.config.useSSH = $0; model.probeServices() }
+                        )).disabled(!NBRemote.provisioned && !model.config.usesSSH)
+                        Text(model.config.usesSSH
+                             ? (model.isProbing ? "正在连接…" : NBRemote.shared.detail)
+                             : (NBRemote.provisioned ? "直连仅适用于可信局域网" : "尚未配置 SSH，请先配对显卡机"))
+                            .font(.subheadline)
+                        Text("远程支持听写、润色和改稿。个人记忆同步只在局域网直连时可用。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if !model.config.usesSSH {
+                    NBCard(padding: 16, radius: 20) {
+                        VStack(spacing: 12) {
+                            FieldRow(label: "主机地址", text: $model.config.serverHost)
+                            Divider().opacity(0.3)
+                            PortRow(label: "语音识别 (WS)", value: $model.config.serverPort)
+                            Divider().opacity(0.3)
+                            PortRow(label: "本地 Q4 端口", value: $model.config.polishPort)
+                            Divider().opacity(0.3)
+                            PortRow(label: "云端 Flash 端口", value: $model.config.transcribePort)
+                            Divider().opacity(0.3)
+                            PortRow(label: "Mac 同步端口", value: $model.config.syncPort)
+                        }
                     }
                 }
 

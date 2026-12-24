@@ -69,8 +69,8 @@
 
 **录音始终归你掌控，每一层模型都可以按需自由搭配。**
 
-- **录音 100% 留在本地** — 音频经 SSH 隧道直连局域网自建显卡机（`CapsWriter-Offline` + `Qwen3-ASR-1.7B`），也可直接零显卡使用 macOS 26 自带离线语音识别。
-- **本地 Q4 / 云端 Flash 一键自由组合** — Mac 与 iPhone 均可随时切换本地 **Qwen3.5-4B (Q4)** 与云端 **DeepSeek Flash**；即使开启 Flash 也仅发送待润色草稿文本，录音绝不出局域网，且干净短句自动走免润色快路径。
+- **自建语音识别** — 配对后的 iPhone 和 Mac 可以通过 SSH 加密隧道将音频发到自己的显卡机（`CapsWriter-Offline` + `Qwen3-ASR-1.7B`），也可直接零显卡使用 macOS 26 自带离线语音识别。
+- **本地 Q4 / 云端 Flash 一键自由组合** — Mac 与 iPhone 均可随时切换本地 **Qwen3.5-4B (Q4)** 与云端 **DeepSeek Flash**；Flash 接收润色文本和相关上下文，音频只送到自建识别服务。干净短句可跳过模型。
 - **双端共享 11 套确定性护栏** — macOS 与 iPhone 共享同一套纯 Foundation Swift 护栏（防抄热词重认、[`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift) 0 ms 确定性改稿解析、机械保真核验），严禁模型凭空补字、删否定词或篡改数字。
 - **为亚秒级手感优化** — 自适应尾音缩短、首段静音裁剪、128 窗 LRU 前端编码缓存（长句实省 100–345 ms）以及 `temperature = 0.0` 确定性解码。
 
@@ -201,7 +201,9 @@ python3 client-ios/generate_project.py
 open client-ios/NBIME.xcodeproj
 ```
 
-选择个人 Apple Development 团队即可安装到真机；在 Mac 上运行 `python3 tools/ios_sync_server.py --port 16119` 开启局域网双向记忆同步。
+选择 Apple Development 团队并配置两个目标的 App Group 后安装到真机。按[远程配对说明](client-ios/REMOTE.md)配置 SSH 后，可以在外网听写、润色和改稿。需要双向记忆同步时，在可信内网切回直连，并在 Mac 上运行 `python3 tools/ios_sync_server.py --port 16119`。
+
+在「设置 → 皮肤中心」选择「绒云粉龙 · 梦境」。按住预览卡或键盘画布，小龙会抬头看你。
 
 **服务端（可选局域网显卡机）**：见 [`server/README.md`](server/README.md)。
 
