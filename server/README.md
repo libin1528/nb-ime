@@ -1,5 +1,7 @@
 # 服务端：ITX 上的 CapsWriter
 
+> 2026-12-24 起，ITX 的 6016 和 6017 由[双机入口](dual/README.md)接管，ITX 的两个模型改听 6026 和 6027，ROG 通过 SSH 接入。下文的单机部署脚本仅适用于单机模式。双机运行期间不要直接用单机脚本覆盖计划任务。
+
 > **English summary:** Deployment, Windows auto-start scripts, `temperature = 0.0` decoding patch, and the 128-window LRU frontend encoder cache for the LAN GPU server running [CapsWriter-Offline](https://github.com/HaujetZhao/CapsWriter-Offline) (`Qwen3-ASR-1.7B`) and `llama.cpp` (`Qwen3.5-4B`). Details below are in Chinese and readable directly by AI coding agents.
 
 识别跑在局域网里的 ITX（`itx-1.local`，RX 6700 XT 12GB），用的是 [CapsWriter-Offline](https://github.com/HaujetZhao/CapsWriter-Offline) v2.6 的服务端，模型 Qwen3-ASR-1.7B（q5_k）。音频编码器跑 ONNX CPU，文本解码走 Vulkan，AMD 显卡能用上；2026-11-05 实测识别子进程工作集约 1.3GB、专用显存约 1.8GB。CPU 忙仍会拖慢识别，见[满载实测](../docs/2026-11-05-itx-load-latency.md)。
