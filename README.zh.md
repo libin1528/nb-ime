@@ -5,8 +5,8 @@
 <h1 align="center">NB 输入法</h1>
 
 <p align="center">
-  原生 <b>macOS &amp; iPhone</b> 语音输入法。按住说话，松开输入，拥有自己的个人记忆，越用越懂你的说话习惯与近期工作。<br>
-  <b>不再手动维护词库——由 Agent 定期迭代记忆，并在 Mac、iPhone 与 RustDesk 远程 Windows 间无缝同步听写与改稿。</b>
+  <b>按住说话，松开落字。</b><br>
+  隐私优先的原生 <b>macOS &amp; iPhone</b> 语音输入法——拥有越用越懂你的个人记忆、可自由组合的本地/云端模型，以及指尖施法般的移动端手势改稿体验。
 </p>
 
 <p align="center">
@@ -14,7 +14,6 @@
 </p>
 
 <p align="center">
-  <img alt="v0.4.0" src="https://img.shields.io/badge/version-0.4.0-111111?style=flat-square">
   <img alt="macOS 26+" src="https://img.shields.io/badge/macOS-26%2B-111111?style=flat-square&logo=apple&logoColor=white">
   <img alt="iOS 17+" src="https://img.shields.io/badge/iOS-17%2B-111111?style=flat-square&logo=apple&logoColor=white">
   <img alt="Swift" src="https://img.shields.io/badge/Swift-AppKit%20%26%20SwiftUI-111111?style=flat-square&logo=swift&logoColor=white">
@@ -23,16 +22,22 @@
 </p>
 
 <p align="center">
-  <a href="#iphone-移动版">iPhone 版</a> ·
-  <a href="#输入法该有自己的记忆">个人记忆</a> ·
-  <a href="#用-rustdesk-在远程-windows-上听写和改稿">远程桌面</a> ·
-  <a href="#皮肤与界面">皮肤与界面</a> ·
+  <a href="#1-个人记忆取代手动词库">个人记忆</a> ·
+  <a href="#2-隐私优先与自由组合模型">隐私与模型</a> ·
+  <a href="#3-iphone-移动版与魔法手势">iPhone 与手势</a> ·
+  <a href="#4-原生-macos-质感与远程-windows">macOS 与远程</a> ·
   <a href="#交给-ai-当上下文">交给 AI 用</a> ·
-  <a href="#工作架构">工作架构</a> ·
-  <a href="#工程细节与踩坑记录">工程笔记</a>
+  <a href="#工作架构">工作架构</a>
 </p>
 
 <br>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/ios-showcase-en-dark.png">
+    <img src="design/readme/ios-showcase-en.png" width="880" alt="NB 输入法 iPhone 版：语音看板与随手试说、魔法手势与按住改稿、艾泽拉斯奥术双态皮肤">
+  </picture>
+</p>
 
 <p align="center">
   <picture>
@@ -41,79 +46,58 @@
   </picture>
 </p>
 
-## iPhone 移动版
-
-> 将桌面端的全部打磨、11 套纯 Foundation 护栏与个人记忆直接搬进 iPhone 键盘扩展（[`client-ios/`](client-ios/)），无需跳出当前 App 即可顺滑听写与改稿。
-
-- **0 ms 键盘内热待机直录**：隐藏 `WKWebView` 音频桥在键盘弹起时静默预热并维持 120 ms 环形起音缓冲，手指按住画布任意位置即可同步开口，不吞字、不跳转。
-- **拇指坐标耦合七彩光晕**：整面纯净画布无冗余麦克风球，按在哪里，Antigravity 七彩光晕就以拇指为中心实时绽放流动，待机自动休眠至 0 FPS。
-- **无选区全框语音改稿**：按住底部专属「改稿」键直接说出修改意见，无需在手机上费力选中文字；与 macOS 共享 [`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift) 确定性解析器（字面替换/删除 0 ms 本地生效，风格/格式/润色自动交由智能模型改写），不满意快速右滑一秒还原原文。
-- **9 大可自定义「手势与法术」+ 施法失败哑火动效**：支持四向划动（`←` 全删、`→` 撤销、`↑` 发送、`↓` 粘贴）与五种几何手势（`↵` 镜像 L 智能换行、`∟` 正 L 复制全文、`○` 圆圈、`△` 正三角、`▽` 倒三角），划动轨迹随趋势实时染上法术色，松手触发方向光浪与星尘粒子；无目标或未命中时就地冒出趣味「魔杖哑火」灰烟与下坠火星，可在设置页自由重绑。
-- **皮肤中心与《魔兽世界 · 艾泽拉斯奥术》主题**：支持「虹彩极简」与浅/深双态自适应的《艾泽拉斯 · 奥术》皮肤——浅色为暴风城圣光羊皮纸，深色为达拉然暗夜秘境，配斜切锻造键帽与 GPU 硬件加速 `CAEmitterLayer` 升腾魔法粒子流。
-- **Mac ↔ iPhone 双向个人记忆闭环**：每次「改稿 → 成功发送」自动进入学习队列，在「记忆」页浮现极轻的一键采纳建议，并通过 [`tools/ios_sync_server.py`](tools/ios_sync_server.py) 与 Mac 双向同步 `memory.md` 与 `edits.jsonl`，全端共用同一套个人大脑。
-
 ---
 
-## 输入法该有自己的记忆
+## 1. 个人记忆，取代手动词库
 
-> 过去输入法靠词库记字，现在输入法靠记忆懂人。
+传统语音输入法要越用越准，往往需要用户不断伺候冗长的热词表和替换规则。**NB 输入法做了一次彻底的减法：用本机一份透明可读的纯文本 `memory.md` 取代所有手动词库。**
 
-传统语音输入法要越用越准，往往意味着用户要不停伺候一份越来越长的热词表和替换规则。**在 `0.4.0` 里，NB 输入法做了一次彻底的减法**：撤下主界面所有手动词库管理控件，把核心收束为一份存在本机、透明可读、会随工作新陈代谢的纯文本记忆——[`memory.md`](docs/tune-with-agent.md)。
+- **记住常用人名、语气与近期工作** — 不再靠全局硬替换误伤日常词，模型在语境槽位中理解你的协作伙伴与项目背景，实现精准消歧。
+- **Mac ↔ iPhone 双向记忆闭环** — iPhone 上每一次「改稿 → 成功发送」都会自动进入轻量学习队列，在「记忆」页浮现一键采纳建议，并通过 [`tools/ios_sync_server.py`](tools/ios_sync_server.py) 双向同步回 Mac，全端共用同一套个人大脑。
+- **由 Agent 迭代，零人工维护** — 定期一键复制提示词给你的 AI Agent，它会自动复盘近期改字与日志更新 `memory.md`，下一句热生效、免重启。
+- **双引擎前缀缓存** — 记忆固定注入 `system` 前缀以命中 Prompt Cache，几乎不增加推理延迟。
 
-| 维度 | 传统词库 | 0.4.0 个人记忆 |
+| 维度 | 传统词库 | NB 个人记忆 |
 |---|---|---|
-| **记什么** | 孤立的词条与硬替换规则 | **常用人名与角色**、**表达与场景习惯**、**近期工作背景与消歧** |
-| **怎么生效** | 全局一刀切替换，词一多就容易误伤或抄表 | 带着角色与语境理解槽位；如登记了协作同事的名字，模型在人名位置就能按语境消歧，不误伤日常词 |
-| **怎么维护** | 手动加词、去重、删旧词 | 定期一键「复制给 Agent」，由 Agent 复盘真实改字与日志迭代 `memory.md`，改完热生效、免重启 |
-| **界面形态** | 加词框、词库表、去重与学习建议列表 | 设置侧栏收束为极简的 **「记忆」** 页：只留「当前记忆」预览编辑与「与 Agent 更新记忆」两张卡 |
-
-- **双引擎前缀缓存**：无论使用本地自托管 **Qwen3.5-4B** 还是线上 **DeepSeek Flash**，记忆都注入固定 `system` 前缀以命中 Prompt Cache，几乎不增加推理延迟。
-- **克制的保真护栏**：记忆只负责更懂你要表达什么，不替你编造没说过的话；仅对记忆中明确登记的人名/角色开放同槽位近音纠错白名单，严禁凭空插入、覆盖数字或改动否定词。
+| **知识形态** | 孤立词条与硬替换规则 | 人名与角色、表达习惯、近期工作语境 |
+| **维护方式** | 手动加词、去重、删旧词 | 改稿自动提炼建议 + 一键交由 AI Agent 迭代 |
+| **安全性** | 全局替换易误伤 | 同槽位人名白名单 + 机械保真护栏 |
 
 ---
 
-## 用 RustDesk 在远程 Windows 上听写和改稿
+## 2. 隐私优先与自由组合模型
 
-**光标在 Windows，麦克风在 Mac。** 打开 RustDesk 的剪贴板同步，把光标放进远端输入框，按住听写键说话，松手就能输入。普通听写无需在 Windows 上安装 NB，也不用把麦克风转接到远端。
+**录音始终归你掌控，每一层模型都可以按需自由搭配。**
 
-**选中文字，就能接着改。** 配好 [Windows 选区助手](windows-selection/README.md) 后，在远端选中「我们明天下午三点开会。」这句话。按住听写键，等 Mac 面板显示原文并问「你想怎么改？」，说「把三点改成五点」。松手就能看到下面的预览，Windows 里的原文仍然保留。
-
-<p align="center">
-  <img src="design/readme/rustdesk-voice-edit.png" width="418" alt="Mac 上的实际改稿预览。五点的五以蓝色标出，下方提示短按或回车确认、长按继续改。">
-</p>
-
-临时又改了时间？**长按**说「把五点改成六点」，接着改上一稿。**短按听写键或按回车**确认后，输入法才会替换远端选区。如果窗口、选区或正文已变，输入法会停止写回。
-
-远程选区编辑需要通过 SSH 绑定 Windows 11 电脑，支持能提供可编辑选区的输入框，当前只写回单行改稿。若面板仍显示「正在听」，当前是普通听写。
+- **录音 100% 留在本地** — 音频经 SSH 隧道直连局域网自建显卡机（`CapsWriter-Offline` + `Qwen3-ASR-1.7B`），也可直接零显卡使用 macOS 26 自带离线语音识别。
+- **本地 Q4 / 云端 Flash 一键自由组合** — Mac 与 iPhone 均可随时切换本地 **Qwen3.5-4B (Q4)** 与云端 **DeepSeek Flash**；即使开启 Flash 也仅发送待润色草稿文本，录音绝不出局域网，且干净短句自动走免润色快路径。
+- **双端共享 11 套确定性护栏** — macOS 与 iPhone 共享同一套纯 Foundation Swift 护栏（防抄热词重认、[`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift) 0 ms 确定性改稿解析、机械保真核验），严禁模型凭空补字、删否定词或篡改数字。
+- **为亚秒级手感优化** — 自适应尾音缩短、首段静音裁剪、128 窗 LRU 前端编码缓存（长句实省 100–345 ms）以及 `temperature = 0.0` 确定性解码。
 
 ---
 
-## 为什么自己做一款输入法
+## 3. iPhone 移动版与魔法手势
 
-> 未来的个人工具不一定是一键安装的成品，而是一份可以交给 AI 的参考上下文。
+零跳出原生 iOS 键盘扩展（[`client-ios/`](client-ios/)），将桌面端的全部速度与打磨装进口袋。
 
-- **隐私可控，本地自建** — 录音经 SSH 隧道直连局域网显卡机跑识别（`CapsWriter-Offline` + `Qwen3-ASR-1.7B`）和本地 Q4 润色；手动切换 DeepSeek Flash 时也只发送待润色文字，录音始终留在本地。
-- **缩短松键后的等待** — 自适应尾音缩短、首段静音裁剪、前端 128 窗 LRU 编码缓存（长句实省 100–345ms）、`temperature = 0.0` 确定性解码（一致率 100%），以及干净短句直出快路径。
-- **记忆驱动与界面减法** — 用本机 `memory.md` 取代繁杂的手动词库管理，记录常用人名与角色、说话习惯与近期工作背景；定期交由 Agent 复盘使用记录自动迭代，底层词表退居幕后。
-- **零依赖原生 AppKit** — 纯 Swift 常驻菜单栏，没有任何第三方依赖，从同心圆角、文字基线到临界阻尼动效逐项打磨。
+- **0 ms 键盘内热待机直录** — 隐藏音频桥在键盘弹起时静默预热并维持 120 ms 环形起音缓冲，手指按住画布任意位置即可同步开口，不吞字、不跳宿主 App。
+- **拇指坐标耦合七彩光晕** — 整面纯净画布无冗余麦克风球，按在哪里，Antigravity 七彩光晕就以拇指为中心实时绽放流动，待机自动休眠至 0 FPS。
+- **无选区全框语音改稿** — 按住底部专属「改稿」键直接说修改意见，无需在手机上费力选中文字；字面替换/删除 0 ms 本地生效，风格/语气/格式改写自动交由智能模型处理，右滑一秒还原原文。
+- **9 大可自定义「手势与法术」** — 在待机画布直接划出趋势变色魔法轨迹：
+  - **四向划动**：`←` 全部删除 · `→` 撤销恢复 · `↑` 发送 · `↓` 粘贴文本
+  - **五种几何**：`↵` 镜像 L 智能换行 · `∟` 正 L 复制全文 · `○` 圆圈 · `△` 正三角 · `▽` 倒三角
+  - 每次施法触发方向光浪与星尘粒子；无目标或未命中时就地冒出趣味「魔杖哑火」灰烟与火星，可在 **设置 → 手势与法术** 自由重绑。
+- **皮肤中心与《艾泽拉斯 · 奥术》** — 支持「虹彩极简」与魔兽主题 **艾泽拉斯 · 奥术** 皮肤，具备锻造斜切键帽、GPU `CAEmitterLayer` 升腾魔法粒子与浅色（暴风城羊皮纸）/ 深色（达拉然暗夜）双态自适应。
 
 ---
 
-## 选中文字再说修改要求
+## 4. 原生 macOS 质感与远程 Windows
 
-选中文字，按住听写键，看到「你想怎么改？」后，可以直接说新文案，也可以说「把 Claude 全部换成 Codex」「精简这段话」或「翻译成英文」。没说话就松开，面板会收起。没有选中文字时仍然是普通听写。
+纯 Swift 与 AppKit 零依赖打造，从同心圆角、光学基线到临界阻尼动效逐项打磨。
 
-松开后，输入法面板直接显示改好的句子，局部改动用蓝色标出。**短按听写键或按回车确认，长按听写键继续改**。追改时没说话就松开，会保留上一稿。按 D 查看或收起原文对照，按 ← 回到上一稿。按 Esc 取消或等待 60 秒会保留原文。确认后只替换一次，支持撤销的应用可按 ⌘Z 恢复。
-
-同一个词出现多次时，可以说「全部换成…」，或等面板列出位置后，按数字键或长按说「第二个」来预览。也可以说「换个更文艺的词，给三个我挑」。选好后仍需确认。
-
-明确的字面替换在 Mac 上完成。需要模型处理时，即使听写选用了 Flash，选区和口述指令也会发给自托管的 Q4。在 Mac 本地编辑器中，选区不超过 24 个字符时，请求还可能包含同一句内前后各最多 20 个字符，帮助模型选词。
-
-选区最多 1500 字，编辑器正文最多 32768 个 UTF-16 单元。焦点、选区或原文变化后会停止写回。部分自绘控件和远程桌面无法读取选区，若仍显示「正在听」，会按普通听写处理。关闭「通用」里的「语音编辑选区」可用常规听写覆盖选区。
-
-## 皮肤与界面
-
-提供五款定位清晰的原生皮肤——**小幽灵**（常驻桌角的桌面伴侣：待机半透明可拖动并支持右键呼出完整菜单，按下说话弧线飞至输入光标上方、纯图形表达收音与星轨识别，确认落字后从文字头冲刺到文字尾，绽放薄荷绿 `✓` 涟漪再返航）、**Antigravity**（无波形精简卡片 + 随音量扩散的拱形光晕）、**AI 流光**（Liquid Glass + 连续轨道光学边光）、**通透玻璃**（原生 `NSVisualEffectView` 实时磨砂 + 方向性菲涅尔高光边）与 **极简平面**（1px 精密轮廓 + 微雕波形与呼吸红点），配合全新侧栏式极简设置窗口与实景预览舞台。
+- **五款原生皮肤与小幽灵** — 内置常驻桌角的**小幽灵**桌面伴侣：待机半透明可拖动，按下弧线飞至输入光标上方，落字时从字头冲刺到字尾并绽放薄荷绿 `✓` 涟漪再返航。
+- **选中文字再说修改要求** — 选中任意文字按住快捷键即可语音改稿，行内蓝字高亮 Diff 预览，按 `D` 对照原文、`←` 回退上一稿、长按追改、短按或回车确认。
+- **RustDesk 远程 Windows 听写与改稿** — 麦克风留在 Mac，光标放在远程 Windows 11 输入框即可照常听写；配合 [Windows 选区助手](windows-selection/README.md) 还能对远程选区直接语音改稿预览。
 
 <p align="center">
   <picture>
@@ -125,50 +109,44 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="design/readme/settings-showcase-zh-dark.png">
-    <img src="design/readme/settings-showcase-zh.png" width="880" alt="全新侧栏极简设置窗口，内置实景皮肤预览舞台与 AI 调优面板">
+    <img src="design/readme/settings-showcase-zh.png" width="880" alt="极简原生 AppKit 设置窗口与皮肤实景预览舞台">
   </picture>
 </p>
-
-- **菜单栏即状态** — 录音变红、识别中轮流亮、离线变灰。普通听写被其他窗口抢焦点后，若没有主动切换，会在上屏前尝试回到原窗口、输入框和光标位置，最多等 4 秒。点击或切换应用后不会主动抢回。单击回到原框且正文和光标未变时可继续输入。无法核对时可从菜单栏复制未发送的原句，在可核验的编辑器中也能选择「重新输入未发送结果」。
-- **三连短按重贴** — 1 秒内连续短按快捷键三次，焦点核对无误后直接重贴上一句结果。
-- **说话时平滑压低音量** — 可选开启后台媒体避让，按下即淡出其它 App 音量，松开后柔缓恢复，不干预播放器进度。
 
 ---
 
 ## 交给 AI 当上下文
 
-直接 clone 多半跑不起来，因为默认配置对应的是**我的**机器（macOS 26、局域网 Windows 显卡机、中英混说）。最省事的做法是把仓库整份交给 Claude Code、Codex 或 Cursor：
+> 未来的个人工具不一定是一键安装的成品，而是一份可以交给 AI 的参考上下文。
+
+直接把仓库交给 Claude Code、Codex 或 Cursor，按你的机器一键定制：
 
 ```text
-https://github.com/libin1528/nb-ime 是别人只为自己做的 Mac 语音输入法
-（按住快捷键说话，松开输入）。请先把它 clone 到本地，再按里面的
-docs/setup-with-agent.md 帮我在这台 Mac 上搭一个能用的版本：
-先读它和 README，一次把要问我的问清楚，再替我选一条最省事的路
-（没有显卡机就用 macOS 自带的离线识别），编译、配置、自己验证每一步，
-只有授权和按快捷键这类必须我亲手做的事再交给我。
+https://github.com/libin1528/nb-ime 是一款支持 macOS 与 iPhone 的个人语音输入法，
+具备个人记忆、可自由组合的本地/云端模型与移动端魔法手势。请先 clone 到本地，
+阅读 README.md 与 docs/setup-with-agent.md，一次把要问我的问清楚，再替我选一条
+最省事的路（没有显卡机就用 macOS 26 自带离线识别），编译、配置、自己验证每一步，
+只有授权这类必须我亲手做的事再交给我。
 ```
-
-> 没有显卡机也能用：macOS 26 自带的离线语音识别支持普通话、粤语、英语、日语等语言，[`docs/setup-with-agent.md`](docs/setup-with-agent.md) 写了完整接入方式。
-
-### 推荐阅读顺序（人和 AI 通用）
 
 | 先看 | 内容 |
 |---|---|
-| [`docs/setup-with-agent.md`](docs/setup-with-agent.md) | 给 AI 看的搭建剧本：先问什么、选哪条路、怎么验收、常见坑 |
-| [`docs/`](docs/) | 每一轮迭代的设计决策、A/B 实测数据与根因记录 |
-| [`client-mac/Sources/`](client-mac/Sources/) | 按功能拆分的原生 Swift / AppKit 客户端源码（零依赖） |
-| [`server/`](server/) | 自建识别服务、编码器缓存与本地润色部署脚本 |
+| [`docs/setup-with-agent.md`](docs/setup-with-agent.md) | 给 AI 看的搭建剧本：选型、验收与常见坑 |
+| [`client-mac/Sources/`](client-mac/Sources/) | 按功能拆分的原生 Swift / AppKit macOS 客户端（零依赖） |
+| [`client-ios/`](client-ios/) | 原生 iOS 主 App 与键盘扩展，共享 macOS 11 套纯 Foundation 护栏 |
+| [`tools/ios_sync_server.py`](tools/ios_sync_server.py) | 零依赖局域网 Mac ↔ iPhone 双向记忆与改稿同步服务 |
+| [`server/`](server/) | 自建识别服务、128 窗编码器缓存与本地润色部署脚本 |
 
 ---
 
 ## 工作架构
 
-Mac 客户端负责收音、悬浮预览、本地纠错与焦点校验后的文本输入，经 SSH 隧道连接局域网显卡机上的识别与润色服务。
+Mac 与 iPhone 客户端负责收音、界面动效、确定性护栏与个人记忆，经局域网 / SSH 隧道连接自建识别与润色服务。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="design/readme/arch-zh-dark.png">
-    <img src="design/readme/arch-zh.png" width="840" alt="Mac 客户端经 SSH 隧道连接局域网显卡机，运行 CapsWriter-Offline (Qwen3-ASR) 与 llama.cpp (Qwen3.5-4B)">
+    <img src="design/readme/arch-zh.png" width="840" alt="客户端经 SSH 隧道连接局域网显卡机，运行 CapsWriter-Offline (Qwen3-ASR) 与 llama.cpp (Qwen3.5-4B)">
   </picture>
 </p>
 
@@ -177,19 +155,17 @@ Mac 客户端负责收音、悬浮预览、本地纠错与焦点校验后的文�
 ## 工程细节与踩坑记录
 
 <details>
-<summary><b>代码导览 — 哪些模块值得直接借鉴</b></summary>
+<summary><b>代码导览 — 值得直接借鉴的模块</b></summary>
 
 <br>
 
 | 模块 | 文件 | 亮点 |
 |---|---|---|
-| 悬浮胶囊与五款皮肤 | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | 常驻**小幽灵**伴侣（60 FPS 二次贝塞尔追焦、字头→字尾写字冲刺、高置信度 Electron/Chromium/Flutter 光标定位、远程桌面静默避让与飞行全程鼠标穿透、待机统一离屏半透明与纯图形状态），以及 `NSGlassEffectView`、底层独立 `NSVisualEffectView`、拱形收音光晕与 1px 轮廓 |
-| 全局快捷键 | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) | 基于 `CGEventTap` 同时监听键鼠：单按修饰键、F 键、鼠标侧键（可设两个）；钩子被系统停用后自动重对齐；RustDesk 中单按不透传、组合键完好保留 |
-| 录音与音频前端 | [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | 指定麦克风与插拔/唤醒自动恢复、短按防误报无声、自适应尾音、前导静音裁剪（留 150ms 起音）、+12 dB 软限幅 AGC，本地保留最近 20 段 WAV |
-| 流式预览与编码缓存 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) | 音频单次上传共享给预览与定稿；服务端 128 窗 LRU Mel 缓存让定稿位一致复用预览算过的音频窗 |
-| 个人记忆与界面 | [`MemoryStore.swift`](client-mac/Sources/MemoryStore.swift) · [`WordsPane.swift`](client-mac/Sources/WordsPane.swift) · [`InputContext.swift`](client-mac/Sources/InputContext.swift) · [`Tuning.swift`](client-mac/Sources/Tuning.swift) | 按修改时间热加载 `memory.md`（800 字安全上限、自动提取登记人名/角色）；极简两卡「记忆」页取代旧词库管理；异步抓取当前应用类别与窗口场景 |
-| 确定性护栏与润色 | [`Replace.swift`](client-mac/Sources/Replace.swift) · [`Hotfix.swift`](client-mac/Sources/Hotfix.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) · [`Spelling.swift`](client-mac/Sources/Spelling.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) · [`PolishFidelity.swift`](client-mac/Sources/PolishFidelity.swift) | 最长优先固定替换、声调同音热词纠正、防抄热词表重认、干净短句免润色快路径，以及记忆前缀缓存、同槽位人名白名单与机械保真核验 |
-| 文本投递与取回 | [NativeTextDelivery.swift](client-mac/Sources/NativeTextDelivery.swift) · [History.swift](client-mac/Sources/History.swift) | ClawChat 和 Codex 使用定向系统文字事件，其余支持的本地控件直接替换选区。自动输入保留剪贴板。未发出的原句可在可用编辑器中重新输入，发出后无法确认的原句可从历史复制。 |
+| iPhone 键盘与法术 | [`KeyboardViewController.swift`](client-ios/NBKeyboard/KeyboardViewController.swift) · [`GestureSpell.swift`](client-ios/Shared/GestureSpell.swift) · [`KeyboardSkin.swift`](client-ios/Shared/KeyboardSkin.swift) · [`NBLearningStore.swift`](client-ios/Shared/NBLearningStore.swift) | 0 ms 热待机 `WKWebView` 收音、9 大几何手势与哑火动效、GPU `CAEmitterLayer` 艾泽拉斯皮肤与改稿学习闭环 |
+| macOS 悬浮胶囊与皮肤 | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | 60 FPS 二次贝塞尔追焦**小幽灵**伴侣、`NSGlassEffectView`、独立磨砂层与声控光晕 |
+| 全局快捷键与音频 | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) · [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | `CGEventTap` 键鼠触发、插拔恢复、自适应尾音、150 ms 起音裁剪与 +12 dB 软限幅 AGC |
+| 记忆与确定性护栏 | [`MemoryStore.swift`](client-mac/Sources/MemoryStore.swift) · [`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) · [`PolishFidelity.swift`](client-mac/Sources/PolishFidelity.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) | 热加载 `memory.md`、跨平台确定性改稿解析、前缀缓存润色与机械保真校验 |
+| 流式缓存与文本投递 | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) · [`NativeTextDelivery.swift`](client-mac/Sources/NativeTextDelivery.swift) | 预览与定稿单次上传共享、128 窗 LRU Mel 缓存与保留剪贴板的焦点核验投递 |
 
 </details>
 
@@ -198,14 +174,12 @@ Mac 客户端负责收音、悬浮预览、本地纠错与焦点校验后的文�
 
 <br>
 
-- **静音或弱音会让模型抄热词表**：需检测可疑热词串并去掉热词重认一次；重认仍空或可疑时直接停手，不回退脏结果。
-- **“识别变差”八成是收音增益问题**：无线麦增益从 -47 dB 调到 -30 dB 后错字基本消失；纯静音绝不发送，短按误触（< 1.5 秒）静默收起不弹窗打扰。
-- **`AVAudioEngine` 设备绑定坑**：切设备或休眠唤醒后必须重建引擎；tap 必须用麦克风自己的 `inputFormat`；停止时先停引擎再拆 tap，反过来必崩。
-- **快捷键与辅助功能权限**：`NSEvent` 收不到单按修饰键，必须用 `CGEventTap`；在 `client-mac/sign-identity.local` 填入固定证书名签名，重编才不会丢辅助功能授权。
+- **静音或弱音会让模型抄热词表**：检测可疑热词串并去掉热词重认一次；重认仍空或可疑时直接停手，不回退脏结果。
+- **“识别变差”八成是收音增益问题**：无线麦增益从 -47 dB 调到 -30 dB 后错字基本消失；纯静音绝不发送，短按误触（< 1.5 秒）静默收起。
+- **`AVAudioEngine` 设备绑定坑**：切设备或休眠唤醒后必须重建引擎；tap 必须用麦克风自己的 `inputFormat`；停止时先停引擎再拆 tap。
 - **Qwen3-ASR `temperature = 0.0` 实测**：清理孤儿进程后无死循环，20 段真实录音 × 2 轮一致率从 85% 升至 100%，最大延迟从 1.92 秒降至 1.70 秒。
 - **小模型润色别只靠提示词**：输出端必须做机械护栏（防补字、防丢热词/人称、防过度删减或超时），干净短句直接跳过模型最快最稳。
-- **Vulkan 推测解码反慢**：RX 6700 XT 上对 Qwen3.5-4B 开无草稿 `ngram` 推测解码在补逗号时接受率仅 18%，反而比标准解码慢。
-- **Windows 服务端三坑**：`llama.cpp` 必加 `--no-mmap`（内存从 5.7 GB 降到 834 MB）；`schtasks /end` 会留下占显存的孤儿子进程，重启前须清干净；计划任务优先级需从 7 提到 2。
+- **Windows 服务端两坑**：`llama.cpp` 必加 `--no-mmap`（内存从 5.7 GB 降到 834 MB）；`schtasks /end` 会留下占显存的孤儿子进程，重启前须清干净。
 
 </details>
 
@@ -214,29 +188,29 @@ Mac 客户端负责收音、悬浮预览、本地纠错与焦点校验后的文�
 
 <br>
 
-**编译客户端（需要 macOS 26 与 Xcode 命令行工具）**
+**编译 macOS 客户端（macOS 26 + Xcode 命令行工具）**
 
 ```bash
 cd client-mac && ./build.sh
 ```
 
-自动编译、签名、安装到 `~/Applications/NB 输入法.app` 并启动（`--no-run` 只装不启动，`--icon` 重画图标）。
+**编译 iPhone 客户端（iOS 17+ & Xcode）**
+
+```bash
+python3 client-ios/generate_project.py
+open client-ios/NBIME.xcodeproj
+```
+
+选择个人 Apple Development 团队即可安装到真机；在 Mac 上运行 `python3 tools/ios_sync_server.py --port 16119` 开启局域网双向记忆同步。
 
 **服务端（可选局域网显卡机）**：见 [`server/README.md`](server/README.md)。
 
-**本地数据**：全部保存在本机 `~/Library/Application Support/NBIME/`（`memory.md`、`config.json`、`hotwords.txt`、`history.json`、`recordings/`、`edits/edits.jsonl`、`tuning.md`），日志在 `~/Library/Logs/NBIME.log`。
-
-**常用自测命令**
+**本地数据**：全部保存在本机 `~/Library/Application Support/NBIME/` 与 `~/Library/Logs/NBIME.log`。
 
 ```bash
-# 在有麦克风的测试机连续计数 20 轮，可在轮次之间实际切换设备或睡眠唤醒
-NBIME --mic-test --rounds 20
-
-# 按实时节奏回放音频并对比预览开关
-NBIME --test-file clip.wav --preview on
-
-# 用本机真实改字录音跑一致率、字错率与延迟回归
-python3 tools/eval_edits.py --limit 20 --runs 2
+NBIME --mic-test --rounds 20                   # 麦克风帧率与唤醒恢复测试
+NBIME --test-file clip.wav --preview on        # 按实时节奏回放音频对比预览
+python3 tools/eval_edits.py --limit 20 --runs 2 # 一致率、字错率与延迟回归
 ```
 
 *这是个人工具，不接需求也不承诺长期维护。建议直接 fork，或交给你的 AI 按自己习惯重写一份。*
