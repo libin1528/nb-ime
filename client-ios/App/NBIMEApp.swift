@@ -221,6 +221,7 @@ final class NBAppModel: ObservableObject {
 
     private let probeASR = NBASRClient()
     private var probeGeneration: Int = 0
+    private var probeReleaseWork: DispatchWorkItem?
     private var alternateOK: Bool?
     private var probeStart: TimeInterval = 0
     private var openMs = -1
@@ -289,6 +290,37 @@ final class NBAppModel: ObservableObject {
         }
     }
 
+    /// 退到后台或无需继续探测时，立即断开主 App 的探活连接和 SSH 隧道，避免后台耗电。
+    func stopProbing() {
+        probeGeneration += 1
+        probeReleaseWork?.cancel()
+        probeReleaseWork = nil
+        probeASR.stop()
+        if config.usesSSH { NBRemote.shared.reset() }
+        isProbing = false
+    }
+
+    private func scheduleProbeRelease(for gen: Int, after seconds: TimeInterval) {
+        probeReleaseWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.probeGeneration == gen else { return }
+            self.probeReleaseWork = nil
+            self.probeASR.stop()
+            if self.config.usesSSH { NBRemote.shared.reset() }
+            self.isProbing = false
+        }
+        probeReleaseWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    private func finishProbeIfReady(for gen: Int) {
+        guard probeGeneration == gen else { return }
+        let needAlternate = config.usesSSH
+        if asrLatencyMs != nil && polishOK != nil && (!needAlternate || alternateOK != nil) {
+            scheduleProbeRelease(for: gen, after: 1.0)
+        }
+    }
+
     func probeServices() {
         probeGeneration += 1
         let gen = probeGeneration
@@ -300,6 +332,8 @@ final class NBAppModel: ObservableObject {
         polishOK = nil
 
         alternateOK = nil
+        probeReleaseWork?.cancel()
+        probeReleaseWork = nil
         probeASR.stop()
         probeASR.onUnavailable = { [weak self] in
             guard let self, self.probeGeneration == gen else { return }
@@ -307,6 +341,8 @@ final class NBAppModel: ObservableObject {
             self.polishOK = false
             self.isProbing = false
             self.recordProbe()
+            // 主 App 探测失败后立刻释放底层连接，不再后台循环重连
+            self.scheduleProbeRelease(for: gen, after: 0.2)
         }
         probeASR.onOpen = { [weak self] in
             guard let self, self.probeGeneration == gen, self.config.connectionKey == key else { return }
@@ -316,6 +352,7 @@ final class NBAppModel: ObservableObject {
                 guard let self, self.probeGeneration == gen else { return }
                 self.asrLatencyMs = ms.map { Int($0.rounded()) }
                 self.recordProbe()
+                self.finishProbeIfReady(for: gen)
             }
             if self.config.usesSSH {
                 var alternate = self.config
@@ -324,6 +361,7 @@ final class NBAppModel: ObservableObject {
                     guard let self, self.probeGeneration == gen, self.config.connectionKey == key else { return }
                     self.alternateOK = ok
                     self.recordProbe()
+                    self.finishProbeIfReady(for: gen)
                 }
             }
             NBPolishClient.shared.ping(config: self.config) { [weak self] ok in
@@ -331,11 +369,14 @@ final class NBAppModel: ObservableObject {
                 self.polishOK = ok
                 self.isProbing = false
                 self.recordProbe()
+                self.finishProbeIfReady(for: gen)
             }
         }
         probeStart = ProcessInfo.processInfo.systemUptime
         openMs = -1
         probeASR.connect(config)
+        // 最长保留 15 秒兜底释放，防止慢网或无响应时长期占用 SSH 隧道
+        scheduleProbeRelease(for: gen, after: 15.0)
     }
 
     // Only service readiness and timestamps. Never write transcripts, addresses or credentials.
@@ -459,6 +500,8 @@ struct NBRootView: View {
                 model.refreshLocalState()
                 model.pushFeedbackToMac()
                 if !model.isProbing && (!model.asrConnected || model.polishOK != true) { model.probeServices() }
+            } else if phase == .background {
+                model.stopProbing()
             }
         }
     }
@@ -1556,6 +1599,7 @@ private struct SettingsNavRow: View {
 private struct NBSkinCenterView: View {
     @ObservedObject var model: NBAppModel
     @Environment(\.colorScheme) private var colorScheme
+    @GestureState private var pressingFish = false
     @GestureState private var pressingDragon = false
     @State private var previewListening = false
 
@@ -1602,7 +1646,7 @@ private struct NBSkinCenterView: View {
                     .buttonStyle(.plain)
                 }
 
-                Text("按住小龙可以预览它的反应。选择皮肤后，下次打开 NB 键盘时生效。")
+                Text("按住小鱼人或小龙可以预览它们的反应。选择皮肤后，下次打开 NB 键盘时生效。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
@@ -1638,61 +1682,9 @@ private struct NBSkinCenterView: View {
             }
 
         case .azeroth:
-            let dark = colorScheme == .dark
-            ZStack {
-                LinearGradient(
-                    colors: dark
-                        ? [Color(red: 0.08, green: 0.07, blue: 0.14), Color(red: 0.13, green: 0.10, blue: 0.22)]
-                        : [Color(red: 0.992, green: 0.976, blue: 0.938), Color(red: 0.925, green: 0.885, blue: 0.802)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-
-                // 暴风城/达拉然柔焦秘能光晕 + 悬浮魔法光尘预览（无生硬几何线框）
-                ZStack {
-                    Ellipse()
-                        .fill(
-                            RadialGradient(
-                                colors: dark
-                                    ? [Color(red: 0.56, green: 0.28, blue: 0.98).opacity(0.50), Color(red: 0.20, green: 0.64, blue: 0.98).opacity(0.22), Color.clear]
-                                    : [Color(red: 0.98, green: 0.80, blue: 0.30).opacity(0.45), Color(red: 0.22, green: 0.56, blue: 0.96).opacity(0.20), Color.clear],
-                                center: .center,
-                                startRadius: 4,
-                                endRadius: 64
-                            )
-                        )
-                        .frame(width: 150, height: 84)
-
-                    // 悬浮光尘粒子
-                    ForEach(Array([
-                        (CGFloat(-44), CGFloat(-18), CGFloat(4.5), true),
-                        (CGFloat(-26), CGFloat(14), CGFloat(3.5), false),
-                        (CGFloat(-12), CGFloat(-24), CGFloat(3.0), true),
-                        (CGFloat(18), CGFloat(-20), CGFloat(5.0), false),
-                        (CGFloat(36), CGFloat(10), CGFloat(4.0), true),
-                        (CGFloat(48), CGFloat(-12), CGFloat(3.0), false),
-                        (CGFloat(6), CGFloat(22), CGFloat(3.5), true)
-                    ].enumerated()), id: \.offset) { _, pt in
-                        Circle()
-                            .fill(pt.3
-                                  ? (dark ? Color(red: 0.48, green: 0.86, blue: 1.0) : Color(red: 0.90, green: 0.68, blue: 0.16))
-                                  : (dark ? Color(red: 0.98, green: 0.84, blue: 0.44) : Color(red: 0.20, green: 0.56, blue: 0.96)))
-                            .frame(width: pt.2, height: pt.2)
-                            .blur(radius: 0.8)
-                            .offset(x: pt.0, y: pt.1)
-                            .opacity(0.82)
-                    }
-                }
-
-                Text("按住吟唱")
-                    .font(.system(size: 13, weight: .medium))
-                    .tracking(1.6)
-                    .foregroundStyle(
-                        dark
-                            ? Color(red: 0.96, green: 0.87, blue: 0.62).opacity(0.94)
-                            : Color(red: 0.30, green: 0.22, blue: 0.11).opacity(0.88)
-                    )
-            }
+            NBMurlocPreview(listening: pressingFish)
+                .simultaneousGesture(LongPressGesture(minimumDuration: 30, maximumDistance: 24)
+                    .updating($pressingFish) { value, state, _ in state = value })
 
         case .jellyDragon:
             ZStack {
@@ -1710,6 +1702,20 @@ private struct NBSkinCenterView: View {
                 previewListening = true
             }
         }
+    }
+}
+
+private struct NBMurlocPreview: UIViewRepresentable {
+    let listening: Bool
+
+    func makeUIView(context: Context) -> NBMurlocView {
+        let fish = NBMurlocView()
+        fish.show(true)
+        return fish
+    }
+
+    func updateUIView(_ fish: NBMurlocView, context: Context) {
+        fish.setMood(listening ? .listening : .resting)
     }
 }
 

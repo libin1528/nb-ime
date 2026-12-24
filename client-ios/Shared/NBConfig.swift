@@ -77,7 +77,7 @@ enum NBPolishLevel: String, CaseIterable, Codable {
     }
 }
 
-/// 键盘主题皮肤（默认虹彩极简 / 魔兽世界 · 艾泽拉斯奥术 / 绒云粉龙 · 梦境）
+/// 键盘主题皮肤（默认虹彩极简 / 魔兽世界 · 毛绒鱼人 / 绒云粉龙 · 梦境）
 enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
     case `default`
     case azeroth
@@ -88,7 +88,7 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
     var title: String {
         switch self {
         case .default: return "虹彩极简"
-        case .azeroth: return "艾泽拉斯 · 奥术"
+        case .azeroth: return "魔兽世界 · 毛绒鱼人"
         case .jellyDragon: return "绒云粉龙 · 梦境"
         }
     }
@@ -96,7 +96,7 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
     var subtitle: String {
         switch self {
         case .default: return "通透原生质感 · 七彩光学呼吸"
-        case .azeroth: return "魔兽世界主题 · 达拉然法阵与奥术施法"
+        case .azeroth: return "按住说话，小鱼人会歪头听你说"
         case .jellyDragon: return "按住说话，发呆的小龙会抬头看你"
         }
     }
@@ -519,7 +519,10 @@ enum NBHistoryStore {
         return items
     }
 
-    static func append(
+    // Dictation and full-text edits share the same read/modify/write queue.
+    private static let writer = DispatchQueue(label: "nb.history.write", qos: .utility)
+
+    static func enqueueAppend(
         raw: String,
         final: String,
         providerTag: String,
@@ -532,27 +535,16 @@ enum NBHistoryStore {
     ) {
         let trimmed = final.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var items = load()
-        items.insert(
-            NBHistoryItem(
-                id: UUID(),
-                date: Date(),
-                raw: raw,
-                final: trimmed,
-                providerTag: providerTag,
-                note: note,
-                tailMs: tailMs,
-                serverMs: serverMs,
-                asrMs: asrMs,
-                polishMs: polishMs,
-                totalMs: totalMs
-            ),
-            at: 0
+        let item = NBHistoryItem(
+            id: UUID(), date: Date(), raw: raw, final: trimmed,
+            providerTag: providerTag, note: note, tailMs: tailMs,
+            serverMs: serverMs, asrMs: asrMs, polishMs: polishMs, totalMs: totalMs
         )
-        if items.count > maxItems {
-            items = Array(items.prefix(maxItems))
+        writer.async {
+            var items = load()
+            items.insert(item, at: 0)
+            save(Array(items.prefix(maxItems)))
         }
-        save(items)
     }
 
     static func clear() {

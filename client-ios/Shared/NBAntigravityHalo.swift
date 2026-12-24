@@ -84,11 +84,6 @@ struct NBAntigravityHalo {
     private static let violet = glow(0x9E7BFF)
     private static let indigo = glow(0x6366F1)
     private static let magenta = glow(0xC084FC)
-    // 艾泽拉斯 · 奥术主题专属光谱
-    private static let arcaneBlue = glow(0x38BDF8)
-    private static let dalaranPurple = glow(0x9333EA)
-    private static let holyGold = glow(0xF5C451)
-    private static let felGreen = glow(0x22C55E)
     // 绒云粉龙 · 梦境专属奶霜粉彩光谱（Jellycat 玫瑰龙 / 晴空龙灵感）
     private static let roseMilk = glow(0xFF9EC4)
     private static let peachFluff = glow(0xFFC8B4)
@@ -144,27 +139,6 @@ struct NBAntigravityHalo {
                 light(Self.peachFluff, -0.05, lift * 0.85, 0.22 + 0.12 * peak, 0.48 + 0.14 * peak, 0.14 + 0.68 * peak)
                 light(Self.roseGoldDust, 0.05, lift * 0.90, 0.18 + 0.10 * span, 0.42 + 0.12 * span, 0.12 + 0.62 * peak)
                 light(Self.babySky, 0.0, 0.05, 0.24 + 0.10 * press, 0.46 + 0.12 * press, 0.08 + 0.32 * press)
-            }
-            return
-        }
-
-        if skin == .azeroth {
-            let lift = -0.18 * rise
-            if editing {
-                // 艾泽拉斯改稿（奥术重铸）：邪能翠绿 + 暗影秘紫
-                for side: CGFloat in [-1, 1] {
-                    light(Self.dalaranPurple, side * (0.14 + 0.16 * edge), 0.05, 0.36 + 0.14 * edge, 0.70 + 0.16 * edge, 0.12 + 0.62 * wings)
-                }
-                light(Self.felGreen, 0.0, lift * 0.9, 0.24 + 0.12 * peak, 0.52 + 0.16 * peak, 0.14 + 0.76 * peak)
-                light(Self.holyGold, 0.04, lift * 0.6, 0.14 + 0.08 * span, 0.34 + 0.10 * span, 0.08 + 0.42 * shoulders)
-            } else {
-                // 艾泽拉斯吟唱（奥术洪流）：达拉然秘紫 + 冰霜奥术蓝 + 圣光鎏金核心
-                for side: CGFloat in [-1, 1] {
-                    light(Self.dalaranPurple, side * (0.15 + 0.18 * edge), 0.06, 0.40 + 0.14 * edge, 0.74 + 0.18 * edge, 0.12 + 0.64 * wings)
-                    light(Self.arcaneBlue, side * (0.07 + 0.12 * span), -0.02, 0.26 + 0.10 * span, 0.54 + 0.14 * span, 0.10 + 0.54 * shoulders)
-                }
-                light(Self.holyGold, 0.0, lift * 0.95, 0.16 + 0.11 * peak, 0.42 + 0.14 * peak, 0.10 + 0.72 * peak)
-                light(Self.violet, 0.0, 0.04, 0.24 + 0.10 * press, 0.46 + 0.12 * press, 0.12 + 0.44 * press)
             }
             return
         }
@@ -257,14 +231,22 @@ final class NBAntigravityHaloView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func setMode(_ newMode: Mode) {
-        mode = newMode
-        if newMode != .idle || !gestureTrail.isEmpty || activeSpell != nil {
+        // Keep gesture trails, but let the fish and voice meter handle recording feedback.
+        mode = skin == .azeroth ? .idle : newMode
+        if mode != .idle || !gestureTrail.isEmpty || activeSpell != nil {
             startAnimating()
         }
     }
 
     /// 触发手势专属施法光效（含施法失败哑火冒烟，结束后自动归零休眠）
     func triggerSpell(_ kind: SpellKind, at normalizedOrigin: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
+        // Keep the finger trail and failure feedback. The pet replaces the full-panel wave.
+        if skin == .azeroth {
+            switch kind {
+            case .deleteAll, .undo, .send, .pasteText: return
+            default: break
+            }
+        }
         let dur: TimeInterval
         switch kind {
         case .fizzle: dur = 0.58
@@ -343,7 +325,9 @@ final class NBAntigravityHaloView: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let dark = traitCollection.userInterfaceStyle == .dark
-        halo.draw(ctx, in: rect, dark: dark, cancelling: mode == .cancelling, editing: isEditingTone, skin: skin, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        if skin != .azeroth {
+            halo.draw(ctx, in: rect, dark: dark, cancelling: mode == .cancelling, editing: isEditingTone, skin: skin, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        }
         drawGestureTrail(ctx, dark: dark)
         if let spell = activeSpell {
             drawSpell(spell, in: ctx, rect: rect, dark: dark)

@@ -10,11 +10,15 @@
 		A10000000000000000000001 = {isa = PBXBuildFile; productRef = A20000000000000000000001; };
 		A10000000000000000000002 = {isa = PBXBuildFile; productRef = A20000000000000000000002; };
 		A10000000000000000000003 = {isa = PBXBuildFile; fileRef = A30000000000000000000001; };
+		A10000000000000000000009 = {isa = PBXBuildFile; fileRef = A30000000000000000000004; };
 		A10000000000000000000004 = {isa = PBXBuildFile; fileRef = A30000000000000000000001; };
+		A1000000000000000000000A = {isa = PBXBuildFile; fileRef = A30000000000000000000004; };
 		A10000000000000000000005 = {isa = PBXBuildFile; fileRef = A30000000000000000000002; };
 		A10000000000000000000007 = {isa = PBXBuildFile; fileRef = A30000000000000000000003; };
+		A1000000000000000000000B = {isa = PBXBuildFile; fileRef = A30000000000000000000005; };
 		A10000000000000000000006 = {isa = PBXBuildFile; fileRef = A30000000000000000000002; };
 		A10000000000000000000008 = {isa = PBXBuildFile; fileRef = A30000000000000000000003; };
+		A1000000000000000000000C = {isa = PBXBuildFile; fileRef = A30000000000000000000005; };
 		B00100010000000000000001 /* NBIMEApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010000000000000001 /* NBIMEApp.swift */; };
 		B00100020000000000000001 /* NBConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100020000000000000001 /* NBConfig.swift */; };
 		B00100030000000000000001 /* NBTextPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100030000000000000001 /* NBTextPipeline.swift */; };
@@ -80,8 +84,10 @@
 
 /* Begin PBXFileReference section */
 		A30000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = folder; path = RoseDragon; sourceTree = "<group>"; };
+		A30000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = folder; path = Murloc; sourceTree = "<group>"; };
 		A30000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBRemote.swift; sourceTree = "<group>"; };
 		A30000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBRoseArt.swift; sourceTree = "<group>"; };
+		A30000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBMurlocView.swift; sourceTree = "<group>"; };
 		P00100010000000000000001 /* NBIME.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NBIME.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		P00200010000000000000001 /* NBIMEKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NBIMEKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 
@@ -140,8 +146,10 @@
 			isa = PBXGroup;
 			children = (
 				A30000000000000000000001,
+				A30000000000000000000004,
 				A30000000000000000000002,
 				A30000000000000000000003,
+				A30000000000000000000005,
 				G00100020000000000000001 /* App */,
 				G00100030000000000000001 /* Keyboard */,
 				G00100040000000000000001 /* Shared */,
@@ -301,6 +309,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000003,
+				A10000000000000000000009,
 				B00100060000000000000001 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -310,6 +319,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000004,
+				A1000000000000000000000A,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -322,6 +332,7 @@
 			files = (
 				A10000000000000000000005,
 				A10000000000000000000007,
+				A1000000000000000000000B,
 				B00100010000000000000001 /* NBIMEApp.swift in Sources */,
 				B00100020000000000000001 /* NBConfig.swift in Sources */,
 				B00100030000000000000001 /* NBTextPipeline.swift in Sources */,
@@ -347,6 +358,7 @@
 			files = (
 				A10000000000000000000006,
 				A10000000000000000000008,
+				A1000000000000000000000C,
 				B00200010000000000000001 /* KeyboardViewController.swift in Sources */,
 				B00200020000000000000001 /* WebAudioBridge.swift in Sources */,
 				B00200070000000000000001 /* NBCanvasGesture.swift in Sources */,
