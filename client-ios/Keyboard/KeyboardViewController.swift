@@ -1249,7 +1249,7 @@ final class KeyboardViewController: UIInputViewController {
                         totalMs: totalMs
                     )
                     if self.config.haptics { self.impactMedium.impactOccurred() }
-                    self.setPreview("\(totalMs)ms · 已改稿", isMuted: false)
+                    self.setPreview("", isMuted: true)
                     self.flashCanvasFeedback("已改稿 · 右滑可还原", icon: "checkmark")
                 } else {
                     self.setPreview(note, isMuted: true)
@@ -1291,7 +1291,7 @@ final class KeyboardViewController: UIInputViewController {
                         totalMs: totalMs
                     )
                     if self.config.haptics { self.impactSoft.impactOccurred() }
-                    self.setPreview("\(totalMs)ms · \(final)", isMuted: false)
+                    self.setPreview("", isMuted: true)
                 } else {
                     self.setPreview("", isMuted: true)
                 }
