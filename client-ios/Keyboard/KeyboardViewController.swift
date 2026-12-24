@@ -57,6 +57,7 @@ final class KeyboardViewController: UIInputViewController {
 
     // UI 元素
     private let azerothBackdrop = NBAzerothBackdropView()
+    private let jellyDragonBackdrop = NBJellyDragonBackdropView()
     private let haloView = NBAntigravityHaloView()
     private let modeChipButton = NBModeChipButton()
     private let previewLabel = UILabel()
@@ -157,6 +158,11 @@ final class KeyboardViewController: UIInputViewController {
         azerothBackdrop.isUserInteractionEnabled = false
         azerothBackdrop.isHidden = true
         view.addSubview(azerothBackdrop)
+
+        jellyDragonBackdrop.translatesAutoresizingMaskIntoConstraints = false
+        jellyDragonBackdrop.isUserInteractionEnabled = false
+        jellyDragonBackdrop.isHidden = true
+        view.addSubview(jellyDragonBackdrop)
 
         haloView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(haloView)
@@ -292,6 +298,11 @@ final class KeyboardViewController: UIInputViewController {
             azerothBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             azerothBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
+            jellyDragonBackdrop.topAnchor.constraint(equalTo: view.topAnchor),
+            jellyDragonBackdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            jellyDragonBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            jellyDragonBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
             haloView.topAnchor.constraint(equalTo: view.topAnchor),
             haloView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             haloView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -341,11 +352,12 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func applySkin(_ skin: NBKeyboardSkin) {
-        let isWoW = (skin == .azeroth)
         let dark = traitCollection.userInterfaceStyle == .dark
         overrideUserInterfaceStyle = .unspecified
-        azerothBackdrop.isHidden = !isWoW
+        azerothBackdrop.isHidden = (skin != .azeroth)
         azerothBackdrop.setNeedsDisplay()
+        jellyDragonBackdrop.isHidden = (skin != .jellyDragon)
+        jellyDragonBackdrop.setNeedsDisplay()
         haloView.skin = skin
         invitePromptView.setSkin(skin)
         modeChipButton.skin = skin
@@ -357,7 +369,8 @@ final class KeyboardViewController: UIInputViewController {
         editButton.skin = skin
         returnButton.skin = skin
 
-        if isWoW {
+        switch skin {
+        case .azeroth:
             let ink = dark
                 ? UIColor(red: 0.97, green: 0.92, blue: 0.78, alpha: 0.96)
                 : UIColor(red: 0.20, green: 0.15, blue: 0.10, alpha: 0.94)
@@ -367,7 +380,17 @@ final class KeyboardViewController: UIInputViewController {
             for btn in punctButtons { btn.setTitleColor(ink, for: .normal) }
             spaceButton.setTitleColor(subInk, for: .normal)
             previewLabel.textColor = ink
-        } else {
+        case .jellyDragon:
+            let ink = dark
+                ? UIColor(red: 0.99, green: 0.92, blue: 0.95, alpha: 0.95)
+                : UIColor(red: 0.36, green: 0.20, blue: 0.27, alpha: 0.92)
+            let subInk = dark
+                ? UIColor(red: 0.96, green: 0.84, blue: 0.90, alpha: 0.80)
+                : UIColor(red: 0.50, green: 0.32, blue: 0.40, alpha: 0.82)
+            for btn in punctButtons { btn.setTitleColor(ink, for: .normal) }
+            spaceButton.setTitleColor(subInk, for: .normal)
+            previewLabel.textColor = ink
+        case .default:
             for btn in punctButtons { btn.setTitleColor(.label, for: .normal) }
             spaceButton.setTitleColor(.secondaryLabel, for: .normal)
             previewLabel.textColor = .secondaryLabel
@@ -811,8 +834,9 @@ final class KeyboardViewController: UIInputViewController {
 
     private func setPreview(_ text: String, isMuted: Bool = false) {
         previewLabel.text = text
-        if config.activeSkin == .azeroth {
-            let dark = traitCollection.userInterfaceStyle == .dark
+        let dark = traitCollection.userInterfaceStyle == .dark
+        switch config.activeSkin {
+        case .azeroth:
             if dark {
                 previewLabel.textColor = isMuted
                     ? UIColor(red: 0.84, green: 0.78, blue: 0.66, alpha: 0.68)
@@ -822,7 +846,17 @@ final class KeyboardViewController: UIInputViewController {
                     ? UIColor(red: 0.42, green: 0.33, blue: 0.22, alpha: 0.72)
                     : UIColor(red: 0.18, green: 0.13, blue: 0.08, alpha: 0.94)
             }
-        } else {
+        case .jellyDragon:
+            if dark {
+                previewLabel.textColor = isMuted
+                    ? UIColor(red: 0.95, green: 0.82, blue: 0.88, alpha: 0.66)
+                    : UIColor(red: 0.99, green: 0.93, blue: 0.96, alpha: 0.95)
+            } else {
+                previewLabel.textColor = isMuted
+                    ? UIColor(red: 0.56, green: 0.38, blue: 0.46, alpha: 0.72)
+                    : UIColor(red: 0.34, green: 0.19, blue: 0.26, alpha: 0.92)
+            }
+        case .default:
             previewLabel.textColor = isMuted ? .tertiaryLabel : .label
         }
     }
@@ -1273,10 +1307,20 @@ final class KeyboardViewController: UIInputViewController {
                     alpha: 0.92
                 )
             } else {
+                let dark = traitCollection.userInterfaceStyle == .dark
+                let listenColor: UIColor
+                switch config.activeSkin {
+                case .azeroth:
+                    listenColor = dark ? UIColor(red: 0.90, green: 0.84, blue: 0.70, alpha: 0.78) : UIColor(red: 0.40, green: 0.30, blue: 0.16, alpha: 0.78)
+                case .jellyDragon:
+                    listenColor = dark ? UIColor(red: 0.98, green: 0.84, blue: 0.90, alpha: 0.82) : UIColor(red: 0.52, green: 0.30, blue: 0.40, alpha: 0.78)
+                case .default:
+                    listenColor = .secondaryLabel
+                }
                 invitePromptView.showStatus(
                     "上滑取消",
                     icon: nil,
-                    color: config.activeSkin == .azeroth ? UIColor(red: 0.90, green: 0.84, blue: 0.70, alpha: 0.78) : .secondaryLabel,
+                    color: listenColor,
                     alpha: 0.72
                 )
             }
@@ -1285,26 +1329,38 @@ final class KeyboardViewController: UIInputViewController {
             invitePromptView.showStatus("松手取消", icon: nil, color: .systemRed, alpha: 1.0)
         case .processing:
             haloView.setMode(.processing)
-            let isWoW = (config.activeSkin == .azeroth)
+            let skin = config.activeSkin
             let dark = traitCollection.userInterfaceStyle == .dark
             if case .editAll = recordingIntent {
-                invitePromptView.showStatus(
-                    isWoW ? "奥术重铸中…" : "改稿中…",
-                    icon: "wand.and.stars",
-                    color: isWoW
-                        ? (dark ? UIColor(red: 0.34, green: 0.88, blue: 0.56, alpha: 1.0) : UIColor(red: 0.10, green: 0.54, blue: 0.32, alpha: 1.0))
-                        : UIColor(red: 0.43, green: 0.37, blue: 0.96, alpha: 1.0),
-                    alpha: 0.92
-                )
+                let editText: String
+                let editColor: UIColor
+                switch skin {
+                case .azeroth:
+                    editText = "奥术重铸中…"
+                    editColor = dark ? UIColor(red: 0.34, green: 0.88, blue: 0.56, alpha: 1.0) : UIColor(red: 0.10, green: 0.54, blue: 0.32, alpha: 1.0)
+                case .jellyDragon:
+                    editText = "星绒改稿中…"
+                    editColor = dark ? UIColor(red: 0.98, green: 0.70, blue: 0.86, alpha: 1.0) : UIColor(red: 0.78, green: 0.34, blue: 0.56, alpha: 1.0)
+                case .default:
+                    editText = "改稿中…"
+                    editColor = UIColor(red: 0.43, green: 0.37, blue: 0.96, alpha: 1.0)
+                }
+                invitePromptView.showStatus(editText, icon: "wand.and.stars", color: editColor, alpha: 0.92)
             } else {
-                invitePromptView.showStatus(
-                    isWoW ? "法术引导中…" : "整理中…",
-                    icon: nil,
-                    color: isWoW
-                        ? (dark ? UIColor(red: 0.95, green: 0.82, blue: 0.46, alpha: 0.92) : UIColor(red: 0.52, green: 0.36, blue: 0.10, alpha: 0.92))
-                        : .secondaryLabel,
-                    alpha: 0.88
-                )
+                let procText: String
+                let procColor: UIColor
+                switch skin {
+                case .azeroth:
+                    procText = "法术引导中…"
+                    procColor = dark ? UIColor(red: 0.95, green: 0.82, blue: 0.46, alpha: 0.92) : UIColor(red: 0.52, green: 0.36, blue: 0.10, alpha: 0.92)
+                case .jellyDragon:
+                    procText = "绒云整理中…"
+                    procColor = dark ? UIColor(red: 0.98, green: 0.82, blue: 0.88, alpha: 0.92) : UIColor(red: 0.58, green: 0.32, blue: 0.44, alpha: 0.90)
+                case .default:
+                    procText = "整理中…"
+                    procColor = .secondaryLabel
+                }
+                invitePromptView.showStatus(procText, icon: nil, color: procColor, alpha: 0.88)
             }
         }
     }
@@ -1437,6 +1493,90 @@ private final class NBAzerothBackdropView: UIView {
     }
 }
 
+/// 绒云粉龙 · 梦境半透毛绒背景（Jellycat 玫瑰龙 / 晴空龙灵感，不画具象龙，重在半透奶霜粉 + 蓬松云雾 + 玫瑰金丝绒光感）
+private final class NBJellyDragonBackdropView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        contentScaleFactor = UIScreen.main.scale
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+
+        // 1. 偏透明的奶霜淡粉底雾（刻意保留半透呼吸感，让系统键盘毛玻璃自然透出）
+        let veilColors: CFArray = dark
+            ? [
+                UIColor(red: 0.21, green: 0.13, blue: 0.19, alpha: 0.78).cgColor,
+                UIColor(red: 0.14, green: 0.09, blue: 0.14, alpha: 0.82).cgColor,
+                UIColor(red: 0.10, green: 0.065, blue: 0.11, alpha: 0.86).cgColor
+            ] as CFArray
+            : [
+                UIColor(red: 1.00, green: 0.955, blue: 0.972, alpha: 0.68).cgColor, // 中心奶霜白粉
+                UIColor(red: 0.996, green: 0.898, blue: 0.936, alpha: 0.62).cgColor, // 玫瑰奶昔淡粉
+                UIColor(red: 0.968, green: 0.848, blue: 0.908, alpha: 0.70).cgColor  // 柔焦粉紫边缘
+            ] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: veilColors, locations: [0.0, 0.58, 1.0]) {
+            let center = CGPoint(x: rect.midX, y: rect.height * 0.42)
+            ctx.drawRadialGradient(grad, startCenter: center, startRadius: 12, endCenter: center, endRadius: max(rect.width, rect.height) * 0.74, options: [.drawsAfterEndLocation])
+        }
+
+        // 2. 四角蓬松云朵柔雾团（营造毛茸茸软绵绵的粉彩梦境空气感）
+        func cloudPuff(cx: CGFloat, cy: CGFloat, rx: CGFloat, ry: CGFloat, color: UIColor) {
+            let stops = [
+                color.cgColor,
+                color.withAlphaComponent(color.cgColor.alpha * 0.45).cgColor,
+                UIColor.clear.cgColor
+            ] as CFArray
+            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: stops, locations: [0, 0.48, 1]) else { return }
+            ctx.saveGState()
+            ctx.translateBy(x: cx, y: cy)
+            ctx.scaleBy(x: rx, y: ry)
+            ctx.drawRadialGradient(g, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: 1, options: [])
+            ctx.restoreGState()
+        }
+
+        if dark {
+            cloudPuff(cx: rect.width * 0.16, cy: rect.height * 0.24, rx: rect.width * 0.34, ry: rect.height * 0.38, color: UIColor(red: 1.00, green: 0.64, blue: 0.80, alpha: 0.14))
+            cloudPuff(cx: rect.width * 0.84, cy: rect.height * 0.28, rx: rect.width * 0.32, ry: rect.height * 0.36, color: UIColor(red: 0.82, green: 0.68, blue: 1.00, alpha: 0.13))
+            cloudPuff(cx: rect.width * 0.50, cy: rect.height * 0.88, rx: rect.width * 0.48, ry: rect.height * 0.28, color: UIColor(red: 1.00, green: 0.76, blue: 0.72, alpha: 0.10))
+        } else {
+            cloudPuff(cx: rect.width * 0.14, cy: rect.height * 0.22, rx: rect.width * 0.36, ry: rect.height * 0.40, color: UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.46))
+            cloudPuff(cx: rect.width * 0.86, cy: rect.height * 0.26, rx: rect.width * 0.34, ry: rect.height * 0.38, color: UIColor(red: 0.90, green: 0.82, blue: 1.00, alpha: 0.26))
+            cloudPuff(cx: rect.width * 0.52, cy: rect.height * 0.90, rx: rect.width * 0.52, ry: rect.height * 0.30, color: UIColor(red: 1.00, green: 0.86, blue: 0.82, alpha: 0.26))
+        }
+
+        // 3. 顶部玫瑰金细丝光边（呼应 Jellycat 龙翼的微闪玫瑰金光泽）
+        let silkBar: CFArray = dark
+            ? [
+                UIColor(red: 0.96, green: 0.72, blue: 0.82, alpha: 0.10).cgColor,
+                UIColor(red: 1.00, green: 0.82, blue: 0.88, alpha: 0.54).cgColor,
+                UIColor(red: 0.96, green: 0.72, blue: 0.82, alpha: 0.10).cgColor
+            ] as CFArray
+            : [
+                UIColor(red: 0.92, green: 0.68, blue: 0.78, alpha: 0.12).cgColor,
+                UIColor(red: 0.94, green: 0.68, blue: 0.78, alpha: 0.58).cgColor,
+                UIColor(red: 0.92, green: 0.68, blue: 0.78, alpha: 0.12).cgColor
+            ] as CFArray
+        if let lineGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: silkBar, locations: [0.0, 0.5, 1.0]) {
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: 0, y: 0, width: rect.width, height: 1.0))
+            ctx.drawLinearGradient(lineGrad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: rect.width, y: 0), options: [])
+            ctx.restoreGState()
+        }
+    }
+}
+
 private final class NBKeySurfaceView: UIView {
     private let bevelGradient = CAGradientLayer()
     private let topHighlight = CALayer()
@@ -1479,6 +1619,40 @@ private final class NBKeySurfaceView: UIView {
 
     private func applyAppearance() {
         let dark = traitCollection.userInterfaceStyle == .dark
+        let radius: CGFloat = (skin == .jellyDragon) ? 14 : 11
+        layer.cornerRadius = radius
+        bevelGradient.cornerRadius = radius
+
+        if skin == .jellyDragon {
+            backgroundColor = .clear
+            bevelGradient.isHidden = false
+            topHighlight.isHidden = false
+            if dark {
+                bevelGradient.colors = [
+                    UIColor(red: 0.30, green: 0.19, blue: 0.27, alpha: 0.66).cgColor,
+                    UIColor(red: 0.20, green: 0.12, blue: 0.19, alpha: 0.74).cgColor
+                ]
+                topHighlight.backgroundColor = UIColor(red: 1.00, green: 0.86, blue: 0.92, alpha: 0.28).cgColor
+                layer.borderColor = UIColor(red: 0.96, green: 0.74, blue: 0.84, alpha: 0.34).cgColor
+                layer.shadowColor = UIColor(red: 0.98, green: 0.64, blue: 0.80, alpha: 1.0).cgColor
+                layer.shadowOpacity = 0.22
+                layer.shadowRadius = 4.5
+            } else {
+                // 软乎乎半透奶霜粉绒键帽
+                bevelGradient.colors = [
+                    UIColor(red: 1.00, green: 0.985, blue: 0.992, alpha: 0.74).cgColor,
+                    UIColor(red: 1.00, green: 0.920, blue: 0.952, alpha: 0.78).cgColor
+                ]
+                topHighlight.backgroundColor = UIColor.white.withAlphaComponent(0.92).cgColor
+                layer.borderColor = UIColor(red: 0.92, green: 0.68, blue: 0.78, alpha: 0.44).cgColor
+                layer.shadowColor = UIColor(red: 0.90, green: 0.56, blue: 0.70, alpha: 1.0).cgColor
+                layer.shadowOpacity = 0.20
+                layer.shadowRadius = 4.5
+            }
+            layer.borderWidth = 0.7
+            return
+        }
+
         if skin == .azeroth {
             backgroundColor = .clear
             bevelGradient.isHidden = false
@@ -1605,7 +1779,126 @@ private final class NBKeyButton: UIButton {
 
     private func applyAppearance() {
         let dark = traitCollection.userInterfaceStyle == .dark
+        let radius: CGFloat = (skin == .jellyDragon) ? 14 : 11
+        layer.cornerRadius = radius
+        bevelGradient.cornerRadius = radius
         layer.shadowColor = UIColor.black.cgColor
+
+        if skin == .jellyDragon {
+            let keyTop = dark
+                ? UIColor(red: 0.30, green: 0.19, blue: 0.27, alpha: 0.66).cgColor
+                : UIColor(red: 1.00, green: 0.985, blue: 0.992, alpha: 0.74).cgColor
+            let keyBot = dark
+                ? UIColor(red: 0.20, green: 0.12, blue: 0.19, alpha: 0.74).cgColor
+                : UIColor(red: 1.00, green: 0.920, blue: 0.952, alpha: 0.78).cgColor
+            let roseBorder = dark
+                ? UIColor(red: 0.96, green: 0.74, blue: 0.84, alpha: 0.34).cgColor
+                : UIColor(red: 0.92, green: 0.68, blue: 0.78, alpha: 0.44).cgColor
+            let mainInk = dark
+                ? UIColor(red: 0.99, green: 0.92, blue: 0.95, alpha: 0.95)
+                : UIColor(red: 0.36, green: 0.20, blue: 0.27, alpha: 0.92)
+            let blushShadow = dark
+                ? UIColor(red: 0.98, green: 0.64, blue: 0.80, alpha: 1.0).cgColor
+                : UIColor(red: 0.90, green: 0.56, blue: 0.70, alpha: 1.0).cgColor
+            topHighlight.backgroundColor = dark
+                ? UIColor(red: 1.00, green: 0.86, blue: 0.92, alpha: 0.28).cgColor
+                : UIColor.white.withAlphaComponent(0.92).cgColor
+            backgroundColor = .clear
+            layer.borderWidth = 0.7
+
+            switch style {
+            case .regular:
+                bevelGradient.isHidden = false
+                topHighlight.isHidden = false
+                bevelGradient.colors = [keyTop, keyBot]
+                tintColor = mainInk
+                layer.borderColor = roseBorder
+                layer.shadowColor = blushShadow
+                layer.shadowOpacity = dark ? 0.22 : 0.20
+                layer.shadowRadius = 4.5
+            case .edit:
+                bevelGradient.isHidden = false
+                topHighlight.isHidden = false
+                if isEditEngaged {
+                    bevelGradient.colors = [
+                        UIColor(red: 0.96, green: 0.54, blue: 0.76, alpha: 0.96).cgColor,
+                        UIColor(red: 0.76, green: 0.52, blue: 0.96, alpha: 0.96).cgColor
+                    ]
+                    tintColor = .white
+                    imageView?.tintColor = .white
+                    setTitleColor(.white, for: .normal)
+                    layer.borderColor = UIColor(red: 1.0, green: 0.88, blue: 0.94, alpha: 0.75).cgColor
+                    layer.shadowColor = UIColor(red: 0.96, green: 0.54, blue: 0.78, alpha: 1.0).cgColor
+                    layer.shadowOpacity = 0.44
+                    layer.shadowRadius = 7.0
+                } else {
+                    bevelGradient.colors = [keyTop, keyBot]
+                    let wandColor = dark
+                        ? UIColor(red: 1.00, green: 0.72, blue: 0.86, alpha: 1.0)
+                        : UIColor(red: 0.84, green: 0.40, blue: 0.62, alpha: 1.0)
+                    tintColor = wandColor
+                    imageView?.tintColor = wandColor
+                    setTitleColor(mainInk, for: .normal)
+                    layer.borderColor = roseBorder
+                    layer.shadowColor = blushShadow
+                    layer.shadowOpacity = dark ? 0.22 : 0.20
+                    layer.shadowRadius = 4.5
+                }
+            case .primary:
+                if !isEnabled {
+                    bevelGradient.isHidden = true
+                    topHighlight.isHidden = true
+                    backgroundColor = dark
+                        ? UIColor(red: 0.24, green: 0.15, blue: 0.22, alpha: 0.44)
+                        : UIColor(red: 0.96, green: 0.86, blue: 0.90, alpha: 0.52)
+                    let muted = dark
+                        ? UIColor(red: 0.92, green: 0.78, blue: 0.84, alpha: 0.36)
+                        : UIColor(red: 0.58, green: 0.40, blue: 0.48, alpha: 0.42)
+                    tintColor = muted
+                    setTitleColor(muted, for: .normal)
+                    setTitleColor(muted, for: .disabled)
+                    layer.borderColor = UIColor(red: 0.92, green: 0.68, blue: 0.78, alpha: 0.18).cgColor
+                    layer.shadowOpacity = 0
+                } else if isPrimaryProminent {
+                    bevelGradient.isHidden = false
+                    topHighlight.isHidden = false
+                    if dark {
+                        bevelGradient.colors = [
+                            UIColor(red: 0.99, green: 0.72, blue: 0.84, alpha: 0.96).cgColor,
+                            UIColor(red: 0.89, green: 0.50, blue: 0.68, alpha: 0.96).cgColor
+                        ]
+                        let berryInk = UIColor(red: 0.18, green: 0.08, blue: 0.14, alpha: 1.0)
+                        tintColor = berryInk
+                        setTitleColor(berryInk, for: .normal)
+                        layer.borderColor = UIColor(red: 1.00, green: 0.88, blue: 0.93, alpha: 0.76).cgColor
+                        layer.shadowColor = UIColor(red: 0.98, green: 0.62, blue: 0.78, alpha: 1.0).cgColor
+                    } else {
+                        bevelGradient.colors = [
+                            UIColor(red: 0.96, green: 0.56, blue: 0.73, alpha: 0.95).cgColor,
+                            UIColor(red: 0.86, green: 0.42, blue: 0.61, alpha: 0.96).cgColor
+                        ]
+                        let creamWhite = UIColor(red: 1.0, green: 0.98, blue: 0.99, alpha: 1.0)
+                        tintColor = creamWhite
+                        setTitleColor(creamWhite, for: .normal)
+                        layer.borderColor = UIColor(red: 1.00, green: 0.84, blue: 0.90, alpha: 0.80).cgColor
+                        layer.shadowColor = UIColor(red: 0.92, green: 0.48, blue: 0.68, alpha: 1.0).cgColor
+                    }
+                    layer.shadowOpacity = 0.34
+                    layer.shadowRadius = 6.0
+                } else {
+                    bevelGradient.isHidden = false
+                    topHighlight.isHidden = false
+                    bevelGradient.colors = [keyTop, keyBot]
+                    tintColor = mainInk
+                    setTitleColor(mainInk, for: .normal)
+                    layer.borderColor = roseBorder
+                    layer.shadowColor = blushShadow
+                    layer.shadowOpacity = dark ? 0.22 : 0.20
+                    layer.shadowRadius = 4.5
+                }
+            }
+            return
+        }
 
         if skin == .azeroth {
             let keyTop = dark
@@ -1821,7 +2114,8 @@ private final class NBTopIconButton: UIButton {
 
     private func updateTint() {
         let dark = traitCollection.userInterfaceStyle == .dark
-        if skin == .azeroth {
+        switch skin {
+        case .azeroth:
             if dark {
                 tintColor = isHighlighted
                     ? UIColor(red: 0.98, green: 0.86, blue: 0.50, alpha: 1.0)
@@ -1831,7 +2125,17 @@ private final class NBTopIconButton: UIButton {
                     ? UIColor(red: 0.20, green: 0.14, blue: 0.08, alpha: 1.0)
                     : UIColor(red: 0.46, green: 0.35, blue: 0.20, alpha: 0.62)
             }
-        } else {
+        case .jellyDragon:
+            if dark {
+                tintColor = isHighlighted
+                    ? UIColor(red: 1.00, green: 0.86, blue: 0.92, alpha: 1.0)
+                    : UIColor(red: 0.96, green: 0.78, blue: 0.86, alpha: 0.62)
+            } else {
+                tintColor = isHighlighted
+                    ? UIColor(red: 0.36, green: 0.18, blue: 0.26, alpha: 1.0)
+                    : UIColor(red: 0.56, green: 0.34, blue: 0.44, alpha: 0.64)
+            }
+        case .default:
             tintColor = isHighlighted ? .label : .tertiaryLabel
         }
     }
@@ -1848,7 +2152,11 @@ private final class NBTopIconButton: UIButton {
             UIView.animate(withDuration: 0.10, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
                 self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.91, y: 0.91) : .identity
                 self.backgroundColor = self.isHighlighted
-                    ? (self.skin == .azeroth ? UIColor(red: 0.85, green: 0.69, blue: 0.30, alpha: 0.14) : UIColor.label.withAlphaComponent(0.06))
+                    ? (self.skin == .azeroth
+                        ? UIColor(red: 0.85, green: 0.69, blue: 0.30, alpha: 0.14)
+                        : (self.skin == .jellyDragon
+                            ? UIColor(red: 0.96, green: 0.64, blue: 0.78, alpha: 0.18)
+                            : UIColor.label.withAlphaComponent(0.06)))
                     : .clear
                 self.updateTint()
             }
@@ -1897,6 +2205,23 @@ private final class NBModeChipButton: UIButton {
 
     private func applyAppearance() {
         let dark = traitCollection.userInterfaceStyle == .dark
+        if skin == .jellyDragon {
+            if dark {
+                backgroundColor = UIColor(red: 0.98, green: 0.72, blue: 0.84, alpha: 0.15)
+                layer.borderColor = UIColor(red: 0.98, green: 0.78, blue: 0.88, alpha: 0.32).cgColor
+                let rose = UIColor(red: 1.00, green: 0.86, blue: 0.92, alpha: 0.94)
+                tintColor = rose
+                setTitleColor(rose, for: .normal)
+            } else {
+                backgroundColor = UIColor(red: 1.00, green: 0.96, blue: 0.98, alpha: 0.62)
+                layer.borderColor = UIColor(red: 0.92, green: 0.66, blue: 0.78, alpha: 0.40).cgColor
+                let berry = UIColor(red: 0.46, green: 0.24, blue: 0.34, alpha: 0.90)
+                tintColor = berry
+                setTitleColor(berry, for: .normal)
+            }
+            layer.borderWidth = 0.6
+            return
+        }
         if skin == .azeroth {
             if dark {
                 backgroundColor = UIColor(red: 0.85, green: 0.69, blue: 0.30, alpha: 0.14)
@@ -1936,6 +2261,7 @@ private final class NBInvitePromptView: UIView {
     private let idleContainer = UIView()
     private let miniHaloView = NBMiniRainbowHaloView()
     private let arcaneSigilView = NBArcaneSigilView()
+    private let fluffyDragonAuraView = NBFluffyDragonAuraView()
     private let idleTitleLabel = UILabel()
 
     private let statusStack = UIStackView()
@@ -1964,6 +2290,10 @@ private final class NBInvitePromptView: UIView {
         arcaneSigilView.translatesAutoresizingMaskIntoConstraints = false
         arcaneSigilView.isHidden = true
         idleContainer.addSubview(arcaneSigilView)
+
+        fluffyDragonAuraView.translatesAutoresizingMaskIntoConstraints = false
+        fluffyDragonAuraView.isHidden = true
+        idleContainer.addSubview(fluffyDragonAuraView)
 
         idleTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         idleTitleLabel.attributedText = NSAttributedString(
@@ -2010,6 +2340,11 @@ private final class NBInvitePromptView: UIView {
             arcaneSigilView.widthAnchor.constraint(equalToConstant: 160),
             arcaneSigilView.heightAnchor.constraint(equalToConstant: 100),
 
+            fluffyDragonAuraView.centerXAnchor.constraint(equalTo: idleContainer.centerXAnchor),
+            fluffyDragonAuraView.centerYAnchor.constraint(equalTo: idleContainer.centerYAnchor),
+            fluffyDragonAuraView.widthAnchor.constraint(equalToConstant: 176),
+            fluffyDragonAuraView.heightAnchor.constraint(equalToConstant: 104),
+
             idleTitleLabel.centerXAnchor.constraint(equalTo: idleContainer.centerXAnchor),
             idleTitleLabel.centerYAnchor.constraint(equalTo: idleContainer.centerYAnchor),
 
@@ -2024,9 +2359,9 @@ private final class NBInvitePromptView: UIView {
     func setSkin(_ newSkin: NBKeyboardSkin) {
         guard skin != newSkin else { return }
         skin = newSkin
-        let isWoW = (newSkin == .azeroth)
-        miniHaloView.isHidden = isWoW
-        arcaneSigilView.isHidden = !isWoW
+        miniHaloView.isHidden = (newSkin != .default)
+        arcaneSigilView.isHidden = (newSkin != .azeroth)
+        fluffyDragonAuraView.isHidden = (newSkin != .jellyDragon)
         updateIdleTitleText()
         applyColors()
         if isBreathing {
@@ -2038,15 +2373,28 @@ private final class NBInvitePromptView: UIView {
     private func updateIdleTitleText() {
         let text: String
         switch connectionState {
-        case .online: text = (skin == .azeroth) ? "按住吟唱" : "按住说话"
-        case .connecting: text = (skin == .azeroth) ? "奥术连接中…" : "连接中…"
-        case .offline: text = "未连接服务"
+        case .online:
+            switch skin {
+            case .azeroth: text = "按住吟唱"
+            case .jellyDragon: text = "按住轻声说"
+            case .default: text = "按住说话"
+            }
+        case .connecting:
+            switch skin {
+            case .azeroth: text = "奥术连接中…"
+            case .jellyDragon: text = "粉云连接中…"
+            case .default: text = "连接中…"
+            }
+        case .offline:
+            text = "未连接服务"
         }
+        let size: CGFloat = (skin == .azeroth) ? 14.5 : 15.5
+        let kern: CGFloat = (skin == .azeroth) ? 1.6 : (skin == .jellyDragon ? 1.3 : 1.0)
         idleTitleLabel.attributedText = NSAttributedString(
             string: text,
             attributes: [
-                .font: UIFont.systemFont(ofSize: skin == .azeroth ? 14.5 : 15.5, weight: .medium),
-                .kern: skin == .azeroth ? 1.6 : 1.0
+                .font: UIFont.systemFont(ofSize: size, weight: .medium),
+                .kern: kern
             ]
         )
     }
@@ -2074,11 +2422,18 @@ private final class NBInvitePromptView: UIView {
         miniHaloView.setNeedsDisplay()
         arcaneSigilView.isOnline = (connectionState == .online)
         arcaneSigilView.refreshTheme()
-        if skin == .azeroth {
+        fluffyDragonAuraView.isOnline = (connectionState == .online)
+        fluffyDragonAuraView.refreshTheme()
+        switch skin {
+        case .azeroth:
             idleTitleLabel.textColor = dark
                 ? UIColor(red: 0.96, green: 0.87, blue: 0.62, alpha: connectionState == .online ? 0.90 : 0.45)
                 : UIColor(red: 0.30, green: 0.22, blue: 0.11, alpha: connectionState == .online ? 0.84 : 0.42)
-        } else {
+        case .jellyDragon:
+            idleTitleLabel.textColor = dark
+                ? UIColor(red: 1.00, green: 0.90, blue: 0.94, alpha: connectionState == .online ? 0.90 : 0.45)
+                : UIColor(red: 0.44, green: 0.24, blue: 0.33, alpha: connectionState == .online ? 0.82 : 0.42)
+        case .default:
             idleTitleLabel.textColor = dark
                 ? UIColor(white: 1.0, alpha: connectionState == .online ? 0.64 : 0.42)
                 : UIColor(red: 0.14, green: 0.16, blue: 0.24, alpha: connectionState == .online ? 0.56 : 0.38)
@@ -2124,6 +2479,10 @@ private final class NBInvitePromptView: UIView {
             arcaneSigilView.startRotating()
             return
         }
+        if skin == .jellyDragon {
+            fluffyDragonAuraView.startFloating()
+            return
+        }
 
         // 小型七彩光晕极缓呼吸（纯 GPU 合成层，0 CPU 消耗，温润不突兀）
         let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
@@ -2151,6 +2510,7 @@ private final class NBInvitePromptView: UIView {
         miniHaloView.layer.removeAnimation(forKey: "nbMiniHaloScale")
         miniHaloView.layer.removeAnimation(forKey: "nbMiniHaloOpacity")
         arcaneSigilView.stopRotating()
+        fluffyDragonAuraView.stopFloating()
     }
 }
 
@@ -2340,6 +2700,269 @@ private final class NBArcaneSigilView: UIView {
         auraPrimary.removeAnimation(forKey: "nbWoWAuraP")
         auraSecondary.removeAnimation(forKey: "nbWoWAuraS")
         auraSecondary.removeAnimation(forKey: "nbWoWAuraDrift")
+    }
+}
+
+/// 绒云粉龙 · 梦境绒雾与玫瑰金星尘粒子（GPU 硬件合成，0 CPU 占用）：
+/// - 软绵绵的多层奶霜粉 + 薰衣草紫 + 蜜桃绒云呼吸光晕（像呆呆的小魔法龙窝在云里打盹）
+/// - 双重粒子：蓬松毛绒棉球（fluffyPuff）+ 梦幻四角玫瑰金翼尘星光（fourPointStar）缓缓漂浮
+private final class NBFluffyDragonAuraView: UIView {
+    private let cloudLeft = CAGradientLayer()
+    private let cloudRight = CAGradientLayer()
+    private let cloudCenter = CAGradientLayer()
+    private let emitterLayer = CAEmitterLayer()
+    private var isEmitting = false
+
+    private static let fluffyPuffImage: CGImage? = {
+        let size = CGSize(width: 36, height: 36)
+        UIGraphicsBeginImageContextWithOptions(size, false, 1.0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+        // 用略微错位的多团极柔羽化圆叠加出蓬松毛茸茸的绒球质感
+        let lobes: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (18, 18, 16, 0.72),
+            (13, 17, 11, 0.46),
+            (23, 17, 11, 0.46),
+            (18, 13, 10, 0.42),
+            (18, 22, 10, 0.38)
+        ]
+        for (lx, ly, lr, peak) in lobes {
+            let colors = [
+                UIColor.white.withAlphaComponent(peak).cgColor,
+                UIColor.white.withAlphaComponent(peak * 0.45).cgColor,
+                UIColor.white.withAlphaComponent(0.0).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.48, 1]) {
+                let c = CGPoint(x: lx, y: ly)
+                ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: lr, options: [])
+            }
+        }
+        return UIGraphicsGetImageFromCurrentImageContext()?.cgImage
+    }()
+
+    private static let fourPointStarImage: CGImage? = {
+        let size = CGSize(width: 24, height: 24)
+        UIGraphicsBeginImageContextWithOptions(size, false, 1.0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+        let c = CGPoint(x: 12, y: 12)
+        // 中心柔光晕
+        let glowColors = [
+            UIColor.white.withAlphaComponent(0.75).cgColor,
+            UIColor.white.withAlphaComponent(0.0).cgColor
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: glowColors, locations: [0, 1]) {
+            ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: 10, options: [])
+        }
+        // 精致圆润四角星
+        let path = UIBezierPath()
+        let outer: CGFloat = 9.5
+        let inner: CGFloat = 2.0
+        path.move(to: CGPoint(x: c.x, y: c.y - outer))
+        path.addQuadCurve(to: CGPoint(x: c.x + outer, y: c.y), controlPoint: CGPoint(x: c.x + inner, y: c.y - inner))
+        path.addQuadCurve(to: CGPoint(x: c.x, y: c.y + outer), controlPoint: CGPoint(x: c.x + inner, y: c.y + inner))
+        path.addQuadCurve(to: CGPoint(x: c.x - outer, y: c.y), controlPoint: CGPoint(x: c.x - inner, y: c.y + inner))
+        path.addQuadCurve(to: CGPoint(x: c.x, y: c.y - outer), controlPoint: CGPoint(x: c.x - inner, y: c.y - inner))
+        path.close()
+        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.addPath(path.cgPath)
+        ctx.fillPath()
+        return UIGraphicsGetImageFromCurrentImageContext()?.cgImage
+    }()
+
+    var isOnline: Bool = true {
+        didSet { applyStyle() }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        setupLayers()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func setupLayers() {
+        let w: CGFloat = 176
+        let h: CGFloat = 104
+
+        for (layerObj, frameRect) in [
+            (cloudLeft, CGRect(x: 6, y: 12, width: 104, height: 82)),
+            (cloudRight, CGRect(x: 66, y: 10, width: 104, height: 82)),
+            (cloudCenter, CGRect(x: 34, y: 4, width: 108, height: 92))
+        ] {
+            layerObj.type = .radial
+            layerObj.frame = frameRect
+            layerObj.startPoint = CGPoint(x: 0.5, y: 0.5)
+            layerObj.endPoint = CGPoint(x: 1.0, y: 1.0)
+            layer.addSublayer(layerObj)
+        }
+
+        emitterLayer.frame = CGRect(x: 0, y: 0, width: w, height: h)
+        emitterLayer.emitterPosition = CGPoint(x: w * 0.5, y: h * 0.56)
+        emitterLayer.emitterSize = CGSize(width: 124, height: 36)
+        emitterLayer.emitterShape = .rectangle
+        emitterLayer.emitterMode = .volume
+        emitterLayer.renderMode = .unordered
+        emitterLayer.birthRate = 0
+        layer.addSublayer(emitterLayer)
+
+        applyStyle()
+    }
+
+    func refreshTheme() { applyStyle() }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        applyStyle()
+    }
+
+    private func makePuffCell(color: UIColor, birthRate: Float, scale: CGFloat) -> CAEmitterCell {
+        let cell = CAEmitterCell()
+        cell.contents = Self.fluffyPuffImage
+        cell.color = color.cgColor
+        cell.birthRate = birthRate
+        cell.lifetime = 3.2
+        cell.lifetimeRange = 1.0
+        cell.velocity = 7.5
+        cell.velocityRange = 4.0
+        cell.emissionLongitude = -.pi / 2
+        cell.emissionRange = .pi * 0.65
+        cell.yAcceleration = -1.6
+        cell.scale = scale
+        cell.scaleRange = scale * 0.4
+        cell.scaleSpeed = 0.04
+        cell.alphaSpeed = -0.26
+        return cell
+    }
+
+    private func makeStarCell(color: UIColor, birthRate: Float, scale: CGFloat) -> CAEmitterCell {
+        let cell = CAEmitterCell()
+        cell.contents = Self.fourPointStarImage
+        cell.color = color.cgColor
+        cell.birthRate = birthRate
+        cell.lifetime = 2.4
+        cell.lifetimeRange = 0.8
+        cell.velocity = 10.0
+        cell.velocityRange = 5.0
+        cell.emissionLongitude = -.pi / 2
+        cell.emissionRange = .pi * 0.55
+        cell.yAcceleration = -2.2
+        cell.spin = 0.5
+        cell.spinRange = 1.0
+        cell.scale = scale
+        cell.scaleRange = scale * 0.45
+        cell.scaleSpeed = -scale * 0.16
+        cell.alphaSpeed = -0.34
+        return cell
+    }
+
+    private func applyStyle() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        guard isOnline else {
+            cloudLeft.colors = [UIColor.clear.cgColor, UIColor.clear.cgColor]
+            cloudRight.colors = [UIColor.clear.cgColor, UIColor.clear.cgColor]
+            cloudCenter.colors = [UIColor.clear.cgColor, UIColor.clear.cgColor]
+            emitterLayer.birthRate = 0
+            return
+        }
+
+        if dark {
+            cloudLeft.colors = [
+                UIColor(red: 1.00, green: 0.64, blue: 0.80, alpha: 0.30).cgColor,
+                UIColor.clear.cgColor
+            ]
+            cloudRight.colors = [
+                UIColor(red: 0.84, green: 0.68, blue: 1.00, alpha: 0.26).cgColor,
+                UIColor.clear.cgColor
+            ]
+            cloudCenter.colors = [
+                UIColor(red: 1.00, green: 0.82, blue: 0.78, alpha: 0.24).cgColor,
+                UIColor.clear.cgColor
+            ]
+            emitterLayer.renderMode = .additive
+            emitterLayer.emitterCells = [
+                makePuffCell(color: UIColor(red: 1.00, green: 0.76, blue: 0.88, alpha: 0.42), birthRate: 3.5, scale: 0.38),
+                makeStarCell(color: UIColor(red: 1.00, green: 0.84, blue: 0.88, alpha: 0.86), birthRate: 3.2, scale: 0.34),
+                makeStarCell(color: UIColor(red: 0.74, green: 0.90, blue: 1.00, alpha: 0.72), birthRate: 1.8, scale: 0.28)
+            ]
+        } else {
+            cloudLeft.colors = [
+                UIColor(red: 1.00, green: 0.72, blue: 0.84, alpha: 0.38).cgColor,
+                UIColor.clear.cgColor
+            ]
+            cloudRight.colors = [
+                UIColor(red: 0.86, green: 0.76, blue: 1.00, alpha: 0.30).cgColor,
+                UIColor.clear.cgColor
+            ]
+            cloudCenter.colors = [
+                UIColor(red: 1.00, green: 0.98, blue: 0.99, alpha: 0.56).cgColor,
+                UIColor(red: 1.00, green: 0.86, blue: 0.82, alpha: 0.22).cgColor,
+                UIColor.clear.cgColor
+            ]
+            emitterLayer.renderMode = .unordered
+            emitterLayer.emitterCells = [
+                makePuffCell(color: UIColor(red: 1.00, green: 0.98, blue: 0.99, alpha: 0.78), birthRate: 4.0, scale: 0.40),
+                makeStarCell(color: UIColor(red: 0.92, green: 0.62, blue: 0.74, alpha: 0.80), birthRate: 3.0, scale: 0.34),
+                makeStarCell(color: UIColor(red: 0.64, green: 0.84, blue: 0.98, alpha: 0.68), birthRate: 1.6, scale: 0.28)
+            ]
+        }
+        cloudLeft.locations = [0.0, 1.0]
+        cloudRight.locations = [0.0, 1.0]
+        cloudCenter.locations = dark ? [0.0, 1.0] : [0.0, 0.55, 1.0]
+        emitterLayer.birthRate = isEmitting ? 1.0 : 0.0
+    }
+
+    func startFloating() {
+        isEmitting = true
+        if isOnline { emitterLayer.birthRate = 1.0 }
+
+        // 软绵绵的呆萌云朵呼吸（慢速微弹缩放 + 轻柔左右晃动）
+        let squishX = CABasicAnimation(keyPath: "transform.scale.x")
+        squishX.fromValue = 0.94
+        squishX.toValue = 1.08
+        squishX.duration = 2.9
+        squishX.autoreverses = true
+        squishX.repeatCount = .infinity
+        squishX.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        cloudCenter.add(squishX, forKey: "nbDragonSquishX")
+
+        let squishY = CABasicAnimation(keyPath: "transform.scale.y")
+        squishY.fromValue = 1.06
+        squishY.toValue = 0.94
+        squishY.duration = 2.9
+        squishY.autoreverses = true
+        squishY.repeatCount = .infinity
+        squishY.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        cloudCenter.add(squishY, forKey: "nbDragonSquishY")
+
+        let leftBob = CABasicAnimation(keyPath: "position.y")
+        leftBob.fromValue = 50
+        leftBob.toValue = 56
+        leftBob.duration = 3.4
+        leftBob.autoreverses = true
+        leftBob.repeatCount = .infinity
+        leftBob.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        cloudLeft.add(leftBob, forKey: "nbDragonLeftBob")
+
+        let rightBob = CABasicAnimation(keyPath: "position.y")
+        rightBob.fromValue = 55
+        rightBob.toValue = 49
+        rightBob.duration = 3.6
+        rightBob.autoreverses = true
+        rightBob.repeatCount = .infinity
+        rightBob.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        cloudRight.add(rightBob, forKey: "nbDragonRightBob")
+    }
+
+    func stopFloating() {
+        isEmitting = false
+        emitterLayer.birthRate = 0
+        cloudCenter.removeAnimation(forKey: "nbDragonSquishX")
+        cloudCenter.removeAnimation(forKey: "nbDragonSquishY")
+        cloudLeft.removeAnimation(forKey: "nbDragonLeftBob")
+        cloudRight.removeAnimation(forKey: "nbDragonRightBob")
     }
 }
 

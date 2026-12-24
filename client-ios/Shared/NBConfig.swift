@@ -77,10 +77,11 @@ enum NBPolishLevel: String, CaseIterable, Codable {
     }
 }
 
-/// 键盘主题皮肤（默认虹彩极简 / 魔兽世界 · 艾泽拉斯奥术）
+/// 键盘主题皮肤（默认虹彩极简 / 魔兽世界 · 艾泽拉斯奥术 / 绒云粉龙 · 梦境）
 enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
     case `default`
     case azeroth
+    case jellyDragon
 
     var id: String { rawValue }
 
@@ -88,6 +89,7 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .default: return "虹彩极简"
         case .azeroth: return "艾泽拉斯 · 奥术"
+        case .jellyDragon: return "绒云粉龙 · 梦境"
         }
     }
 
@@ -95,6 +97,7 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .default: return "通透原生质感 · 七彩光学呼吸"
         case .azeroth: return "魔兽世界主题 · 达拉然法阵与奥术施法"
+        case .jellyDragon: return "半透奶霜粉云 · 毛茸茸绒雾与玫瑰金星尘"
         }
     }
 
@@ -102,6 +105,7 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .default: return "默认"
         case .azeroth: return "魔兽世界"
+        case .jellyDragon: return "粉龙梦境"
         }
     }
 }

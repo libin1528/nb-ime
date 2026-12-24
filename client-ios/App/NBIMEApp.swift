@@ -1534,7 +1534,7 @@ private struct NBSkinCenterView: View {
                     .buttonStyle(.plain)
                 }
 
-                Text("切换皮肤后，拉起 NB 键盘即刻生效。艾泽拉斯主题包含达拉然自转奥术法阵、奥术洪流吟唱光晕与全套法术手势动效。")
+                Text("切换皮肤后，拉起 NB 键盘即刻生效。支持随系统浅色 / 深色模式自动适配，内置 GPU 硬件粒子与专属法术光效。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
@@ -1623,6 +1623,74 @@ private struct NBSkinCenterView: View {
                         dark
                             ? Color(red: 0.96, green: 0.87, blue: 0.62).opacity(0.94)
                             : Color(red: 0.30, green: 0.22, blue: 0.11).opacity(0.88)
+                    )
+            }
+
+        case .jellyDragon:
+            let dark = colorScheme == .dark
+            ZStack {
+                LinearGradient(
+                    colors: dark
+                        ? [Color(red: 0.16, green: 0.10, blue: 0.15), Color(red: 0.22, green: 0.13, blue: 0.20)]
+                        : [Color(red: 1.00, green: 0.945, blue: 0.965), Color(red: 0.985, green: 0.885, blue: 0.928)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                // 蓬松粉云绒雾团
+                ZStack {
+                    Circle()
+                        .fill(Color(red: 1.00, green: 0.72, blue: 0.84).opacity(dark ? 0.34 : 0.52))
+                        .frame(width: 72, height: 72)
+                        .offset(x: -24, y: 4)
+                        .blur(radius: 16)
+                    Circle()
+                        .fill(Color(red: 0.86, green: 0.74, blue: 1.00).opacity(dark ? 0.28 : 0.38))
+                        .frame(width: 62, height: 62)
+                        .offset(x: 24, y: -4)
+                        .blur(radius: 16)
+                    Circle()
+                        .fill(Color(red: 1.00, green: 0.86, blue: 0.78).opacity(dark ? 0.24 : 0.45))
+                        .frame(width: 54, height: 54)
+                        .offset(x: 2, y: 10)
+                        .blur(radius: 14)
+
+                    // 漂浮毛绒云团 + 玫瑰金四角星尘
+                    ForEach(Array([
+                        (CGFloat(-48), CGFloat(-16), CGFloat(7.5), false),
+                        (CGFloat(-28), CGFloat(18), CGFloat(5.5), false),
+                        (CGFloat(42), CGFloat(14), CGFloat(8.0), false),
+                        (CGFloat(52), CGFloat(-18), CGFloat(6.0), false),
+                        (CGFloat(-16), CGFloat(-22), CGFloat(8.5), true),
+                        (CGFloat(22), CGFloat(-20), CGFloat(7.5), true),
+                        (CGFloat(6), CGFloat(24), CGFloat(6.5), true)
+                    ].enumerated()), id: \.offset) { _, pt in
+                        if pt.3 {
+                            Image(systemName: "sparkle")
+                                .font(.system(size: pt.2, weight: .regular))
+                                .foregroundStyle(
+                                    dark
+                                        ? Color(red: 1.00, green: 0.84, blue: 0.88).opacity(0.86)
+                                        : Color(red: 0.90, green: 0.62, blue: 0.72).opacity(0.84)
+                                )
+                                .offset(x: pt.0, y: pt.1)
+                        } else {
+                            Circle()
+                                .fill(Color.white.opacity(dark ? 0.35 : 0.78))
+                                .frame(width: pt.2, height: pt.2)
+                                .blur(radius: 1.8)
+                                .offset(x: pt.0, y: pt.1)
+                        }
+                    }
+                }
+
+                Text("按住轻声说")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .tracking(1.2)
+                    .foregroundStyle(
+                        dark
+                            ? Color(red: 0.99, green: 0.90, blue: 0.94).opacity(0.92)
+                            : Color(red: 0.44, green: 0.25, blue: 0.33).opacity(0.84)
                     )
             }
         }

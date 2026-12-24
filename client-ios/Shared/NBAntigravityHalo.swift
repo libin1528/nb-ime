@@ -89,6 +89,12 @@ struct NBAntigravityHalo {
     private static let dalaranPurple = glow(0x9333EA)
     private static let holyGold = glow(0xF5C451)
     private static let felGreen = glow(0x22C55E)
+    // 绒云粉龙 · 梦境专属奶霜粉彩光谱（Jellycat 玫瑰龙 / 晴空龙灵感）
+    private static let roseMilk = glow(0xFF9EC4)
+    private static let peachFluff = glow(0xFFC8B4)
+    private static let lilacCloud = glow(0xD8B4FE)
+    private static let babySky = glow(0x93E1FF)
+    private static let roseGoldDust = glow(0xF7C6B8)
 
     func draw(_ ctx: CGContext, in rect: CGRect, dark: Bool, cancelling: Bool, editing: Bool, skin: NBKeyboardSkin, reduceMotion: Bool) {
         let peak = min(1, crown * 1.22)
@@ -117,6 +123,28 @@ struct NBAntigravityHalo {
 
         if cancelling {
             light(Self.coral, 0, 0, 0.36, 0.58, 0.58)
+            return
+        }
+
+        if skin == .jellyDragon {
+            let lift = -0.16 * rise
+            if editing {
+                // 粉龙星绒改稿：梦幻薰衣草云 + 玫瑰奶霜粉 + 晴空微光
+                for side: CGFloat in [-1, 1] {
+                    light(Self.lilacCloud, side * (0.14 + 0.16 * edge), 0.05, 0.38 + 0.14 * edge, 0.72 + 0.16 * edge, 0.14 + 0.60 * wings)
+                }
+                light(Self.roseMilk, -0.04, lift * 0.85, 0.26 + 0.12 * peak, 0.54 + 0.16 * peak, 0.16 + 0.72 * peak)
+                light(Self.babySky, 0.06, lift * 0.75, 0.18 + 0.10 * span, 0.42 + 0.12 * span, 0.10 + 0.48 * shoulders)
+            } else {
+                // 粉龙绒云呼气：蓬松奶霜玫瑰粉 + 蜜桃绒暖 + 淡紫梦云 + 玫瑰金核心
+                for side: CGFloat in [-1, 1] {
+                    light(Self.roseMilk, side * (0.15 + 0.18 * edge), 0.06, 0.42 + 0.16 * edge, 0.76 + 0.18 * edge, 0.16 + 0.64 * wings)
+                    light(Self.lilacCloud, side * (0.08 + 0.12 * span), -0.02, 0.28 + 0.12 * span, 0.56 + 0.14 * span, 0.12 + 0.48 * shoulders)
+                }
+                light(Self.peachFluff, -0.05, lift * 0.85, 0.22 + 0.12 * peak, 0.48 + 0.14 * peak, 0.14 + 0.68 * peak)
+                light(Self.roseGoldDust, 0.05, lift * 0.90, 0.18 + 0.10 * span, 0.42 + 0.12 * span, 0.12 + 0.62 * peak)
+                light(Self.babySky, 0.0, 0.05, 0.24 + 0.10 * press, 0.46 + 0.12 * press, 0.08 + 0.32 * press)
+            }
             return
         }
 
