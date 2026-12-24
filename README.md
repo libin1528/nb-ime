@@ -5,8 +5,8 @@
 <h1 align="center">NB Voice Input</h1>
 
 <p align="center">
-  Hold to talk, release to type — a native macOS voice IME with personal memory that learns your habits, people, and active work.<br>
-  <b>No manual word lists to maintain: your AI agent evolves its memory over time, working seamlessly on Mac and remote Windows via RustDesk.</b>
+  Hold to talk, release to type — a native <b>macOS &amp; iPhone</b> voice IME with personal memory that learns your habits, people, and active work.<br>
+  <b>No manual word lists to maintain: your AI agent evolves its memory over time, syncing seamlessly across Mac, iPhone, and remote Windows via RustDesk.</b>
 </p>
 
 <p align="center">
@@ -16,14 +16,16 @@
 <p align="center">
   <img alt="v0.4.0" src="https://img.shields.io/badge/version-0.4.0-111111?style=flat-square">
   <img alt="macOS 26+" src="https://img.shields.io/badge/macOS-26%2B-111111?style=flat-square&logo=apple&logoColor=white">
-  <img alt="Swift / AppKit" src="https://img.shields.io/badge/Swift-AppKit-111111?style=flat-square&logo=swift&logoColor=white">
+  <img alt="iOS 17+" src="https://img.shields.io/badge/iOS-17%2B-111111?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Swift" src="https://img.shields.io/badge/Swift-AppKit%20%26%20SwiftUI-111111?style=flat-square&logo=swift&logoColor=white">
   <img alt="Zero Dependencies" src="https://img.shields.io/badge/dependencies-none-111111?style=flat-square">
   <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-111111?style=flat-square">
 </p>
 
 <p align="center">
+  <a href="#iphone-edition">iPhone Edition</a> ·
   <a href="#an-ime-with-memory">Memory</a> ·
-  <a href="#voice-input-on-windows-over-rustdesk">Remote desktop</a> ·
+  <a href="#voice-input-on-windows-over-rustdesk">Remote Desktop</a> ·
   <a href="#skins--interface">Skins &amp; UI</a> ·
   <a href="#use-with-your-ai-agent">Use with AI</a> ·
   <a href="#architecture">Architecture</a> ·
@@ -38,6 +40,22 @@
     <img src="design/readme/skins-showcase-en.png" width="880" alt="Four native macOS capsule skins: Antigravity, AI Glow, Frosted Glass, and Minimal Flat">
   </picture>
 </p>
+
+## iPhone Edition
+
+> Bring the full desktop dictation craft, guardrails, and personal memory right into a zero-app-switching iOS keyboard extension ([`client-ios/`](client-ios/)).
+
+- **0 ms In-Keyboard Direct Capture**: A warm-standby hidden `WKWebView` audio bridge pre-warms the mic stream when the keyboard appears and keeps a 120 ms ring pre-roll buffer — press anywhere on the canvas and speak immediately without waiting or jumping to a host app.
+- **Touch-Coupled Iridescent Halo**: No floating mic button needed. Press anywhere on the full-bleed canvas and the Antigravity spectral aura blooms and flows directly beneath your thumb, dropping to 0 FPS when idle for zero background drain.
+- **Selection-Free Full-Box Voice Editing**: Hold the dedicated **Edit** key and speak your change — no awkward mobile text selection required. Powered by a cross-platform deterministic parser shared with macOS ([`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift)), literal replacements and deletions execute locally in 0 ms, while stylistic and format rewrites route automatically to the LLM with full one-swipe undo.
+- **9 Customizable Gesture Spells & "Fizzle" Physics**: Draw directly on the idle canvas with trend-tinted luminous trails that shift color as your stroke forms:
+  - **Directional**: `←` Clear All · `→` Undo / Restore · `↑` Send · `↓` Paste Text
+  - **Geometric**: `↵` Mirror-L Newline (smart soft-break in chat apps so it never misfires Send) · `∟` Forward-L Copy All · `○` Circle · `△` Up Triangle · `▽` Down Triangle
+  - Every gesture triggers a custom directional spell wave with stardust particles — and a playful **"wand fizzle"** smoke-and-sparks animation when a gesture has no target or fails to match. Rebind any gesture in **Settings → Gestures & Spells**.
+- **Skin Center & *Azeroth Arcane* Theme**: Switch between the minimalist iridescent default and a World of Warcraft-inspired **Azeroth Arcane** skin — featuring forged bevel keycaps, automatic Light (**Stormwind Illuminated Parchment**) / Dark (**Dalaran Starlight**) adaptation, and hardware-accelerated `CAEmitterLayer` rising magic particles.
+- **Two-Way Personal Memory Loop**: Confirmed *"edit → send"* cycles automatically queue learning samples on-device, surface non-intrusive one-tap suggestions in the **Memory** tab, and sync back to your Mac via [`tools/ios_sync_server.py`](tools/ios_sync_server.py) so both devices share one evolving brain.
+
+---
 
 ## An IME with memory
 
@@ -61,15 +79,11 @@ Keeping a voice IME accurate usually means babysitting a growing list of hotword
 
 **Keep the microphone on your Mac.** Enable clipboard sync in RustDesk, put the cursor in a remote text field, and dictate as usual. Release the shortcut to type. Ordinary dictation requires no NB software on Windows or microphone forwarding.
 
-**Select what you want to change.** With the [Windows selection helper](windows-selection/README.md) connected, select “我们明天下午三点开会。” (We meet tomorrow at 3 pm). Hold the shortcut until your Mac shows the selection and **你想怎么改？** Say “把三点改成五点” (change 3 to 5) and release. The Mac highlights the change while the original stays selected in Windows.
+**Select what you want to change.** With the [Windows selection helper](windows-selection/README.md) connected, select *"We meet tomorrow at 3 pm."* Hold the shortcut until your Mac shows the selection and prompts for your edit. Say *"Change 3 pm to 5 pm"* and release. The Mac highlights the revision while the original stays selected in Windows.
 
-<p align="center">
-  <img src="design/readme/rustdesk-voice-edit.png" width="418" alt="Live Mac preview with the new meeting time highlighted in blue. Tap or press Return to confirm, or hold to revise again.">
-</p>
+Another change of plans? **Hold again** to revise the draft from 5 pm to 6 pm. **Tap the shortcut or press Return** to replace the selection. NB checks the window, selection, and document again before sending the edit.
 
-Another change of plans? **Hold again** to revise the draft from 5 to 6. **Tap the shortcut or press Return** to replace the selection. NB checks the window, selection, and document again before sending the edit.
-
-Remote editing requires an SSH connection to the paired Windows 11 PC and a field that exposes an editable selection. Replacements are currently single-line. If you see **正在听**, ordinary dictation is active.
+Remote editing requires an SSH connection to the paired Windows 11 PC and a field that exposes an editable selection. Replacements are currently single-line. If the HUD stays in listening mode, ordinary dictation is active.
 
 ---
 
@@ -86,13 +100,13 @@ Remote editing requires an SSH connection to the paired Windows 11 PC and a fiel
 
 ## Edit selected text by voice
 
-Select text, hold your dictation shortcut, and wait for **你想怎么改？** Dictate a replacement or say “精简这段话” (make this shorter). Release to preview. Tap the shortcut or press Return to confirm, or hold again to refine the draft. Releasing without speaking leaves the original or previous draft intact.
+Select text, hold your dictation shortcut, and wait for the edit prompt. Dictate a replacement or say *"make this more concise"*. Release to preview. Tap the shortcut or press Return to confirm, or hold again to refine the draft. Releasing without speaking leaves the original or previous draft intact.
 
-For alternatives, try “换个更文艺的词，给三个我挑” (suggest three more poetic alternatives). Pick a candidate by number and confirm after reviewing it. Press D to compare, ← to go back one draft, or Esc to cancel. The preview expires after 60 seconds without changing the original.
+For alternatives, try *"give me three more poetic options"*. Pick a candidate by number and confirm after reviewing it. Press `D` to compare, `←` to go back one draft, or `Esc` to cancel. The preview expires after 60 seconds without changing the original.
 
-The Mac handles explicit literal replacements locally. Edits that need a model send the selection and spoken instruction to your self-hosted Q4 endpoint, even when Flash is selected for dictation. In local Mac editors, for selections of up to 24 characters, the request may also include up to 20 characters on each side from the same sentence.
+Both macOS and iOS share [`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift) to handle explicit literal replacements and deletions locally in 0 ms. Edits that require semantic rewriting send the selection (or full input box on iPhone) and spoken instruction to your self-hosted Q4 endpoint, even when Flash is selected for dictation. In local Mac editors, for selections of up to 24 characters, the request may also include up to 20 characters on each side from the same sentence.
 
-Select up to 1,500 characters in a field of up to 32,768 UTF-16 code units. Changes to the focus, selection, or text cancel the edit. Some custom editors and remote desktops cannot expose a selection. If the indicator still says **正在听**, ordinary dictation is active. Disable **语音编辑选区** under **通用** to dictate over a selection.
+Select up to 1,500 characters in a field of up to 32,768 UTF-16 code units. Changes to the focus, selection, or text cancel the edit. Some custom editors and remote desktops cannot expose a selection. If the indicator stays in standard listening mode, ordinary dictation is active. You can toggle selection voice editing under **General** settings.
 
 ## Skins & Interface
 
@@ -117,7 +131,7 @@ Five purpose-built native skins — **Little Ghost** (a persistent desktop compa
 - **Audio ducking** — Optional smooth fade-down of other apps' playback while holding the hotkey, restoring gently on release without sending media-player commands.
 
 > [!NOTE]
-> The default runtime UI strings and iteration logs in `docs/` are written in Chinese (the RustDesk example shows the Chinese interface). Modern AI coding agents read and localize the app cleanly — hand them the whole repo.
+> The default runtime UI strings and iteration notes in `docs/` are currently authored in Chinese, while the English README and architecture visuals serve as the global entry point. Modern AI coding agents can localize the runtime UI to any language cleanly — hand them the whole repo.
 
 ---
 
@@ -142,7 +156,9 @@ hand me manual steps like granting permissions or pressing the hotkey.
 |---|---|
 | [`docs/setup-with-agent.md`](docs/setup-with-agent.md) | Agent setup playbook: questions to ask, backend choices, verification steps, pitfalls |
 | [`docs/`](docs/) | Design briefs, A/B benchmarks, and root-cause logs for every iteration |
-| [`client-mac/Sources/`](client-mac/Sources/) | Feature-per-file Swift / AppKit client (zero dependencies) |
+| [`client-mac/Sources/`](client-mac/Sources/) | Feature-per-file Swift / AppKit macOS client (zero dependencies) |
+| [`client-ios/`](client-ios/) | Native iOS app & keyboard extension sharing 11 pure-Foundation guardrails from macOS |
+| [`tools/ios_sync_server.py`](tools/ios_sync_server.py) | Zero-dependency LAN two-way sync bridge for `memory.md` and confirmed mobile edits |
 | [`server/`](server/) | Self-hosted ASR, encoder cache, and local LLM polishing scripts |
 
 ---
@@ -206,7 +222,16 @@ The Mac client handles audio capture, floating preview, post-processing guardrai
 cd client-mac && ./build.sh
 ```
 
-Installs `~/Applications/NB 输入法.app` and launches it (`--no-run` builds without launching; `--icon` regenerates `AppIcon.icns`). Add a single line with your keychain developer certificate name to `client-mac/sign-identity.local` to preserve Accessibility permission across rebuilds.
+Installs the signed macOS app bundle to `~/Applications/` and launches it (`--no-run` builds without launching; `--icon` regenerates `AppIcon.icns`). Add a single line with your keychain developer certificate name to `client-mac/sign-identity.local` to preserve Accessibility permission across rebuilds.
+
+**Build iOS (iOS 17+ & Xcode)**
+
+```bash
+python3 client-ios/generate_project.py
+open client-ios/NBIME.xcodeproj
+```
+
+Select your Apple Development Team and install to a connected iPhone. Start `python3 tools/ios_sync_server.py --port 16119` on your Mac for two-way LAN `memory.md` & edit feedback sync.
 
 **Server (optional LAN GPU box)** — see [`server/README.md`](server/README.md) for `CapsWriter-Offline`, `Qwen3-ASR`, and `llama-server` setup.
 

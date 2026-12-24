@@ -5,8 +5,8 @@
 <h1 align="center">NB 输入法</h1>
 
 <p align="center">
-  原生 macOS 语音输入法。按住说话，松开输入，拥有自己的个人记忆，越用越懂你的说话习惯与近期工作。<br>
-  <b>不再手动维护词库——由 Agent 定期迭代记忆，并支持在 Mac 与 RustDesk 远程 Windows 上听写与改稿。</b>
+  原生 <b>macOS &amp; iPhone</b> 语音输入法。按住说话，松开输入，拥有自己的个人记忆，越用越懂你的说话习惯与近期工作。<br>
+  <b>不再手动维护词库——由 Agent 定期迭代记忆，并在 Mac、iPhone 与 RustDesk 远程 Windows 间无缝同步听写与改稿。</b>
 </p>
 
 <p align="center">
@@ -16,12 +16,14 @@
 <p align="center">
   <img alt="v0.4.0" src="https://img.shields.io/badge/version-0.4.0-111111?style=flat-square">
   <img alt="macOS 26+" src="https://img.shields.io/badge/macOS-26%2B-111111?style=flat-square&logo=apple&logoColor=white">
-  <img alt="Swift / AppKit" src="https://img.shields.io/badge/Swift-AppKit-111111?style=flat-square&logo=swift&logoColor=white">
+  <img alt="iOS 17+" src="https://img.shields.io/badge/iOS-17%2B-111111?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Swift" src="https://img.shields.io/badge/Swift-AppKit%20%26%20SwiftUI-111111?style=flat-square&logo=swift&logoColor=white">
   <img alt="无第三方依赖" src="https://img.shields.io/badge/dependencies-none-111111?style=flat-square">
   <img alt="MIT 协议" src="https://img.shields.io/badge/license-MIT-111111?style=flat-square">
 </p>
 
 <p align="center">
+  <a href="#iphone-移动版">iPhone 版</a> ·
   <a href="#输入法该有自己的记忆">个人记忆</a> ·
   <a href="#用-rustdesk-在远程-windows-上听写和改稿">远程桌面</a> ·
   <a href="#皮肤与界面">皮肤与界面</a> ·
@@ -38,6 +40,19 @@
     <img src="design/readme/skins-showcase-en.png" width="880" alt="四款原生 macOS 胶囊皮肤：Antigravity、AI 流光、通透玻璃、极简平面">
   </picture>
 </p>
+
+## iPhone 移动版
+
+> 将桌面端的全部打磨、11 套纯 Foundation 护栏与个人记忆直接搬进 iPhone 键盘扩展（[`client-ios/`](client-ios/)），无需跳出当前 App 即可顺滑听写与改稿。
+
+- **0 ms 键盘内热待机直录**：隐藏 `WKWebView` 音频桥在键盘弹起时静默预热并维持 120 ms 环形起音缓冲，手指按住画布任意位置即可同步开口，不吞字、不跳转。
+- **拇指坐标耦合七彩光晕**：整面纯净画布无冗余麦克风球，按在哪里，Antigravity 七彩光晕就以拇指为中心实时绽放流动，待机自动休眠至 0 FPS。
+- **无选区全框语音改稿**：按住底部专属「改稿」键直接说出修改意见，无需在手机上费力选中文字；与 macOS 共享 [`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift) 确定性解析器（字面替换/删除 0 ms 本地生效，风格/格式/润色自动交由智能模型改写），不满意快速右滑一秒还原原文。
+- **9 大可自定义「手势与法术」+ 施法失败哑火动效**：支持四向划动（`←` 全删、`→` 撤销、`↑` 发送、`↓` 粘贴）与五种几何手势（`↵` 镜像 L 智能换行、`∟` 正 L 复制全文、`○` 圆圈、`△` 正三角、`▽` 倒三角），划动轨迹随趋势实时染上法术色，松手触发方向光浪与星尘粒子；无目标或未命中时就地冒出趣味「魔杖哑火」灰烟与下坠火星，可在设置页自由重绑。
+- **皮肤中心与《魔兽世界 · 艾泽拉斯奥术》主题**：支持「虹彩极简」与浅/深双态自适应的《艾泽拉斯 · 奥术》皮肤——浅色为暴风城圣光羊皮纸，深色为达拉然暗夜秘境，配斜切锻造键帽与 GPU 硬件加速 `CAEmitterLayer` 升腾魔法粒子流。
+- **Mac ↔ iPhone 双向个人记忆闭环**：每次「改稿 → 成功发送」自动进入学习队列，在「记忆」页浮现极轻的一键采纳建议，并通过 [`tools/ios_sync_server.py`](tools/ios_sync_server.py) 与 Mac 双向同步 `memory.md` 与 `edits.jsonl`，全端共用同一套个人大脑。
+
+---
 
 ## 输入法该有自己的记忆
 
