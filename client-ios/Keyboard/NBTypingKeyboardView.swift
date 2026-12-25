@@ -104,6 +104,8 @@ final class NBTypingKeyboardView: UIView {
     private let qwertyModeButton = NBToolbarIconButton()
     private let t9ModeButton = NBToolbarIconButton()
     let clipboardBanner = NBClipboardBannerView()
+    private let rightActionsStack = UIStackView()
+    private let settingsButton = NBToolbarIconButton()
     private let dismissButton = NBToolbarIconButton()
     private let trackpadHintLabel = UILabel()
     private let voiceParticleRibbon = NBVoiceParticleRibbonView()
@@ -395,19 +397,20 @@ final class NBTypingKeyboardView: UIView {
             )
             btn.accessibilityLabel = label
             NSLayoutConstraint.activate([
-                btn.widthAnchor.constraint(equalToConstant: 48),
+                btn.widthAnchor.constraint(equalToConstant: 44),
                 btn.heightAnchor.constraint(equalToConstant: 52),
             ])
         }
 
-        configureToolbarIcon(voiceBackButton, symbol: "mic", size: 17.5, label: "返回语音输入，长按打开设置")
+        // 备选键盘左侧三枚切换键均采用「按下即刻响应（triggersOnTouchDown = true）」，杜绝高频连点漏触
+        // （设置入口已独立放在右上角齿轮图标，无需再借 mic 键长按）
+        configureToolbarIcon(voiceBackButton, symbol: "mic", size: 17.5, label: "返回语音输入")
+        voiceBackButton.triggersOnTouchDown = true
         voiceBackButton.onForgivingTap = { [weak self] in self?.tapVoiceBack() }
-        let longPressSettings = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressSettings(_:)))
-        longPressSettings.minimumPressDuration = 0.45
-        voiceBackButton.addGestureRecognizer(longPressSettings)
 
         configureToolbarIcon(qwertyModeButton, symbol: "keyboard", size: 17, label: "26键键盘")
         qwertyModeButton.tag = 0
+        qwertyModeButton.triggersOnTouchDown = true
         qwertyModeButton.onForgivingTap = { [weak self, weak qwertyModeButton] in
             guard let self, let btn = qwertyModeButton else { return }
             self.tapLayoutSegment(btn)
@@ -415,6 +418,7 @@ final class NBTypingKeyboardView: UIView {
 
         configureToolbarIcon(t9ModeButton, symbol: "square.grid.3x3", size: 16.5, label: "九宫格拼音")
         t9ModeButton.tag = 1
+        t9ModeButton.triggersOnTouchDown = true
         t9ModeButton.onForgivingTap = { [weak self, weak t9ModeButton] in
             guard let self, let btn = t9ModeButton else { return }
             self.tapLayoutSegment(btn)
@@ -430,17 +434,28 @@ final class NBTypingKeyboardView: UIView {
 
         clipboardBanner.translatesAutoresizingMaskIntoConstraints = false
         clipboardBanner.monochrome = true
+        clipboardBanner.iconOnly = true
         clipboardBanner.onPaste = { [weak self] text in
             guard let self else { return }
             self.delegate?.typingKeyboard(self, didPasteClipboard: text)
         }
 
+        configureToolbarIcon(settingsButton, symbol: "gearshape", size: 16.5, label: "打开设置")
+        settingsButton.onForgivingTap = { [weak self] in self?.tapOpenSettings() }
+
         configureToolbarIcon(dismissButton, symbol: "chevron.down", size: 17, label: "收起键盘")
         dismissButton.onForgivingTap = { [weak self] in self?.tapDismiss() }
 
+        rightActionsStack.axis = .horizontal
+        rightActionsStack.alignment = .center
+        rightActionsStack.spacing = 0
+        rightActionsStack.translatesAutoresizingMaskIntoConstraints = false
+        rightActionsStack.addArrangedSubview(settingsButton)
+        rightActionsStack.addArrangedSubview(dismissButton)
+
         toolbarContainer.addSubview(leftModesStack)
         toolbarContainer.addSubview(clipboardBanner)
-        toolbarContainer.addSubview(dismissButton)
+        toolbarContainer.addSubview(rightActionsStack)
 
         // 空格滑移光标提示条 + 顶栏七彩光晕声波粒子表演
         trackpadHintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -558,16 +573,16 @@ final class NBTypingKeyboardView: UIView {
             toolbarContainer.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
             toolbarContainer.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
 
-            leftModesStack.leadingAnchor.constraint(equalTo: toolbarContainer.leadingAnchor, constant: 2),
+            leftModesStack.leadingAnchor.constraint(equalTo: toolbarContainer.leadingAnchor),
             leftModesStack.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
 
-            dismissButton.trailingAnchor.constraint(equalTo: toolbarContainer.trailingAnchor, constant: -2),
-            dismissButton.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
+            rightActionsStack.trailingAnchor.constraint(equalTo: toolbarContainer.trailingAnchor),
+            rightActionsStack.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
 
-            clipboardBanner.leadingAnchor.constraint(greaterThanOrEqualTo: leftModesStack.trailingAnchor, constant: 8),
-            clipboardBanner.trailingAnchor.constraint(lessThanOrEqualTo: dismissButton.leadingAnchor, constant: -8),
+            clipboardBanner.leadingAnchor.constraint(greaterThanOrEqualTo: leftModesStack.trailingAnchor, constant: 6),
+            clipboardBanner.trailingAnchor.constraint(lessThanOrEqualTo: rightActionsStack.leadingAnchor, constant: -6),
             clipboardBanner.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
-            clipboardBanner.heightAnchor.constraint(equalToConstant: 30),
+            clipboardBanner.heightAnchor.constraint(equalToConstant: 28),
 
             trackpadHintLabel.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
             trackpadHintLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
@@ -1509,6 +1524,12 @@ final class NBTypingKeyboardView: UIView {
         delegate?.typingKeyboardDidRequestOpenSettings(self)
     }
 
+    @objc private func tapOpenSettings() {
+        hapticLight()
+        commitPendingIfNeeded()
+        delegate?.typingKeyboardDidRequestOpenSettings(self)
+    }
+
     @objc private func tapDismiss() {
         hapticSoft()
         commitPendingIfNeeded()
@@ -1755,6 +1776,8 @@ final class NBTypingKeyboardView: UIView {
         oneHandedFlipButton.tintColor = pal.mutedInk
         updateLayoutSegmentUI()
 
+        settingsButton.pillColor = .clear
+        settingsButton.tintColor = pal.mutedInk
         dismissButton.tintColor = pal.mutedInk
         composingLabel.textColor = pal.mutedInk
         trackpadHintLabel.textColor = pal.mutedInk
@@ -2478,6 +2501,8 @@ private final class NBKeyPopupView: UIView {
 private final class NBToolbarIconButton: UIButton {
     private let pillLayer = CALayer()
     var onForgivingTap: (() -> Void)?
+    /// 设为 true 时在手指按下瞬间（touchesBegan）即刻触发，高频连点 0 漏触
+    var triggersOnTouchDown: Bool = false
     private var tapSuppressed = false
 
     var pillColor: UIColor = .clear {
@@ -2518,8 +2543,11 @@ private final class NBToolbarIconButton: UIButton {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         tapSuppressed = false
-        if onForgivingTap != nil {
+        if let tap = onForgivingTap {
             isHighlighted = true
+            if triggersOnTouchDown {
+                tap()
+            }
             return
         }
         super.touchesBegan(touches, with: event)
@@ -2528,11 +2556,12 @@ private final class NBToolbarIconButton: UIButton {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let tap = onForgivingTap {
             isHighlighted = false
+            if triggersOnTouchDown { return }
             guard !tapSuppressed else {
                 tapSuppressed = false
                 return
             }
-            if let pt = touches.first?.location(in: self), bounds.insetBy(dx: -20, dy: -20).contains(pt) {
+            if let pt = touches.first?.location(in: self), bounds.insetBy(dx: -24, dy: -24).contains(pt) {
                 tap()
             }
             return

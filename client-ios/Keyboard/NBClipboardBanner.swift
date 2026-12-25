@@ -106,24 +106,13 @@ final class NBClipboardBannerView: UIView {
     private func updateTitle() {
         if iconOnly {
             contentButton.setImage(
-                UIImage(systemName: "doc.on.clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)),
+                UIImage(systemName: "doc.on.clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)),
                 for: .normal
             )
-            if showsSwipeDownHint {
-                let arrowCfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
-                let att = NSTextAttachment()
-                att.image = UIImage(systemName: "arrow.down", withConfiguration: arrowCfg)?.withRenderingMode(.alwaysTemplate)
-                att.bounds = CGRect(x: 0, y: -1, width: 10, height: 11)
-                let attr = NSMutableAttributedString(string: " ")
-                attr.append(NSAttributedString(attachment: att))
-                contentButton.setAttributedTitle(attr, for: .normal)
-                contentButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 3)
-            } else {
-                contentButton.setAttributedTitle(nil, for: .normal)
-                contentButton.setTitle(nil, for: .normal)
-                contentButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 2)
-            }
-            contentButton.accessibilityLabel = showsSwipeDownHint ? "下滑或轻点粘贴剪贴板" : "粘贴剪贴板"
+            contentButton.setAttributedTitle(nil, for: .normal)
+            contentButton.setTitle(nil, for: .normal)
+            contentButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 2)
+            contentButton.accessibilityLabel = "粘贴剪贴板"
         } else {
             contentButton.setAttributedTitle(nil, for: .normal)
             contentButton.setImage(
@@ -259,15 +248,16 @@ final class NBClipboardBannerView: UIView {
             layer.borderWidth = 0.5
             layer.borderColor = ink.withAlphaComponent(0.20).cgColor
         case .default:
+            // 默认皮肤下极度克制弱化，颜色与顶栏其他图标完全一致，像一枚轻透水印静静浮现
             backgroundColor = dark
-                ? UIColor(white: 1.0, alpha: 0.12)
-                : UIColor(white: 0.0, alpha: 0.065)
-            let ink: UIColor = .label
-            contentButton.tintColor = ink
-            contentButton.setTitleColor(ink, for: .normal)
-            closeButton.tintColor = .secondaryLabel
-            layer.borderWidth = 0.5
-            layer.borderColor = (dark ? UIColor.white : UIColor.black).withAlphaComponent(0.08).cgColor
+                ? UIColor(white: 1.0, alpha: 0.075)
+                : UIColor(white: 0.0, alpha: 0.04)
+            let muted = dark ? UIColor(white: 0.66, alpha: 1) : UIColor(white: 0.38, alpha: 1)
+            contentButton.tintColor = muted
+            contentButton.setTitleColor(muted, for: .normal)
+            closeButton.tintColor = muted.withAlphaComponent(0.55)
+            layer.borderWidth = 0
+            layer.borderColor = UIColor.clear.cgColor
         }
     }
 }

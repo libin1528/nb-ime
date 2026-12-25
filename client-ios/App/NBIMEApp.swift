@@ -2084,12 +2084,16 @@ private struct NBGestureSettingsView: View {
             NBGestureActionSheet(
                 gesture: gesture,
                 accentColor: badgeColor(for: gesture),
-                selected: model.config.action(for: gesture)
-            ) { action in
+                selected: model.config.action(for: gesture),
+                initialCustomText: model.config.customText(for: gesture)
+            ) { action, customText in
                 model.config.setAction(action, for: gesture)
+                if action == .customText {
+                    model.config.setCustomText(customText, for: gesture)
+                }
                 editingGesture = nil
             }
-            .presentationDetents([.medium])
+            .presentationDetents([.fraction(0.68), .large])
             .presentationDragIndicator(.visible)
         }
     }
@@ -2124,9 +2128,20 @@ private struct NBGestureSettingsView: View {
 
                                 Spacer()
 
-                                Text(current == .none ? "未绑定" : current.title)
+                                let actionLabel: String = {
+                                    if current == .none { return "未绑定" }
+                                    if current == .customText {
+                                        let custom = model.config.customText(for: kind).trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if custom.isEmpty { return "自定义文字（未填）" }
+                                        let preview = custom.count > 8 ? String(custom.prefix(8)) + "…" : custom
+                                        return "「\(preview)」"
+                                    }
+                                    return current.title
+                                }()
+                                Text(actionLabel)
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(current == .none ? .tertiary : .secondary)
+                                    .lineLimit(1)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(Capsule().fill(NBTheme.surfaceSubtle))
@@ -2147,12 +2162,33 @@ private struct NBGestureSettingsView: View {
     }
 }
 
-/// 精工 2 列手势动作选择面板（半屏优雅弹出，一点即选）
+/// 精工 2 列手势动作选择面板（支持自定义快捷文字编辑，一点即选）
 private struct NBGestureActionSheet: View {
     let gesture: NBGestureKind
     let accentColor: Color
     let selected: NBGestureAction
-    let onSelect: (NBGestureAction) -> Void
+    let initialCustomText: String
+    let onSave: (NBGestureAction, String) -> Void
+
+    @State private var currentSelection: NBGestureAction
+    @State private var customTextDraft: String
+    @FocusState private var customFieldFocused: Bool
+
+    init(
+        gesture: NBGestureKind,
+        accentColor: Color,
+        selected: NBGestureAction,
+        initialCustomText: String,
+        onSave: @escaping (NBGestureAction, String) -> Void
+    ) {
+        self.gesture = gesture
+        self.accentColor = accentColor
+        self.selected = selected
+        self.initialCustomText = initialCustomText
+        self.onSave = onSave
+        _currentSelection = State(initialValue: selected)
+        _customTextDraft = State(initialValue: initialCustomText)
+    }
 
     private func icon(for action: NBGestureAction) -> String {
         switch action {
@@ -2162,6 +2198,12 @@ private struct NBGestureActionSheet: View {
         case .pasteText: return "doc.on.clipboard"
         case .newline: return "return"
         case .copyAll: return "doc.on.doc"
+        case .cutAll: return "scissors"
+        case .replaceWithClipboard: return "arrow.triangle.2.circlepath.doc.on.clipboard"
+        case .cursorToStart: return "arrow.left.to.line"
+        case .cursorToEnd: return "arrow.right.to.line"
+        case .insertTimestamp: return "clock"
+        case .customText: return "text.quote"
         case .pasteImage: return "photo"
         case .switchEngine: return "bolt"
         case .dismissKeyboard: return "chevron.down"
@@ -2175,43 +2217,97 @@ private struct NBGestureActionSheet: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
-                Text(gesture.symbol)
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(accentColor)
-                    .frame(width: 40, height: 40)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(accentColor.opacity(0.13))
-                    )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(gesture.title)
-                        .font(.headline)
-                    Text(gesture.hint)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Text(gesture.symbol)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                        .frame(width: 40, height: 40)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(accentColor.opacity(0.13))
+                        )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(gesture.title)
+                            .font(.headline)
+                        Text(gesture.hint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
                 }
-                Spacer()
-            }
-            .padding(.top, 8)
+                .padding(.top, 8)
 
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(NBGestureAction.allCases) { act in
-                    let isSelected = act == selected
-                    Button {
-                        onSelect(act)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: icon(for: act))
-                                .font(.system(size: 13.5, weight: .medium))
-                            Text(act.title)
-                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                .lineLimit(1)
+                if currentSelection == .customText {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("快捷上屏文字")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("输入邮箱、地址、常用回复等…", text: $customTextDraft, axis: .vertical)
+                            .lineLimit(2...4)
+                            .font(.subheadline)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(NBTheme.surfaceSubtle)
+                            )
+                            .focused($customFieldFocused)
+
+                        Button {
+                            onSave(.customText, customTextDraft)
+                        } label: {
+                            Text("保存自定义文字")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(NBTheme.primaryButtonFg)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(NBTheme.primaryButtonBg)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(customTextDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .opacity(customTextDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
+                    }
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(NBTheme.surface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(NBTheme.hairline, lineWidth: 0.5)
+                    )
+                }
+
+                LazyVGrid(columns: columns, spacing: 9) {
+                    ForEach(NBGestureAction.allCases) { act in
+                        let isSelected = act == currentSelection
+                        Button {
+                            if act == .customText {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    currentSelection = .customText
+                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                    customFieldFocused = true
+                                }
+                            } else {
+                                onSave(act, customTextDraft)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: icon(for: act))
+                                    .font(.system(size: 13.5, weight: .medium))
+                                Text(act.title)
+                                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                    .lineLimit(1)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 14)
-                        .frame(height: 44)
+                        .frame(height: 42)
                         .foregroundStyle(isSelected ? NBTheme.primaryButtonFg : NBTheme.primaryInk)
                         .background(
                             RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -2225,11 +2321,12 @@ private struct NBGestureActionSheet: View {
                     .buttonStyle(.plain)
                 }
             }
-
-            Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
+        .scrollDismissesKeyboard(.interactively)
         .background(NBTheme.canvas.ignoresSafeArea())
     }
 }

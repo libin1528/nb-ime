@@ -327,13 +327,18 @@ final class KeyboardViewController: UIInputViewController {
         topBar.translatesAutoresizingMaskIntoConstraints = false
 
         modeChipButton.translatesAutoresizingMaskIntoConstraints = false
-        modeChipButton.addTarget(self, action: #selector(tapSwitchToTypingKeyboard), for: .touchUpInside)
+        modeChipButton.onForgivingTap = { [weak self] in self?.tapSwitchToTypingKeyboard() }
         modeChipButton.accessibilityLabel = "切换打字键盘，长按打开设置"
         let chipLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressOpenSettings(_:)))
         chipLongPress.minimumPressDuration = 0.45
+        chipLongPress.cancelsTouchesInView = false
         modeChipButton.addGestureRecognizer(chipLongPress)
         modeChipButton.setContentHuggingPriority(.required, for: .horizontal)
         modeChipButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            modeChipButton.widthAnchor.constraint(equalToConstant: 44),
+            modeChipButton.heightAnchor.constraint(equalToConstant: 52),
+        ])
 
         previewLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
         previewLabel.textColor = .secondaryLabel
@@ -378,7 +383,7 @@ final class KeyboardViewController: UIInputViewController {
         let topRightActions = UIStackView(arrangedSubviews: [topDeleteButton, dismissButton])
         topRightActions.axis = .horizontal
         topRightActions.alignment = .center
-        topRightActions.spacing = 2
+        topRightActions.spacing = 0
         topRightActions.setContentHuggingPriority(.required, for: .horizontal)
         topRightActions.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -401,7 +406,6 @@ final class KeyboardViewController: UIInputViewController {
         touchControl.addTarget(self, action: #selector(stageTouchDrag(_:with:)), for: [.touchDragInside, .touchDragOutside])
         touchControl.addTarget(self, action: #selector(stageTouchUp(_:with:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         voiceStage.addSubview(touchControl)
-        voiceStage.addSubview(voiceClipboardBanner)
 
         // 3. 底栏精工四键功能坞（42pt 原生级键帽高度）：
         //    左 [，|。|？] (114pt) · 中 [空格] (弹性) · 中右 [✦ 改稿] (72pt) · 最右 [发送/换行] (68pt 黄金终结位)
@@ -486,6 +490,7 @@ final class KeyboardViewController: UIInputViewController {
         bottomBar.addArrangedSubview(returnButton)
 
         view.addSubview(topBar)
+        view.addSubview(voiceClipboardBanner)
         mainVoiceStringRibbon.translatesAutoresizingMaskIntoConstraints = false
         mainVoiceStringRibbon.isHidden = true
         view.addSubview(mainVoiceStringRibbon)
@@ -523,6 +528,11 @@ final class KeyboardViewController: UIInputViewController {
             topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
             topBar.heightAnchor.constraint(equalToConstant: 56),
 
+            // 剪贴板胶囊直接锚定在屏幕绝对水平正中，与 26 键 / 九宫格 100% 像素对齐不跳动
+            voiceClipboardBanner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            voiceClipboardBanner.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            voiceClipboardBanner.heightAnchor.constraint(equalToConstant: 28),
+
             mainVoiceStringRibbon.topAnchor.constraint(equalTo: topBar.topAnchor),
             mainVoiceStringRibbon.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
             mainVoiceStringRibbon.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
@@ -539,11 +549,6 @@ final class KeyboardViewController: UIInputViewController {
             touchControl.bottomAnchor.constraint(equalTo: voiceStage.bottomAnchor),
             touchControl.leadingAnchor.constraint(equalTo: voiceStage.leadingAnchor),
             touchControl.trailingAnchor.constraint(equalTo: voiceStage.trailingAnchor),
-
-            voiceClipboardBanner.centerXAnchor.constraint(equalTo: voiceStage.centerXAnchor),
-            voiceClipboardBanner.bottomAnchor.constraint(equalTo: voiceStage.bottomAnchor, constant: -6),
-            voiceClipboardBanner.leadingAnchor.constraint(greaterThanOrEqualTo: voiceStage.leadingAnchor, constant: 16),
-            voiceClipboardBanner.trailingAnchor.constraint(lessThanOrEqualTo: voiceStage.trailingAnchor, constant: -16),
 
             bottomBar.topAnchor.constraint(equalTo: voiceStage.bottomAnchor),
             bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 6),
@@ -597,7 +602,8 @@ final class KeyboardViewController: UIInputViewController {
             if skin == .jellyDragon || (skin == .azeroth && lower) {
                 button.titleLabel?.transform = CGAffineTransform(translationX: 4.3, y: lower ? -4 : 0)
             } else if skin == .default && lower {
-                button.titleLabel?.transform = CGAffineTransform(translationX: 3.2, y: -1.5)
+                let yShift: CGFloat = (button.currentTitle == "。") ? -2.6 : -1.4
+                button.titleLabel?.transform = CGAffineTransform(translationX: 3.2, y: yShift)
             } else {
                 button.titleLabel?.transform = .identity
             }
@@ -669,7 +675,7 @@ final class KeyboardViewController: UIInputViewController {
         let d = UIView()
         d.translatesAutoresizingMaskIntoConstraints = false
         d.backgroundColor = UIColor { t in
-            t.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.09) : UIColor(white: 0, alpha: 0.07)
+            t.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.14) : UIColor(white: 0, alpha: 0.11)
         }
         NSLayoutConstraint.activate([
             d.widthAnchor.constraint(equalToConstant: 0.5),
@@ -690,6 +696,7 @@ final class KeyboardViewController: UIInputViewController {
 
     @objc private func handleLongPressOpenSettings(_ gr: UILongPressGestureRecognizer) {
         guard gr.state == .began else { return }
+        modeChipButton.suppressNextTap()
         if config.haptics { impactMedium.impactOccurred() }
         openHostApp(path: "settings")
     }
@@ -753,11 +760,11 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateVoiceClipboardVisibility() {
-        let shouldShow = !isTypingMode && phase == .idle && feedbackResetWorkItem == nil && voiceClipboardBanner.isShowingPrompt
+        let hasPreview = !(previewLabel.text ?? "").isEmpty
+        let shouldShow = !isTypingMode && phase == .idle && feedbackResetWorkItem == nil && !hasPreview && voiceClipboardBanner.isShowingPrompt
         voiceClipboardBanner.alpha = shouldShow ? 1 : 0
         voiceClipboardBanner.isUserInteractionEnabled = shouldShow
-        // 小鱼人/粉龙皮肤下「按住说话」文字位于画布最下方，可粘贴标识出现时平滑让位避免重叠
-        invitePromptView.setIdleTitleSuppressed(shouldShow && config.activeSkin != .default)
+        invitePromptView.setIdleTitleSuppressed(false)
     }
 
     private func pasteTextFromClipboardBanner(_ text: String) {
@@ -771,14 +778,18 @@ final class KeyboardViewController: UIInputViewController {
         if config.haptics { impactLight.impactOccurred() }
     }
 
-    /// 从键盘扩展安全唤起主 App（例如 nbime://settings），兼容 APPLICATION_EXTENSION_API_ONLY
+    /// 从键盘扩展安全唤起主 App（例如 nbime://settings），兼容 iOS 18+ 与 APPLICATION_EXTENSION_API_ONLY
     private func openHostApp(path: String) {
         guard let url = URL(string: "nbime://\(path)") else { return }
+        // iOS 18+ 起旧的 openURL: 已被静默废弃，须走现代 openURL:options:completionHandler:
+        let modernSelector = NSSelectorFromString("openURL:options:completionHandler:")
         var responder: UIResponder? = self
-        let openSelector = NSSelectorFromString("openURL:")
         while let current = responder {
-            if current.responds(to: openSelector) {
-                current.perform(openSelector, with: url)
+            if let app = current as? UIApplication, app.responds(to: modernSelector) {
+                typealias OpenFunc = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, ((Bool) -> Void)?) -> Void
+                let imp = app.method(for: modernSelector)
+                let fn = unsafeBitCast(imp, to: OpenFunc.self)
+                fn(app, modernSelector, url as NSURL, NSDictionary(), nil)
                 return
             }
             responder = current.next
@@ -1111,6 +1122,12 @@ final class KeyboardViewController: UIInputViewController {
         case .send: performSendGesture(spell: spell, endPoint: endPoint)
         case .pasteText: performPasteTextGesture(spell: spell, endPoint: endPoint)
         case .copyAll: performCopyAllGesture(spell: spell, endPoint: endPoint)
+        case .cutAll: performCutAllGesture(spell: spell, endPoint: endPoint)
+        case .replaceWithClipboard: performReplaceWithClipboardGesture(spell: spell, endPoint: endPoint)
+        case .cursorToStart: performMoveCursorToEdge(toEnd: false, spell: spell)
+        case .cursorToEnd: performMoveCursorToEdge(toEnd: true, spell: spell)
+        case .insertTimestamp: performInsertTimestampGesture(spell: spell)
+        case .customText: performCustomTextGesture(for: gesture, spell: spell, endPoint: endPoint)
         case .pasteImage: performCirclePasteImageGesture(spell: spell, endPoint: endPoint)
         case .switchEngine:
             cyclePolishMode()
@@ -1178,6 +1195,104 @@ final class KeyboardViewController: UIInputViewController {
         voiceClipboardBanner.markCurrentClipboardConsumed()
         typingKeyboardView.clipboardBanner.markCurrentClipboardConsumed()
         updateVoiceClipboardVisibility()
+        if config.haptics { impactLight.impactOccurred() }
+        haloView.triggerSpell(spell)
+    }
+
+    private func performCutAllGesture(spell: NBAntigravityHaloView.SpellKind, endPoint: CGPoint?) {
+        guard hasFullAccess else {
+            triggerFizzle(at: endPoint)
+            return
+        }
+        let fullText = readFullInputText()
+        guard !fullText.isEmpty || textDocumentProxy.hasText else {
+            triggerFizzle(at: endPoint)
+            return
+        }
+        if !fullText.isEmpty {
+            UIPasteboard.general.string = fullText
+            pushUndo(.restoreDeleted(fullText))
+        }
+        replaceAllInputText(with: "")
+        voiceClipboardBanner.markCurrentClipboardConsumed()
+        typingKeyboardView.clipboardBanner.markCurrentClipboardConsumed()
+        updateVoiceClipboardVisibility()
+        if config.haptics { impactMedium.impactOccurred() }
+        haloView.triggerSpell(spell)
+    }
+
+    private func performReplaceWithClipboardGesture(spell: NBAntigravityHaloView.SpellKind, endPoint: CGPoint?) {
+        guard hasFullAccess, let clip = UIPasteboard.general.string, !clip.isEmpty else {
+            triggerFizzle(at: endPoint)
+            return
+        }
+        let previous = readFullInputText()
+        replaceAllInputText(with: clip)
+        if !previous.isEmpty {
+            pushUndo(.replaceAll(previous: previous, current: clip))
+        } else {
+            pushUndo(.removeInserted(clip))
+        }
+        voiceClipboardBanner.markCurrentClipboardConsumed()
+        typingKeyboardView.clipboardBanner.markCurrentClipboardConsumed()
+        updateVoiceClipboardVisibility()
+        if config.haptics { impactMedium.impactOccurred() }
+        haloView.triggerSpell(spell)
+    }
+
+    private func performMoveCursorToEdge(toEnd: Bool, spell: NBAntigravityHaloView.SpellKind) {
+        func step(remaining: Int) {
+            guard remaining > 0 else { return }
+            let text = toEnd
+                ? (textDocumentProxy.documentContextAfterInput ?? "")
+                : (textDocumentProxy.documentContextBeforeInput ?? "")
+            guard !text.isEmpty else { return }
+            let count = min(text.utf16.count, 160)
+            textDocumentProxy.adjustTextPosition(byCharacterOffset: toEnd ? count : -count)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                self?.performMoveCursorStep(toEnd: toEnd, remaining: remaining - 1)
+            }
+        }
+        step(remaining: 20)
+        if config.haptics { impactSoft.impactOccurred() }
+        haloView.triggerSpell(spell)
+    }
+
+    private func performMoveCursorStep(toEnd: Bool, remaining: Int) {
+        guard remaining > 0 else { return }
+        let text = toEnd
+            ? (textDocumentProxy.documentContextAfterInput ?? "")
+            : (textDocumentProxy.documentContextBeforeInput ?? "")
+        guard !text.isEmpty else { return }
+        let count = min(text.utf16.count, 160)
+        textDocumentProxy.adjustTextPosition(byCharacterOffset: toEnd ? count : -count)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            self?.performMoveCursorStep(toEnd: toEnd, remaining: remaining - 1)
+        }
+    }
+
+    private func performInsertTimestampGesture(spell: NBAntigravityHaloView.SpellKind) {
+        let df = DateFormatter()
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        let stamp = df.string(from: Date())
+        textDocumentProxy.insertText(stamp)
+        pushUndo(.removeInserted(stamp))
+        updateReturnButtonState()
+        if config.haptics { impactSoft.impactOccurred() }
+        haloView.triggerSpell(spell)
+    }
+
+    private func performCustomTextGesture(for gesture: NBGestureKind, spell: NBAntigravityHaloView.SpellKind, endPoint: CGPoint?) {
+        let text = config.customText(for: gesture)
+        guard !text.isEmpty else {
+            triggerFizzle(at: endPoint)
+            flashCanvasFeedback("请在设置中填写自定义文字", icon: nil)
+            return
+        }
+        textDocumentProxy.insertText(text)
+        pushUndo(.removeInserted(text))
+        updateReturnButtonState()
         if config.haptics { impactLight.impactOccurred() }
         haloView.triggerSpell(spell)
     }
@@ -2295,11 +2410,9 @@ private final class NBKeyButton: UIButton {
                 setTitleColor(.white, for: .normal)
                 layer.shadowOpacity = 0.24
             } else {
+                // 常态下与空格、标点保持一致的中性墨色，整排底栏极简统一；按住改稿时再点亮紫靛色
                 backgroundColor = keyFace
-                let iconTint = dark
-                    ? UIColor(red: 0.72, green: 0.69, blue: 0.98, alpha: 0.92)
-                    : UIColor(red: 0.39, green: 0.34, blue: 0.84, alpha: 0.88)
-                tintColor = iconTint
+                tintColor = ink
                 setTitleColor(ink, for: .normal)
                 layer.shadowOpacity = keyShadow
             }
@@ -2341,7 +2454,7 @@ private final class NBTopIconButton: UIButton {
         updateTint()
         setSymbol(symbol)
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 48),
+            widthAnchor.constraint(equalToConstant: 44),
             heightAnchor.constraint(equalToConstant: 52)
         ])
     }
@@ -2400,6 +2513,12 @@ private final class NBModeChipButton: UIButton {
     var skin: NBKeyboardSkin = .default {
         didSet { applyAppearance() }
     }
+    var onForgivingTap: (() -> Void)?
+    private var tapSuppressed = false
+
+    func suppressNextTap() {
+        tapSuppressed = true
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2429,7 +2548,40 @@ private final class NBModeChipButton: UIButton {
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -8, dy: -10).contains(point)
+        bounds.insetBy(dx: -10, dy: -12).contains(point)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        tapSuppressed = false
+        if onForgivingTap != nil {
+            isHighlighted = true
+            return
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let tap = onForgivingTap {
+            isHighlighted = false
+            guard !tapSuppressed else {
+                tapSuppressed = false
+                return
+            }
+            if let pt = touches.first?.location(in: self), bounds.insetBy(dx: -28, dy: -28).contains(pt) {
+                tap()
+            }
+            return
+        }
+        super.touchesEnded(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if onForgivingTap != nil {
+            isHighlighted = false
+            tapSuppressed = false
+            return
+        }
+        super.touchesCancelled(touches, with: event)
     }
 
     override var isHighlighted: Bool {
@@ -2451,7 +2603,7 @@ private final class NBModeChipButton: UIButton {
         RoseKeys.dress(self, skin)
         let isIconOnly = (currentTitle ?? "").isEmpty
         if isIconOnly {
-            contentEdgeInsets = UIEdgeInsets(top: 14, left: 12, bottom: 14, right: 12)
+            contentEdgeInsets = UIEdgeInsets(top: 14, left: 10, bottom: 14, right: 10)
             layer.cornerRadius = 10
         } else {
             contentEdgeInsets = skin == .jellyDragon ? UIEdgeInsets(top: 10, left: 13, bottom: 10, right: 13)
@@ -2900,12 +3052,11 @@ private final class NBMiniRainbowHaloView: UIView {
 
         switch state {
         case .online:
-            let p: CGFloat = dark ? 0.24 : 0.20
-            blob(0x4391FF, 0.30, 0.52, 0.36, 0.44, p)         // 蓝
-            blob(0x3ACA7A, 0.43, 0.46, 0.28, 0.40, p * 0.88)  // 绿
-            blob(0xFFCE2A, 0.54, 0.44, 0.26, 0.38, p * 0.85)  // 暖黄
-            blob(0xFF573B, 0.66, 0.50, 0.30, 0.42, p * 0.90)  // 珊瑚
-            blob(0x9E7BFF, 0.50, 0.58, 0.34, 0.40, p * 0.78)  // 紫
+            // 与顶栏冰蓝晴空琴弦同源的清透冷色柔雾，彻底消除暖红绿斑块与冷色弦波的色系割裂
+            let p: CGFloat = dark ? 0.22 : 0.16
+            blob(0x4A8CFF, 0.36, 0.50, 0.40, 0.44, p)         // 冰川蓝
+            blob(0x56CCF2, 0.52, 0.48, 0.34, 0.42, p * 0.95)  // 晴空青
+            blob(0x8B7CF6, 0.64, 0.52, 0.36, 0.40, p * 0.72)  // 淡靛紫
         case .connecting:
             blob(0xF59E0B, 0.50, 0.50, 0.42, 0.44, dark ? 0.22 : 0.16)
         case .offline:

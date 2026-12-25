@@ -289,6 +289,12 @@ enum NBGestureAction: String, CaseIterable, Codable, Identifiable {
     case pasteText
     case newline
     case copyAll
+    case cutAll
+    case replaceWithClipboard
+    case cursorToStart
+    case cursorToEnd
+    case insertTimestamp
+    case customText
     case pasteImage
     case switchEngine
     case dismissKeyboard
@@ -304,6 +310,12 @@ enum NBGestureAction: String, CaseIterable, Codable, Identifiable {
         case .pasteText: return "粘贴文字"
         case .newline: return "换行"
         case .copyAll: return "复制全文"
+        case .cutAll: return "剪切全文"
+        case .replaceWithClipboard: return "粘贴覆盖"
+        case .cursorToStart: return "光标到开头"
+        case .cursorToEnd: return "光标到末尾"
+        case .insertTimestamp: return "插入时间"
+        case .customText: return "自定义文字"
         case .pasteImage: return "剪贴板图像"
         case .switchEngine: return "切换润色引擎"
         case .dismissKeyboard: return "收起键盘"
@@ -335,6 +347,8 @@ struct NBConfig: Codable, Equatable {
     var lastSyncedAt: Date? = nil
     /// 手势法术绑定表（key: NBGestureKind.rawValue, value: NBGestureAction.rawValue），缺省项自动使用 defaultAction
     var gestureBindings: [String: String]? = nil
+    /// 每个手势对应的自定义快捷文字（当绑定为 .customText 时触发上屏）
+    var gestureCustomTexts: [String: String]? = nil
     /// 键盘皮肤主题（缺省自动回落为默认皮肤）
     var keyboardSkin: NBKeyboardSkin? = nil
     /// 上次使用的补充打字键盘布局（缺省为中文 26 键）
@@ -455,6 +469,22 @@ struct NBConfig: Codable, Equatable {
 
     mutating func resetGestureBindings() {
         gestureBindings = nil
+        gestureCustomTexts = nil
+    }
+
+    func customText(for gesture: NBGestureKind) -> String {
+        gestureCustomTexts?[gesture.rawValue] ?? ""
+    }
+
+    mutating func setCustomText(_ text: String, for gesture: NBGestureKind) {
+        var map = gestureCustomTexts ?? [:]
+        let trimmed = text
+        if trimmed.isEmpty {
+            map.removeValue(forKey: gesture.rawValue)
+        } else {
+            map[gesture.rawValue] = trimmed
+        }
+        gestureCustomTexts = map.isEmpty ? nil : map
     }
 
     var enabledGestureCount: Int {
