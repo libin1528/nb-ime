@@ -533,7 +533,7 @@ final class KeyboardViewController: UIInputViewController {
             voiceStage.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
             invitePromptView.centerXAnchor.constraint(equalTo: voiceStage.centerXAnchor),
-            invitePromptView.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: -2),
+            invitePromptView.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: -12),
 
             touchControl.topAnchor.constraint(equalTo: voiceStage.topAnchor),
             touchControl.bottomAnchor.constraint(equalTo: voiceStage.bottomAnchor),
@@ -582,6 +582,7 @@ final class KeyboardViewController: UIInputViewController {
         invitePromptView.setSkin(skin)
         modeChipButton.skin = skin
         voiceClipboardBanner.skin = skin
+        voiceClipboardBanner.iconOnly = (skin == .default)
         voiceClipboardBanner.showsSwipeDownHint = (config.action(for: .swipeDown) == .pasteText)
         typingKeyboardView.skin = skin
         topDeleteButton.skin = skin
@@ -608,17 +609,48 @@ final class KeyboardViewController: UIInputViewController {
 
         switch skin {
         case .azeroth:
+            spaceButton.setImage(nil, for: .normal)
+            spaceButton.setTitle("空格", for: .normal)
+            editButton.setImage(
+                UIImage(systemName: "wand.and.stars", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))?
+                    .withRenderingMode(.alwaysTemplate),
+                for: .normal
+            )
+            editButton.setTitle(" 改稿", for: .normal)
             previewLabel.textColor = FishKeys.ink
         case .jellyDragon:
+            spaceButton.setImage(nil, for: .normal)
+            spaceButton.setTitle("空格", for: .normal)
             spaceButton.setTitleColor(RoseKeys.berry, for: .normal)
+            editButton.setImage(
+                UIImage(systemName: "wand.and.stars", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))?
+                    .withRenderingMode(.alwaysTemplate),
+                for: .normal
+            )
+            editButton.setTitle(" 改稿", for: .normal)
             previewLabel.textColor = RoseKeys.ink
         case .default:
             let dark = traitCollection.userInterfaceStyle == .dark
             let ink = dark ? UIColor(white: 0.97, alpha: 1) : UIColor(white: 0.08, alpha: 1)
             for btn in punctButtons { btn.setTitleColor(ink, for: .normal) }
-            spaceButton.setTitleColor(ink, for: .normal)
+            // 默认输入界面全面去文字化：空格、改稿均采用极简图形图标
+            spaceButton.setTitle(nil, for: .normal)
+            spaceButton.setImage(
+                UIImage(systemName: "space", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))?
+                    .withRenderingMode(.alwaysTemplate),
+                for: .normal
+            )
+            spaceButton.accessibilityLabel = "空格"
+            editButton.setTitle(nil, for: .normal)
+            editButton.setImage(
+                UIImage(systemName: "wand.and.stars", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16.5, weight: .medium))?
+                    .withRenderingMode(.alwaysTemplate),
+                for: .normal
+            )
+            editButton.accessibilityLabel = "按住改稿"
             previewLabel.textColor = dark ? UIColor(white: 0.66, alpha: 1) : UIColor(white: 0.38, alpha: 1)
         }
+        updateReturnButtonState()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -1261,10 +1293,30 @@ final class KeyboardViewController: UIInputViewController {
         case .next: title = "下一项"
         default: title = "换行"
         }
-        if returnButton.currentTitle != title { returnButton.setTitle(title, for: .normal) }
+
+        let hasContent = textDocumentProxy.hasText || !readFullInputText().isEmpty
+        if config.activeSkin == .default {
+            let symbolName: String
+            switch type {
+            case .send: symbolName = hasContent ? "paperplane.fill" : "paperplane"
+            case .search, .google, .yahoo: symbolName = "magnifyingglass"
+            case .go, .next, .continue: symbolName = "arrow.right"
+            case .done: symbolName = "checkmark"
+            default: symbolName = "return"
+            }
+            returnButton.setTitle(nil, for: .normal)
+            returnButton.setImage(
+                UIImage(systemName: symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))?
+                    .withRenderingMode(.alwaysTemplate),
+                for: .normal
+            )
+            returnButton.accessibilityLabel = title
+        } else {
+            returnButton.setImage(nil, for: .normal)
+            if returnButton.currentTitle != title { returnButton.setTitle(title, for: .normal) }
+        }
 
         if isSubmitKey(type) {
-            let hasContent = textDocumentProxy.hasText || !readFullInputText().isEmpty
             // 发送 / 搜索 / 前往：输入框为空时明确禁用不可点；有内容时点亮高对比主按钮
             returnButton.isPrimaryProminent = true
             returnButton.isEnabled = hasContent
@@ -2438,6 +2490,7 @@ private final class NBInvitePromptView: UIView {
     private let rightMeter = FishMeter()
     private let dragon = NBDragonView()
     private let idleTitleLabel = UILabel()
+    private let idleTouchIcon = UIImageView()
 
     private let statusStack = UIStackView()
     private let statusIcon = UIImageView()
@@ -2480,6 +2533,15 @@ private final class NBInvitePromptView: UIView {
         idleTitleLabel.textAlignment = .center
         idleContainer.addSubview(idleTitleLabel)
 
+        idleTouchIcon.translatesAutoresizingMaskIntoConstraints = false
+        idleTouchIcon.contentMode = .scaleAspectFit
+        idleTouchIcon.image = UIImage(
+            systemName: "hand.tap",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .light)
+        )
+        idleTouchIcon.isHidden = true
+        idleContainer.addSubview(idleTouchIcon)
+
         // 状态反馈态（单行精炼提示）
         statusStack.axis = .horizontal
         statusStack.alignment = .center
@@ -2519,10 +2581,14 @@ private final class NBInvitePromptView: UIView {
             idleTitleLabel.centerXAnchor.constraint(equalTo: idleContainer.centerXAnchor),
             idleTitleLabel.centerYAnchor.constraint(equalTo: idleContainer.centerYAnchor),
 
+            idleTouchIcon.centerXAnchor.constraint(equalTo: idleContainer.centerXAnchor),
+            idleTouchIcon.centerYAnchor.constraint(equalTo: idleContainer.centerYAnchor),
+
             statusStack.centerXAnchor.constraint(equalTo: centerXAnchor),
             statusStack.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
+        updateIdleTitleText()
         applyColors()
         showIdleInvite()
     }
@@ -2549,6 +2615,10 @@ private final class NBInvitePromptView: UIView {
     }
 
     private func updateIdleTitleText() {
+        let useMinimalTouchIcon = (skin == .default && connectionState == .online)
+        idleTouchIcon.isHidden = !useMinimalTouchIcon
+        idleTitleLabel.isHidden = useMinimalTouchIcon
+
         let text: String
         switch connectionState {
         case .online:
@@ -2611,6 +2681,9 @@ private final class NBInvitePromptView: UIView {
             idleTitleLabel.textColor = dark
                 ? UIColor(white: 1.0, alpha: connectionState == .online ? 0.64 : 0.42)
                 : UIColor(red: 0.14, green: 0.16, blue: 0.24, alpha: connectionState == .online ? 0.56 : 0.38)
+            idleTouchIcon.tintColor = dark
+                ? UIColor(white: 1.0, alpha: 0.30)
+                : UIColor(white: 0.10, alpha: 0.28)
         }
     }
 
