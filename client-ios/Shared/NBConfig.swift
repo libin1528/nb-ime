@@ -228,7 +228,9 @@ struct NBConfig: Codable, Equatable {
     var syncPort: Int = 16119
     var useSSH: Bool?
     var independentProfile: Bool?
-    var usesSSH: Bool { useSSH ?? NBRemote.provisioned }
+    var gatewayOrigin: String?
+    var useGateway: Bool?
+    var usesSSH: Bool { !usesGateway && (useSSH ?? NBRemote.provisioned) }
     var language: String = "auto"
     var polishProvider: NBPolishProvider = .flash
     var polishClean: NBPolishLevel = .strong
@@ -270,10 +272,11 @@ struct NBConfig: Codable, Equatable {
 
     /// 仅包含网络与引擎相关字段，用于连接探测防竞态（不受 lastSyncedAt 影响）。
     var connectionKey: String {
-        "\(usesSSH)|\(serverHost)|\(serverPort)|\(polishPort)|\(transcribePort)|\(polishProvider.rawValue)"
+        "\(usesGateway)|\(gatewayOrigin ?? "")|\(usesSSH)|\(serverHost)|\(serverPort)|\(polishPort)|\(transcribePort)|\(polishProvider.rawValue)"
     }
 
     var asrURL: URL? {
+        if usesGateway { return gatewayURL("stream") }
         if usesSSH { return NBRemote.shared.url(6016) }
         let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
@@ -285,6 +288,10 @@ struct NBConfig: Codable, Equatable {
 
     func polishURL(path: String, localOnly: Bool = false) -> URL? {
         let flash = !localOnly && polishProvider == .flash
+        if usesGateway {
+            let status = path == "/health" || path.hasSuffix("/status")
+            return gatewayURL((flash ? "flash" : "local") + (status ? "/status" : ""))
+        }
         if usesSSH { return NBRemote.shared.url(flash ? 6018 : 6017, path: path) }
         let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
@@ -296,7 +303,7 @@ struct NBConfig: Codable, Equatable {
     }
 
     var syncProfileURL: URL? {
-        guard !usesSSH, independentProfile != true else { return nil }
+        guard !encryptedRemote, independentProfile != true else { return nil }
         let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
         if host.hasPrefix("http://") || host.hasPrefix("https://") {
@@ -306,7 +313,7 @@ struct NBConfig: Codable, Equatable {
     }
 
     var syncFeedbackURL: URL? {
-        guard !usesSSH, independentProfile != true else { return nil }
+        guard !encryptedRemote, independentProfile != true else { return nil }
         let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return nil }
         if host.hasPrefix("http://") || host.hasPrefix("https://") {
@@ -502,6 +509,7 @@ struct NBHistoryItem: Codable, Identifiable, Equatable {
     let asrMs: Int?
     let polishMs: Int?
     let totalMs: Int?
+    let transfer: NBVoiceTransfer?
 
     var charCount: Int { final.count }
     var wasPolished: Bool { raw != final }
@@ -531,14 +539,15 @@ enum NBHistoryStore {
         serverMs: Int? = nil,
         asrMs: Int? = nil,
         polishMs: Int? = nil,
-        totalMs: Int? = nil
+        totalMs: Int? = nil,
+        transfer: NBVoiceTransfer? = nil
     ) {
         let trimmed = final.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let item = NBHistoryItem(
             id: UUID(), date: Date(), raw: raw, final: trimmed,
             providerTag: providerTag, note: note, tailMs: tailMs,
-            serverMs: serverMs, asrMs: asrMs, polishMs: polishMs, totalMs: totalMs
+            serverMs: serverMs, asrMs: asrMs, polishMs: polishMs, totalMs: totalMs, transfer: transfer
         )
         writer.async {
             var items = load()

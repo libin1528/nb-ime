@@ -1,8 +1,7 @@
 import Foundation
 import Network
 
-/// 与桌面端 Network.swift 完全一致的 CapsWriter WebSocket 识别客户端。
-/// 协议：JSON 文本帧，音频为 16 kHz 单声道 Float32 的 Base64。
+/// Legacy CapsWriter or authenticated voice V2. A dropped socket never owns the recording.
 final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     private var session: URLSession!
     private var task: URLSessionWebSocketTask?
@@ -11,18 +10,36 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     private var generation = 0
     private var retryAttempt = 0
     private var config: NBConfig?
-    private var pending: [String] = []
-    private var pendingBytes = 0
-    private var audioID: String?
-    private var sentAudio = false
-    var onInterrupted: (() -> Void)?
+    private var turn: NBVoiceTurn?
+    private var opening = false
+    private var retryScheduled = false
+    private var offlineSince: Date?
+    var recovering: Bool { offlineSince != nil }
+    private var pathUnavailable = false
+    private var pingSequence = 0
+    private var pingPending = false
+    private var pingCallbacks: [(Double?) -> Void] = []
+    private var watch: DispatchWorkItem?
+    private var resultProbe: DispatchWorkItem?
+    var onInterrupted: ((String) -> Void)?
+    var onReconnecting: (() -> Void)?
     var onUnavailable: (() -> Void)?
     var onOpen: (() -> Void)?
+    var onRecovering: (() -> Void)?
+
     func discardAudio() {
-        pending.removeAll()
-        pendingBytes = 0
-        audioID = nil
-        sentAudio = false
+        // A queued encoder can be cancelled before begin. The gateway rejects unknown IDs.
+        if let active = turn, connected, active.began, let cancel = try? active.control("cancel") {
+            task?.send(cancel) { _ in }
+        }
+        let interruptedLegacy = turn?.usesGateway == false && connected
+        turn = nil
+        resultProbe?.cancel()
+        resultProbe = nil
+        watch?.cancel()
+        watch = nil
+        // An unfinished legacy socket may still hold PCM for a cancelled utterance.
+        if interruptedLegacy && !stopped { retry(delay: 0.1, resetTunnel: false) }
     }
     private var stopped = false
 
@@ -34,7 +51,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     private(set) var latencyMs: Double?
 
     var onState: ((Bool) -> Void)?
-    var onResult: ((_ taskId: String, _ isFinal: Bool, _ text: String, _ serverMs: Int?) -> Void)?
+    var onResult: ((_ taskId: String, _ isFinal: Bool, _ text: String, _ serverMs: Int?, _ transfer: NBVoiceTransfer?) -> Void)?
 
     // Compare two timestamps from the same machine. Never subtract the phone's
     // clock from the server's clock. Older servers may omit either field.
@@ -45,13 +62,17 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func createSession() {
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
         cfg.waitsForConnectivity = false
         session = URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
     }
 
     func connect(_ config: NBConfig) {
-        guard self.config?.connectionKey != config.connectionKey || stopped else { return }
+        guard self.config?.connectionKey != config.connectionKey || stopped else {
+            if !connected { wake() }
+            return
+        }
         stop()
         stopped = false
         retryAttempt = 0
@@ -62,25 +83,42 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         var prior: NWPath?
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             guard let self, let monitor, self.monitor === monitor else { return }
+            self.pathUnavailable = path.status == .unsatisfied
             defer { prior = path }
-            guard let prior, path != prior else { return }
-            self.retry(delay: 0.15)
+            guard path != prior, path.status == .satisfied else { return }
+            // A path update alone says nothing about the existing socket.
+            if self.connected {
+                if prior != nil { self.ping() }
+            } else { self.wake() }
         }
         monitor.start(queue: .main)
         open()
     }
 
+    private func wake() {
+        guard !stopped, !pathUnavailable, !opening, task == nil else { return }
+        generation += 1 // supersede idle backoff
+        retryScheduled = false
+        retryAttempt = 0
+        open()
+    }
+
     private func open() {
-        guard !stopped, let config else { return }
+        guard !stopped, !pathUnavailable, !opening, task == nil, let config else { return }
+        opening = true
         let ticket = generation
         NBRemote.shared.prepare(config) { [weak self] ok in
             guard let self, self.generation == ticket else { return }
+            self.opening = false
             guard ok, let url = config.asrURL else {
                 self.retry()
                 return
             }
-            let ws = self.session.webSocketTask(with: url, protocols: ["binary"])
-            ws.maximumMessageSize = 32 << 20
+            var request = URLRequest(url: url)
+            guard config.authorize(&request) else { self.retry(); return }
+            let ws = config.usesGateway ? self.session.webSocketTask(with: request)
+                : self.session.webSocketTask(with: url, protocols: ["binary"])
+            ws.maximumMessageSize = config.usesGateway ? 256 << 10 : 32 << 20
             self.task = ws
             ws.resume()
             self.receive(ws)
@@ -91,7 +129,13 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    private func closeSocket() {
+    private func closeSocket(resetTunnel: Bool = true) {
+        opening = false
+        resultProbe?.cancel()
+        resultProbe = nil
+        watch?.cancel()
+        watch = nil
+        turn?.disconnect()
         generation += 1
         pingTimer?.invalidate()
         pingTimer = nil
@@ -99,14 +143,18 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         task = nil
         connected = false
         latencyMs = nil
-        if config?.usesSSH == true { NBRemote.shared.reset() }
+        finishPing(nil)
+        if resetTunnel && config?.usesSSH == true { NBRemote.shared.reset() }
     }
 
     func stop() {
         stopped = true
+        offlineSince = nil
+        retryScheduled = false
         retryAttempt = 0
         monitor?.cancel()
         monitor = nil
+        pathUnavailable = false
         discardAudio()
         closeSocket()
         session?.invalidateAndCancel()
@@ -114,28 +162,40 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         config = nil
     }
 
-    private func retry(delay: Double? = nil) {
-        guard !stopped else { return }
-        closeSocket()
-        if sentAudio {
-            discardAudio()
-            onInterrupted?()
+    private func retry(delay: Double? = nil, resetTunnel: Bool = true) {
+        guard !stopped, !retryScheduled else { return }
+        retryScheduled = true
+        closeSocket(resetTunnel: resetTunnel && retryAttempt > 0)
+        if offlineSince == nil {
+            offlineSince = Date()
+            let since = offlineSince
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, !self.stopped, !self.connected, self.offlineSince == since else { return }
+                self.onReconnecting?()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                guard let self, !self.stopped, !self.connected, self.offlineSince == since else { return }
+                self.onUnavailable?()
+            }
         }
-        onUnavailable?()
-        // 网络切换等显式传入延迟时重置退避；常规断线按 2s → 4s → 8s → 16s → 30s 指数退避，降低射频和握手耗电
-        let wait: Double
-        if let explicit = delay {
-            retryAttempt = 0
-            wait = explicit
-        } else {
-            wait = min(30.0, 2.0 * pow(2.0, Double(min(retryAttempt, 4))))
-            retryAttempt += 1
-        }
+        if turn != nil { onRecovering?() }
+        let idle = turn == nil || (turn?.finished == true && (offlineSince?.timeIntervalSinceNow ?? 0) < -60)
+        let schedule: [Double] = idle ? [0.4, 2, 4, 8, 16, 30] : [0.15, 0.5, 1, 2, 3]
+        let wait = delay ?? schedule[min(retryAttempt, schedule.count - 1)]
+        retryAttempt += 1
         let ticket = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.generation == ticket else { return }
+            self.retryScheduled = false
             self.open()
         }
+    }
+
+    private func finishPing(_ latency: Double?) {
+        pingPending = false
+        let callbacks = pingCallbacks
+        pingCallbacks.removeAll()
+        callbacks.forEach { $0(latency) }
     }
 
     func ping(_ done: ((Double?) -> Void)? = nil) {
@@ -143,14 +203,26 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
             done?(nil)
             return
         }
-        let t0 = Date()
+        if let done { pingCallbacks.append(done) }
+        // Path changes and the main app's probe share one ping and one deadline.
+        guard !pingPending else { return }
+        pingPending = true
+        pingSequence += 1
+        let sequence = pingSequence
+        let timeout: TimeInterval = turn?.finished == true ? 3 : 5
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self, weak t] in
+            guard let self, let t, t === self.task, self.pingPending, sequence == self.pingSequence else { return }
+            self.retry()
+        }
+        let t0 = ProcessInfo.processInfo.systemUptime
         t.sendPing { [weak self] err in
             DispatchQueue.main.async {
                 guard let self, t === self.task else { return }
-                if err != nil { self.retry(); done?(nil); return }
-                let ms = Date().timeIntervalSince(t0) * 1000
+                if err != nil { self.retry(); return }
+                self.retryAttempt = 0
+                let ms = (ProcessInfo.processInfo.systemUptime - t0) * 1000
                 self.latencyMs = ms
-                done?(ms)
+                self.finishPing(ms)
             }
         }
     }
@@ -163,49 +235,82 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         context: String,
         language: String
     ) {
-        let base64: String
-        if samples.isEmpty {
-            base64 = ""
-        } else {
-            base64 = samples.withUnsafeBytes { raw in
-                Data(raw).base64EncodedString()
+        do {
+            if turn == nil {
+                turn = try NBVoiceTurn(id: taskId, start: timeStart, context: context,
+                                       language: language, gateway: config?.usesGateway == true)
+                if !connected { wake(); onRecovering?() }
             }
+            guard let turn, turn.id == taskId else { return }
+            try turn.append(samples, final: isFinal) { [weak self, weak turn] error in
+                guard let self, let turn, self.turn === turn else { return }
+                if error != nil {
+                    self.onInterrupted?("音频编码失败，请切回 SSH")
+                    return
+                }
+                self.pump()
+                // A full send window may prevent commit from being queued at all.
+                if isFinal, let ws = self.task, self.connected { self.probeSlowResult(turn, ws) }
+            }
+        } catch NBVoiceTurn.Failure.tooLong {
+            onInterrupted?("录音超过 5 分钟")
+        } catch {
+            onInterrupted?("音频编码失败，请切回 SSH")
         }
-        let payload: [String: Any] = [
-            "task_id": taskId,
-            "source": "mic",
-            "data": base64,
-            "is_final": isFinal,
-            "time_start": timeStart,
-            "seg_duration": 60.0,
-            "seg_overlap": 4.0,
-            "context": context,
-            "language": language
-        ]
-        if audioID != taskId { discardAudio(); audioID = taskId }
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let text = String(data: data, encoding: .utf8) else { return }
-        if connected { send(text); return }
-        // Only buffer a cold start. Never splice a partially delivered utterance across sockets.
-        pendingBytes += data.count
-        guard pendingBytes <= 1_000_000 else {
-            discardAudio()
-            onInterrupted?()
-            return
-        }
-        pending.append(text)
     }
 
-    private func send(_ text: String) {
-        guard let task else { return }
-        sentAudio = true
-        task.send(.string(text)) { [weak self, weak task] error in
-            guard error != nil else { return }
-            DispatchQueue.main.async {
-                guard let self, let task, task === self.task else { return }
-                self.retry()
+    /// Drive one send at a time. Unsent audio stays in the turn even on transport failure.
+    private func pump() {
+        guard let turn, let ws = task, connected, !turn.sending else { return }
+        do {
+            guard let msg = try turn.nextMessage() else { return }
+            turn.sending = true
+            armWatchdog()
+            ws.send(msg) { [weak self, weak ws, weak turn] error in
+                DispatchQueue.main.async {
+                    guard let self, let ws, let turn, self.task === ws, self.turn === turn else { return }
+                    turn.sending = false
+                    if error != nil { self.retry(); return }
+                    if !turn.usesGateway || turn.committed || !turn.needsAcknowledgement { self.resetWatchdog() }
+                    self.pump()
+                }
             }
+        } catch { onInterrupted?("语音分片无法发送") }
+    }
+
+    private func resetWatchdog() {
+        watch?.cancel()
+        watch = nil
+        armWatchdog()
+    }
+
+    private func armWatchdog() {
+        guard watch == nil, let turn, let ws = task,
+              turn.sending || turn.needsAcknowledgement || turn.committed else { return }
+        if turn.finished { probeSlowResult(turn, ws) }
+        let progress = turn.progress
+        let work = DispatchWorkItem { [weak self, weak turn, weak ws] in
+            guard let self, let turn, let ws, self.task === ws, self.turn === turn,
+                  turn.progress == progress else { return }
+            self.retry()
         }
+        watch = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (turn.committed ? 22 : 7), execute: work)
+    }
+
+    // A silent half-open socket and slow inference both look like a missing result.
+    // Probe after capture ends, including a final upload stalled on missing ACKs.
+    private func probeSlowResult(_ active: NBVoiceTurn, _ ws: URLSessionWebSocketTask) {
+        guard resultProbe == nil else { return }
+        let probe = DispatchWorkItem { [weak self, weak active, weak ws] in
+            guard let self, let active, let ws, self.task === ws, self.turn === active,
+                  active.finished else { return }
+            // If upload is still in progress, allow a new probe when commit is sent.
+            if !active.committed { self.resultProbe = nil }
+            self.ping()
+        }
+        resultProbe = probe
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: probe)
     }
 
     private func receive(_ ws: URLSessionWebSocketTask) {
@@ -222,10 +327,31 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
                     }
                     if let data,
                        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let id = json["task_id"] as? String {
-                        let isFinal = json["is_final"] as? Bool ?? false
-                        let text = json["text"] as? String ?? ""
-                        self.onResult?(id, isFinal, text, isFinal ? Self.serverDuration(json) : nil)
+                       let id = json["task_id"] as? String, let turn = self.turn, id == turn.wireID {
+                        if let type = json["type"] as? String, type == "ready" || type == "ack",
+                           let next = json["next"] as? Int {
+                            do { try turn.accept(type, next: next) }
+                            catch { self.retry(); return }
+                            self.resetWatchdog()
+                            self.pump()
+                        } else if let text = json["text"] as? String {
+                            let final = json["is_final"] as? Bool ?? false
+                            if final && turn.finished && (turn.committed || turn.usesGateway) {
+                                self.resultProbe?.cancel()
+                                self.resultProbe = nil
+                                self.turn = nil
+                                self.resetWatchdog()
+                                if turn.usesGateway, let done = try? turn.control("cancel") {
+                                    ws.send(done) { _ in }
+                                }
+                                let transport = turn.usesGateway ? "V2 · Opus" : (self.config?.usesSSH == true ? "SSH" : "直连")
+                                let transfer = NBVoiceTransfer(transport: transport, bytes: turn.uploadBytes,
+                                                               recoveries: turn.recoveries)
+                                self.onResult?(turn.id, true, text, Self.serverDuration(json), transfer)
+                            } else if !final {
+                                self.onResult?(turn.id, false, text, nil, nil)
+                            }
+                        }
                     }
                     self.receive(ws)
                 case .failure:
@@ -235,13 +361,16 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         guard webSocketTask === task else { return }
-        retryAttempt = 0
+        offlineSince = nil
         connected = true
-        pending.forEach(send)
-        pending.removeAll()
-        pendingBytes = 0
+        pump()
         onOpen?()
         ping()
         // 空闲保活拉长到 45 秒，减少 4G/5G 蜂窝基带频繁唤醒

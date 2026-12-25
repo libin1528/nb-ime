@@ -1,9 +1,21 @@
 import UIKit
 
+extension Bundle {
+    // The keyboard owns the artwork. The app previews the same embedded files
+    // without loading the extension executable or copying assets to an App Group.
+    static let nbKeyboardArt: Bundle = {
+        let main = Bundle.main
+        guard main.bundleURL.pathExtension != "appex",
+              let plugins = main.builtInPlugInsURL,
+              let keyboard = Bundle(url: plugins.appendingPathComponent("NBIMEKeyboard.appex")) else { return main }
+        return keyboard
+    }()
+}
+
 /// Decode once at the maximum rendered size, especially in the keyboard extension.
 enum NBRoseArt {
-    private static func image(_ name: String, _ width: Int) -> UIImage {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "RoseDragon"),
+    private static func image(_ name: String, _ width: Int, type: String = "png") -> UIImage {
+        guard let url = Bundle.nbKeyboardArt.url(forResource: name, withExtension: type, subdirectory: "RoseDragon"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -12,7 +24,7 @@ enum NBRoseArt {
               ] as CFDictionary) else { return UIImage() }
         return UIImage(cgImage: cg, scale: 3, orientation: .up)
     }
-    static let nest = image("Cloud", 1080)
+    static let nest = image("Cloud", 1080, type: "jpg")
     // Align the paws across all eight poses so the body stays planted.
     static let frames: [UIImage] = {
         let sheet = image("Poses", 1536).cgImage

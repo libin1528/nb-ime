@@ -41,8 +41,31 @@ final class KeyboardViewController: UIInputViewController {
     private var pendingConfirmedEdit: (before: String, instruction: String, after: String)?
 
     private var currentTaskId: String? {
-        didSet { if currentTaskId == nil { asr.discardAudio() } }
+        didSet {
+            if currentTaskId == nil {
+                asr.discardAudio()
+                destination = nil
+                hotwordContext = ""
+                waitingForNetwork = false
+            }
+        }
     }
+    private struct Destination: Equatable {
+        let document: UUID
+        let before: String?
+        let after: String?
+        let selected: String?
+        init(_ proxy: UITextDocumentProxy) {
+            document = proxy.documentIdentifier
+            before = proxy.documentContextBeforeInput
+            after = proxy.documentContextAfterInput
+            selected = proxy.selectedText
+        }
+    }
+    private var destination: Destination?
+    private var deliveryID: String?
+    private var hotwordContext = ""
+    private var waitingForNetwork = false
     private var taskStartTime: TimeInterval = 0
     private var releasedAt: Date?
     private var finalSentAt: Date?
@@ -94,6 +117,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         config = NBConfig.load()
+        syncKeyboardAppearance()
         applySkin(config.activeSkin)
         invitePromptView.resumePet()
         updateModeLabel()
@@ -125,6 +149,9 @@ final class KeyboardViewController: UIInputViewController {
             transition(to: .idle)
         }
         currentTaskId = nil
+        deliveryID = nil
+        destination = nil
+        waitingForNetwork = false
         asr.stop()
         bridge.releaseAudio()
         haloView.stopAnimating()
@@ -134,7 +161,18 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        syncKeyboardAppearance()
         updateReturnButtonState()
+    }
+
+    private func syncKeyboardAppearance() {
+        let style: UIUserInterfaceStyle
+        switch textDocumentProxy.keyboardAppearance {
+        case .dark: style = .dark
+        case .light: style = .light
+        default: style = .unspecified
+        }
+        if overrideUserInterfaceStyle != style { overrideUserInterfaceStyle = style }
     }
 
     override func didReceiveMemoryWarning() {
@@ -191,6 +229,8 @@ final class KeyboardViewController: UIInputViewController {
         previewLabel.numberOfLines = 1
         previewLabel.lineBreakMode = .byTruncatingHead
         previewLabel.text = ""
+        previewLabel.isUserInteractionEnabled = true
+        previewLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cancelPendingVoice)))
 
         topDeleteButton.addTarget(self, action: #selector(deleteDown), for: .touchDown)
         topDeleteButton.addTarget(self, action: #selector(deleteUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
@@ -375,7 +415,6 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func applySkin(_ skin: NBKeyboardSkin) {
-        overrideUserInterfaceStyle = skin == .azeroth ? .light : .unspecified
         azerothBackdrop.isHidden = (skin != .azeroth)
         jellyDragonBackdrop.isHidden = (skin != .jellyDragon)
         jellyDragonBackdrop.setNeedsDisplay()
@@ -388,7 +427,7 @@ final class KeyboardViewController: UIInputViewController {
         punctDividers.forEach { $0.alpha = skin == .azeroth ? 0 : 1 }
         for button in punctButtons {
             RoseKeys.dress(button, skin)
-            if skin == .azeroth { FishKeys.dress(button, image: FishKeys.punctuation) }
+            if skin == .azeroth { FishKeys.dress(button, image: FishKeys.finish(traitCollection).punctuation) }
             // Full-width Chinese punctuation carries whitespace on its right.
             let lower = button.currentTitle == "，" || button.currentTitle == "。"
             button.titleLabel?.transform = skin == .jellyDragon || (skin == .azeroth && lower)
@@ -873,9 +912,26 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - 音频桥与 ASR 链路
 
+    @objc private func cancelPendingVoice() {
+        guard phase == .processing, currentTaskId != nil, waitingForNetwork else { return }
+        cancelListening(silent: false)
+        setPreview("已取消", isMuted: true)
+    }
+
+    private func showRecovery() {
+        guard currentTaskId != nil else { return }
+        waitingForNetwork = true
+        if phase == .processing {
+            setPreview("已暂存 · 等待网络 · 点此取消", isMuted: true)
+        } else if phase == .listening {
+            setPreview("网络恢复中，继续说", isMuted: true)
+        }
+    }
+
     private func setupBridge() {
         bridge.onCaptureStarted = { [weak self] in
             guard let self, self.phase == .listening else { return }
+            if self.waitingForNetwork { self.showRecovery(); return }
             if case .editAll = self.recordingIntent {
                 self.setPreview("请说出修改要求…", isMuted: true)
             } else {
@@ -892,8 +948,10 @@ final class KeyboardViewController: UIInputViewController {
                 return
             }
 
-            guard (self.phase == .listening || self.phase == .cancelling || self.pendingFinalTaskId != nil),
-                  let taskId = self.currentTaskId else { return }
+            // 松手后 UI 已进入处理态，采集仍在送尾音，直到最后一次 flush 完成。
+            guard let taskId = self.currentTaskId,
+                  self.phase == .listening || self.phase == .cancelling ||
+                    (self.phase == .processing && self.finalSentAt == nil) else { return }
 
             self.haloView.targetLevel = self.phase == .cancelling ? 0.08 : level
             self.invitePromptView.sound(level)
@@ -903,7 +961,7 @@ final class KeyboardViewController: UIInputViewController {
                 samples: processed,
                 isFinal: false,
                 timeStart: self.taskStartTime,
-                context: NBHotwordsStore.contextString(),
+                context: self.hotwordContext,
                 language: self.config.language
             )
         }
@@ -923,24 +981,26 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func setupASR() {
+        asr.onReconnecting = { [weak self] in self?.invitePromptView.setConnectionState(.connecting) }
         asr.onUnavailable = { [weak self] in self?.invitePromptView.setConnectionState(.offline) }
-        asr.onInterrupted = { [weak self] in
+        asr.onRecovering = { [weak self] in self?.showRecovery() }
+        asr.onInterrupted = { [weak self] message in
             guard let self, self.currentTaskId != nil else { return }
             self.cancelListening(silent: true)
-            self.setPreview("连接中断，请重新说", isMuted: true)
+            self.setPreview(message, isMuted: true)
         }
         asr.onState = { [weak self] connected in
             guard let self else { return }
-            self.invitePromptView.setConnectionState(connected ? .online : .connecting)
-            if self.phase == .idle && self.previewLabel.text == "连接中…" && connected {
-                self.setPreview("", isMuted: true)
-            }
-            if connected, self.phase == .idle, self.config.activeSkin != .default,
-               self.previewLabel.text == "连接中断，请重新说" {
-                self.setPreview("已重连，请重新说", isMuted: true)
+            if connected {
+                self.invitePromptView.setConnectionState(.online)
+                if self.waitingForNetwork, self.currentTaskId != nil {
+                    self.setPreview(self.phase == .processing ? "正在恢复 · 点此取消" : "正在听…", isMuted: true)
+                }
+            } else if self.currentTaskId != nil {
+                self.showRecovery()
             }
         }
-        asr.onResult = { [weak self] taskId, isFinal, text, serverMs in
+        asr.onResult = { [weak self] taskId, isFinal, text, serverMs, transfer in
             guard let self, taskId == self.currentTaskId else { return }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !isFinal {
@@ -949,7 +1009,7 @@ final class KeyboardViewController: UIInputViewController {
                 }
                 return
             }
-            self.handleFinalTranscript(trimmed, serverMs: serverMs)
+            self.handleFinalTranscript(trimmed, serverMs: serverMs, transfer: transfer)
         }
     }
 
@@ -957,7 +1017,7 @@ final class KeyboardViewController: UIInputViewController {
         asr.connect(config)
         // A retry can still be offline. Starting another utterance isn't a new connection event.
         if asr.connected { invitePromptView.setConnectionState(.online) }
-        else { invitePromptView.beginConnecting() }
+        else if !asr.recovering { invitePromptView.beginConnecting() }
     }
 
     // MARK: - 主画布触摸控制（按住说话 / 快捷手势）
@@ -1102,10 +1162,25 @@ final class KeyboardViewController: UIInputViewController {
         updateModeLabel()
         connectASRIfNeeded()
         currentTaskId = UUID().uuidString
+        deliveryID = currentTaskId
+        destination = Destination(textDocumentProxy)
+        waitingForNetwork = false
+        hotwordContext = NBHotwordsStore.contextString()
         taskStartTime = Date().timeIntervalSince1970
 
         if config.haptics { impactMedium.impactOccurred() }
         transition(to: .listening)
+        if !asr.connected { showRecovery() }
+        let recording = currentTaskId
+        DispatchQueue.main.asyncAfter(deadline: .now() + 280) { [weak self] in
+            guard let self, self.currentTaskId == recording, self.phase == .listening else { return }
+            self.setPreview("本段还可说 15 秒，随后自动识别", isMuted: true)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 295) { [weak self] in
+            guard let self, self.currentTaskId == recording else { return }
+            if self.phase == .listening { self.finishListening() }
+            else if self.phase == .cancelling { self.cancelListening(silent: false) }
+        }
 
         if !preRollSamples.isEmpty, let taskId = currentTaskId {
             let processed = agc.process(preRollSamples)
@@ -1115,13 +1190,16 @@ final class KeyboardViewController: UIInputViewController {
                 samples: processed,
                 isFinal: false,
                 timeStart: taskStartTime,
-                context: NBHotwordsStore.contextString(),
+                context: self.hotwordContext,
                 language: config.language
             )
         }
     }
 
     private func cancelListening(silent: Bool) {
+        waitingForNetwork = false
+        deliveryID = nil
+        destination = nil
         touchDownAt = nil
         editTouchDownAt = nil
         currentTaskId = nil
@@ -1137,7 +1215,8 @@ final class KeyboardViewController: UIInputViewController {
         guard phase == .listening else { return }
         if config.haptics { impactLight.impactOccurred() }
         let now = Date().timeIntervalSinceReferenceDate
-        let waitSeconds = tail.waitDuration(releasedAt: now, configuredTail: 0.28) + AdaptiveTail.flushDelay
+        // WebAudio posts its final chunk before "stopped". No extra fixed sleep is needed.
+        let waitSeconds = tail.waitDuration(releasedAt: now, configuredTail: 0.28)
 
         guard let taskId = currentTaskId else {
             bridge.stopCapture()
@@ -1152,14 +1231,6 @@ final class KeyboardViewController: UIInputViewController {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + waitSeconds) { [weak self] in
             guard let self, self.currentTaskId == taskId else { return }
-            if self.maxLevelInSession < AdaptiveTail.voiceThreshold {
-                self.bridge.stopCapture()
-                self.currentTaskId = nil
-                self.recordingIntent = .dictate
-                self.transition(to: .idle)
-                self.flashCanvasFeedback("未检测到人声", icon: nil)
-                return
-            }
             self.pendingFinalTaskId = taskId
             self.bridge.stopCapture()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
@@ -1172,25 +1243,45 @@ final class KeyboardViewController: UIInputViewController {
     private func sendFinalFrameNow(taskId: String) {
         guard pendingFinalTaskId == taskId, currentTaskId == taskId else { return }
         pendingFinalTaskId = nil
+        guard maxLevelInSession >= AdaptiveTail.voiceThreshold else {
+            currentTaskId = nil
+            recordingIntent = .dictate
+            transition(to: .idle)
+            flashCanvasFeedback("未检测到人声", icon: nil)
+            return
+        }
         finalSentAt = Date()
+        if !asr.connected { showRecovery() }
         asr.sendAudioChunk(
             taskId: taskId,
             samples: [],
             isFinal: true,
             timeStart: taskStartTime,
-            context: NBHotwordsStore.contextString(),
+            context: self.hotwordContext,
             language: config.language
         )
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
             guard let self, self.phase == .processing, self.currentTaskId == taskId else { return }
-            self.currentTaskId = nil
-            self.recordingIntent = .dictate
-            self.transition(to: .idle)
-            self.setPreview("识别超时", isMuted: true)
+            self.waitingForNetwork = true
+            self.setPreview("已暂存 · 等待结果 · 点此取消", isMuted: true)
         }
     }
 
-    private func handleFinalTranscript(_ raw: String, serverMs: Int?) {
+    private func canDeliver(_ id: String, target: Destination) -> Bool {
+        deliveryID == id && viewIfLoaded?.window != nil && Destination(textDocumentProxy) == target
+    }
+
+    private func keepForReview(_ text: String, id: String) {
+        NBHistoryStore.enqueueAppend(raw: text, final: text, providerTag: "待确认", note: "输入位置已变，未自动输入")
+        guard deliveryID == id else { return }
+        deliveryID = nil
+        transition(to: .idle)
+        setPreview("输入位置已变，结果已存入历史", isMuted: true)
+    }
+
+    private func handleFinalTranscript(_ raw: String, serverMs: Int?, transfer: NBVoiceTransfer?) {
+        guard let id = currentTaskId, let target = destination else { return }
+        waitingForNetwork = false
         currentTaskId = nil
         pendingFinalTaskId = nil
         let intent = recordingIntent
@@ -1229,6 +1320,12 @@ final class KeyboardViewController: UIInputViewController {
                 memory: memory
             ) { [weak self] edited, note in
                 guard let self else { return }
+                guard self.canDeliver(id, target: target),
+                      self.readFullInputText().trimmingCharacters(in: .whitespacesAndNewlines) == snapshot else {
+                    self.keepForReview(edited ?? raw, id: id)
+                    return
+                }
+                self.deliveryID = nil
                 let doneAt = Date()
                 let editMs = max(0, Int((doneAt.timeIntervalSince(asrReturnedAt) * 1000).rounded()))
                 let totalMs = asrMs + editMs
@@ -1246,7 +1343,8 @@ final class KeyboardViewController: UIInputViewController {
                         serverMs: serverMs.flatMap { $0 <= asrMs ? $0 : nil },
                         asrMs: asrMs,
                         polishMs: editMs,
-                        totalMs: totalMs
+                        totalMs: totalMs,
+                        transfer: transfer
                     )
                     if self.config.haptics { self.impactMedium.impactOccurred() }
                     self.setPreview("", isMuted: true)
@@ -1271,6 +1369,11 @@ final class KeyboardViewController: UIInputViewController {
                 memory: memory
             ) { [weak self] polished, note in
                 guard let self else { return }
+                guard self.canDeliver(id, target: target) else {
+                    self.keepForReview(polished, id: id)
+                    return
+                }
+                self.deliveryID = nil
                 let doneAt = Date()
                 let polishMs = max(0, Int((doneAt.timeIntervalSince(asrReturnedAt) * 1000).rounded()))
                 let totalMs = asrMs + polishMs
@@ -1288,7 +1391,8 @@ final class KeyboardViewController: UIInputViewController {
                         serverMs: serverMs.flatMap { $0 <= asrMs ? $0 : nil },
                         asrMs: asrMs,
                         polishMs: polishMs,
-                        totalMs: totalMs
+                        totalMs: totalMs,
+                        transfer: transfer
                     )
                     if self.config.haptics { self.impactSoft.impactOccurred() }
                     self.setPreview("", isMuted: true)
@@ -1328,7 +1432,7 @@ final class KeyboardViewController: UIInputViewController {
                 invitePromptView.showStatus(
                     "说出修改要求 · 上滑取消",
                     icon: "wand.and.stars",
-                    color: UIColor(red: 0.43, green: 0.37, blue: 0.96, alpha: 1.0),
+                    color: config.activeSkin == .azeroth ? FishKeys.edit : UIColor(red: 0.43, green: 0.37, blue: 0.96, alpha: 1.0),
                     alpha: 0.92
                 )
             } else {
@@ -1439,30 +1543,60 @@ final class KeyboardViewController: UIInputViewController {
 
 // MARK: - 旗舰精工组件（原生级键帽微影 + 物理按压微缩 + 顶栏轻图标）
 
-private enum FishKeys {
-    static let ink = UIColor(red: 0.155, green: 0.19, blue: 0.20, alpha: 1)
-    static let accent = UIColor(red: 0.09, green: 0.49, blue: 0.305, alpha: 1)
-    static let white = key()
-    static let send = key(primary: true)
-    static let punctuation = key(inset: 2.35)
-    static let icon = key(inset: 2.35, vertical: 2)
-    static let mode = key(radius: 9.5)
+private struct FishKeys {
+    static let ink = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.96, alpha: 1)
+            : UIColor(red: 0.155, green: 0.19, blue: 0.20, alpha: 1)
+    }
+    static let accent = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.46, green: 0.90, blue: 0.69, alpha: 1)
+            : UIColor(red: 0.09, green: 0.49, blue: 0.305, alpha: 1)
+    }
+    static let edit = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.79, green: 0.72, blue: 1, alpha: 1)
+            : UIColor(red: 0.40, green: 0.22, blue: 0.78, alpha: 1)
+    }
+
+    private static let light = FishKeys(dark: false)
+    private static let dark = FishKeys(dark: true)
+    static func finish(_ traits: UITraitCollection) -> FishKeys {
+        traits.userInterfaceStyle == .dark ? dark : light
+    }
+
+    let regular, send, punctuation, icon, mode: UIImage
+    let sendInk: UIColor
+
+    private init(dark: Bool) {
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        let green = Self.accent.resolvedColor(with: traits)
+        let face: [UIColor] = dark
+            ? [UIColor(white: 0.29, alpha: 1), UIColor(white: 0.23, alpha: 1)]
+            : [.white, UIColor(red: 0.95, green: 0.96, blue: 0.968, alpha: 1)]
+        let primary = dark
+            ? [green, UIColor(red: 0.32, green: 0.79, blue: 0.58, alpha: 1)]
+            : [UIColor(red: 0.17, green: 0.57, blue: 0.358, alpha: 1), green]
+        let edge = Self.ink.resolvedColor(with: traits).withAlphaComponent(dark ? 0.12 : 0.15)
+        regular = Self.key(face, edge)
+        send = Self.key(primary, edge)
+        sendInk = dark ? UIColor(red: 0.04, green: 0.16, blue: 0.11, alpha: 1) : .white
+        punctuation = Self.key(face, edge, inset: 2.35)
+        icon = Self.key(face, edge, inset: 2.35, vertical: 2)
+        mode = Self.key(face, edge, radius: 9.5)
+    }
 
     // Render each finish once. Stretch only the center so narrow keys retain their bevel.
-    private static func key(primary: Bool = false, inset: CGFloat = 0, vertical: CGFloat = 0, radius: CGFloat = 11) -> UIImage {
+    private static func key(_ face: [UIColor], _ edge: UIColor, inset: CGFloat = 0, vertical: CGFloat = 0, radius: CGFloat = 11) -> UIImage {
         let size = CGSize(width: 38, height: 38)
         let image = UIGraphicsImageRenderer(size: size).image { renderer in
             let ctx = renderer.cgContext
             let rect = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: vertical)
             let path = UIBezierPath(roundedRect: rect, cornerRadius: radius)
             path.addClip()
-            let colors = primary
-                ? [UIColor(red: 0.17, green: 0.57, blue: 0.358, alpha: 1).cgColor, accent.cgColor]
-                : [UIColor.white.cgColor, UIColor(red: 0.95, green: 0.96, blue: 0.968, alpha: 1).cgColor]
+            let colors = face.map(\.cgColor)
             if let ramp = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil) {
                 ctx.drawLinearGradient(ramp, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
             }
-            ink.withAlphaComponent(0.15).setStroke()
+            edge.setStroke()
             path.lineWidth = 1.3
             path.stroke()
         }
@@ -1663,9 +1797,10 @@ private final class NBKeyButton: UIButton {
 
         if skin == .azeroth {
             let prominent = (style == .primary && isPrimaryProminent && isEnabled) || isEditEngaged
-            FishKeys.dress(self, image: prominent ? FishKeys.send : FishKeys.white, tint: prominent ? .white : FishKeys.ink)
+            let keys = FishKeys.finish(traitCollection)
+            FishKeys.dress(self, image: prominent ? keys.send : keys.regular, tint: prominent ? keys.sendInk : FishKeys.ink)
             setTitleColor(FishKeys.ink.withAlphaComponent(0.38), for: .disabled)
-            if style == .edit && !prominent { tintColor = UIColor(red: 0.40, green: 0.22, blue: 0.78, alpha: 1) }
+            if style == .edit && !prominent { tintColor = FishKeys.edit }
             layer.shadowOpacity = 0.065
             layer.shadowRadius = 1
             return
@@ -1772,7 +1907,7 @@ private final class NBTopIconButton: UIButton {
         RoseKeys.dress(self, skin)
         switch skin {
         case .azeroth:
-            FishKeys.dress(self, image: FishKeys.icon)
+            FishKeys.dress(self, image: FishKeys.finish(traitCollection).icon)
         case .jellyDragon:
             tintColor = RoseKeys.berry
         case .default:
@@ -1850,7 +1985,7 @@ private final class NBModeChipButton: UIButton {
                                                 : UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
         if skin == .jellyDragon { return }
         if skin == .azeroth {
-            FishKeys.dress(self, image: FishKeys.mode)
+            FishKeys.dress(self, image: FishKeys.finish(traitCollection).mode)
             return
         }
         layer.borderWidth = 0
@@ -2182,10 +2317,18 @@ private final class FishMeter: UIView {
         isHidden = true
         for bar in bars {
             bar.cornerRadius = 1
-            bar.backgroundColor = FishKeys.accent.cgColor
             layer.addSublayer(bar)
         }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: FishMeter, _) in
+            view.updateBarColor()
+        }
+        updateBarColor()
         level(0)
+    }
+
+    private func updateBarColor() {
+        let color = FishKeys.accent.resolvedColor(with: traitCollection).cgColor
+        for bar in bars { bar.backgroundColor = color }
     }
 
     required init?(coder: NSCoder) { fatalError() }

@@ -5,9 +5,9 @@ import Security
 
 /// No SSH credentials are distributed with the app. Both targets share the device-only key.
 enum NBDeviceIdentity {
-    static func load() throws -> Curve25519.Signing.PrivateKey {
+    static func load(gateway: Bool = false) throws -> Curve25519.Signing.PrivateKey {
         let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: "io.clawling.nbime.ssh",
+            kSecClass: kSecClassGenericPassword, kSecAttrService: gateway ? "io.clawling.nbime.voice-v2" : "io.clawling.nbime.ssh",
             kSecAttrAccount: "voice", kSecAttrAccessGroup: NBSharedStore.appGroupID
         ]
         var item: CFTypeRef?
@@ -23,7 +23,7 @@ enum NBDeviceIdentity {
         add[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         add[kSecValueData] = key.rawRepresentation
         let result = SecItemAdd(add as CFDictionary, nil)
-        if result == errSecDuplicateItem { return try load() }
+        if result == errSecDuplicateItem { return try load(gateway: gateway) }
         guard result == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(result)) }
         return key
     }

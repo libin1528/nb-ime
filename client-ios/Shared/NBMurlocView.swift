@@ -2,7 +2,9 @@ import UIKit
 
 /// The file is mapped read-only. Decode one pose ahead, never a whole sequence.
 /// See design/azeroth/murloc/plush/bake.sh for the camera, crop and offset table.
-private enum MurlocArt {
+private enum MurlocArt: String {
+    case light = "Murloc"
+    case dark = "Murloc/Dark"
     // bake.sh appends four 18-frame clips after the original 264 frames.
     static let swipeStart = 264
     static let swipeLength = 18
@@ -21,20 +23,23 @@ private enum MurlocArt {
         return start..<(start + swipeLength)
     }
 
-    private static let data: Data? = {
-        guard let url = Bundle.main.url(forResource: "Poses", withExtension: "bin", subdirectory: "Murloc") else { return nil }
+    private func mapFrames() -> Data? {
+        guard let url = Bundle.nbKeyboardArt.url(forResource: "Poses", withExtension: "bin", subdirectory: rawValue) else { return nil }
         return try? Data(contentsOf: url, options: .alwaysMapped)
-    }()
+    }
+    private static let lightData = light.mapFrames()
+    private static let darkData = dark.mapFrames()
     static let decoder = DispatchQueue(label: "nb.murloc.decode", qos: .userInitiated)
 
-    static func frame(_ index: Int) -> UIImage? {
-        guard let data, (0..<frameCount).contains(index), data.count >= (frameCount + 1) * 4 else { return nil }
+    func frame(_ index: Int) -> UIImage? {
+        guard let data = self == .dark ? Self.darkData : Self.lightData,
+              (0..<Self.frameCount).contains(index), data.count >= (Self.frameCount + 1) * 4 else { return nil }
         func offset(_ n: Int) -> Int {
             data.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4 * n, as: UInt32.self))) }
         }
         let start = offset(index), end = offset(index + 1)
         guard start < end, end <= data.count,
-              let image = UIImage(data: data.subdata(in: start..<end), scale: 3) else { return nil }
+              let image = UIImage(data: data.subdata(in: start..<end), scale: 2) else { return nil }
         return image.preparingForDisplay() ?? image
     }
 }
@@ -43,10 +48,14 @@ private enum MurlocArt {
 final class NBMurlocView: UIView {
     private let floorView = UIImageView()
     private let pet = UIImageView()
+    private var art: MurlocArt { traitCollection.userInterfaceStyle == .dark ? .dark : .light }
     private var mood: NBDragonView.Mood = .resting
     private var pose = 0
+    private var requestedPose = 0
     private var inhaling = true
     private var generation = 0
+    private var pendingDecode: DispatchWorkItem?
+    private var pendingFloor: DispatchWorkItem?
     private var awake = false
     private var cheering = false
     private var swipe: Range<Int>?
@@ -57,9 +66,14 @@ final class NBMurlocView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         clipsToBounds = true
-        backgroundColor = .white
+        backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor(red: 28/255, green: 29/255, blue: 31/255, alpha: 1) : .white
+        }
         addSubview(floorView)
         addSubview(pet)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: NBMurlocView, _) in
+            view.switchAppearance()
+        }
         for name in [UIAccessibility.reduceMotionStatusDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: name, object: nil)
         }
@@ -70,14 +84,43 @@ final class NBMurlocView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let scale = bounds.height / 248
-        // Both images are baked at 3x. The crop starts 240 pixels into the 1179 px panel.
-        floorView.frame = CGRect(x: bounds.midX - 2359 * scale / 6, y: 0, width: 2359 * scale / 3, height: bounds.height)
+        // The 2x frame starts 553 pixels from the left edge of the 2x floor.
+        floorView.frame = CGRect(x: bounds.midX - 393 * scale, y: 0, width: 786 * scale, height: bounds.height)
         pet.frame = CGRect(x: bounds.midX - 116.5 * scale, y: 0, width: 240 * scale, height: 184 * scale)
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         refresh()
+    }
+
+    private func switchAppearance() {
+        guard active else { return }
+        // Each JPEG includes its own patch of floor. Drop the old decode and
+        // reissue the pending frame, even if it's the very first frame of a swipe.
+        // A reduced-motion swipe has a pending timer to restore the idle pose.
+        if !reduced || swipe == nil { generation += 1 }
+        pet.image = nil
+        loadFloor()
+        display(requestedPose)
+    }
+
+    private func loadFloor() {
+        pendingFloor?.cancel()
+        floorView.image = nil
+        let art = self.art
+        let work = DispatchWorkItem { [weak self] in
+            guard let path = Bundle.nbKeyboardArt.path(forResource: "Grid", ofType: "png", inDirectory: art.rawValue),
+                  let image = UIImage(contentsOfFile: path) else { return }
+            let floor = image.preparingForDisplay() ?? image
+            DispatchQueue.main.async {
+                guard let self, self.active, self.art == art else { return }
+                self.floorView.image = floor
+                self.pendingFloor = nil
+            }
+        }
+        pendingFloor = work
+        MurlocArt.decoder.async(execute: work)
     }
 
     func show(_ value: Bool) {
@@ -90,18 +133,20 @@ final class NBMurlocView: UIView {
         invalidate()
         cheering = false
         guard active else {
+            pendingFloor?.cancel()
+            pendingFloor = nil
             floorView.image = nil
             pet.image = nil
             pose = 0
             return
         }
-        if floorView.image == nil, let path = Bundle.main.path(forResource: "Grid", ofType: "png", inDirectory: "Murloc") {
-            floorView.image = UIImage(contentsOfFile: path)
-        }
+        if floorView.image == nil && pendingFloor == nil { loadFloor() }
         play()
     }
 
     private func invalidate() {
+        pendingDecode?.cancel()
+        pendingDecode = nil
         generation += 1
         swipe = nil
     }
@@ -207,11 +252,15 @@ final class NBMurlocView: UIView {
     }
 
     private func display(_ frame: Int, at deadline: DispatchTime = .now()) {
+        pendingDecode?.cancel()
+        requestedPose = frame
         let ticket = generation
-        MurlocArt.decoder.async { [weak self] in
-            guard let image = MurlocArt.frame(frame) else { return }
+        let art = self.art
+        let work = DispatchWorkItem { [weak self] in
+            guard let image = art.frame(frame) else { return }
             DispatchQueue.main.asyncAfter(deadline: deadline) {
-                guard let self, ticket == self.generation, self.active else { return }
+                guard let self, ticket == self.generation, self.active, self.art == art else { return }
+                self.pendingDecode = nil
                 self.pet.image = image
                 self.pose = frame
                 guard !self.reduced, let next = self.nextFrame() else { return }
@@ -230,5 +279,7 @@ final class NBMurlocView: UIView {
                 self.display(next, at: target)
             }
         }
+        pendingDecode = work
+        MurlocArt.decoder.async(execute: work)
     }
 }

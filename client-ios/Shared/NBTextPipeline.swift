@@ -163,7 +163,7 @@ final class NBPolishClient {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 15
         c.timeoutIntervalForResource = 20
-        return URLSession(configuration: c)
+        return URLSession(configuration: c, delegate: NBNoRedirect(), delegateQueue: nil)
     }()
 
     private var consecutiveFailures = 0
@@ -176,6 +176,7 @@ final class NBPolishClient {
             return
         }
         var req = URLRequest(url: url)
+        guard config.authorize(&req) else { completion(false); return }
         req.timeoutInterval = 3
         session.dataTask(with: req) { [weak self] data, _, _ in
             let ok = data.flatMap { String(data: $0, encoding: .utf8) }?.contains("ok") ?? false
@@ -268,6 +269,7 @@ final class NBPolishClient {
         }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
+        guard config.authorize(&req) else { completion(text, "设备认证失败，保留护栏结果"); return }
         var finished = false
         let finish: (String, String) -> Void = { out, note in
             guard !finished else { return }
@@ -370,22 +372,24 @@ final class NBPolishClient {
         }
 
         let userContent = "【原文】\n\(src)\n\n【修改要求】\n\(inst)"
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "messages": [
                 ["role": "system", "content": sysParts.joined(separator: "\n")],
                 ["role": "user", "content": userContent]
             ],
             "temperature": isCreativeIntent ? 0.42 : 0.0,
-            "repeat_penalty": 1.18,
             "max_tokens": 2048,
             "chat_template_kwargs": ["enable_thinking": false]
         ]
+        // The deployed V2 gateway accepts only the fixed local model options.
+        if !config.usesGateway { payload["repeat_penalty"] = 1.18 }
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
+        guard config.authorize(&req) else { completion(nil, "设备认证失败"); return }
         var finished = false
         let finish: (String?, String) -> Void = { out, note in
             guard !finished else { return }

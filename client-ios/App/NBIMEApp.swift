@@ -7,6 +7,16 @@ import UIKit
 struct NBIMEApp: App {
     init() {
         let args = ProcessInfo.processInfo.arguments
+        if let flag = args.firstIndex(of: "--nb-voice-v2"), args.indices.contains(flag + 1) {
+            try? NBVoiceGateway.provision(args[flag + 1])
+        } else if let flag = args.firstIndex(of: "--nb-activate-voice-v2"), args.indices.contains(flag + 2) {
+            try? NBVoiceGateway.activate(args[flag + 1], fingerprint: args[flag + 2])
+        } else if args.contains("--nb-restore-ssh"), NBRemote.provisioned {
+            var config = NBConfig.load()
+            config.useSSH = true
+            config.useGateway = false
+            config.save()
+        }
         if let flag = args.firstIndex(of: "--nb-pair-independent"), args.indices.contains(flag + 1) {
             try? NBRemote.pairIndependentDevice(args[flag + 1])
         }
@@ -315,7 +325,7 @@ final class NBAppModel: ObservableObject {
 
     private func finishProbeIfReady(for gen: Int) {
         guard probeGeneration == gen else { return }
-        let needAlternate = config.usesSSH
+        let needAlternate = config.encryptedRemote
         if asrLatencyMs != nil && polishOK != nil && (!needAlternate || alternateOK != nil) {
             scheduleProbeRelease(for: gen, after: 1.0)
         }
@@ -354,7 +364,7 @@ final class NBAppModel: ObservableObject {
                 self.recordProbe()
                 self.finishProbeIfReady(for: gen)
             }
-            if self.config.usesSSH {
+            if self.config.encryptedRemote {
                 var alternate = self.config
                 alternate.polishProvider = self.config.polishProvider == .flash ? .local : .flash
                 NBPolishClient.shared.ping(config: alternate) { [weak self] ok in
@@ -381,9 +391,10 @@ final class NBAppModel: ObservableObject {
 
     // Only service readiness and timestamps. Never write transcripts, addresses or credentials.
     private func recordProbe() {
-        guard config.usesSSH else { return }
+        guard config.encryptedRemote else { return }
         var status: [String: Any] = [
-            "timestamp": Date().timeIntervalSince1970, "ssh": NBRemote.shared.detail,
+            "timestamp": Date().timeIntervalSince1970, "ssh": config.usesSSH ? NBRemote.shared.detail : "未启用",
+            "transport": config.usesGateway ? "wss" : "ssh",
             "asr": asrConnected, "ping": asrLatencyMs ?? -1, "polish": polishOK == true,
             "provider": config.polishProvider.rawValue, "alternate": alternateOK == true,
             "skin": config.activeSkin.rawValue
@@ -416,7 +427,7 @@ final class NBAppModel: ObservableObject {
             if !silent { showToast("此设备使用独立词库和记忆") }
             return
         }
-        guard !config.usesSSH else {
+        guard !config.encryptedRemote else {
             if !silent { showToast("请在可信局域网切换到直连后同步 Mac") }
             return
         }
@@ -1108,7 +1119,7 @@ private struct DiagnosticsSheet: View {
                         DiagRow(
                             title: "语音识别 (WS)",
                             ok: model.asrConnected,
-                            detail: model.asrConnected ? (model.asrLatencyMs.map { "在线 · \($0)ms" } ?? "在线") : "未连接"
+                            detail: model.asrConnected ? (model.asrLatencyMs.map { "在线 · \($0)ms" } ?? "在线") : (model.isProbing ? "检测中…" : "未连接")
                         )
                         Divider().opacity(0.3)
                         DiagRow(
@@ -1219,6 +1230,15 @@ private struct LogEntryRow: View {
                 let detail = item.serverMs.map { "（服务端 \($0)）" } ?? ""
                 let action = item.providerTag == "改稿" ? "改稿" : "润色"
                 Text("\(tail)识别 \(asr)\(detail) · \(action) \(polish) ms")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let transfer = item.transfer {
+                let size = ByteCountFormatter.string(fromByteCount: Int64(transfer.bytes), countStyle: .decimal)
+                let recovery = transfer.recoveries > 0 ? " · 重连 \(transfer.recoveries) 次" : ""
+                Text("\(transfer.transport) · 语音上行约 \(size)\(recovery)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1544,7 +1564,7 @@ private struct SettingsTab: View {
                                 SettingsNavRow(
                                     icon: "network",
                                     title: "服务端连接",
-                                    detail: model.config.usesSSH ? "加密远程 · SSH" : model.config.serverHost
+                                    detail: model.config.usesGateway ? "加密远程 · WSS" : (model.config.usesSSH ? "加密远程 · SSH" : model.config.serverHost)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1788,19 +1808,35 @@ private struct NBServerSettingsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 NBCard(padding: 16, radius: 20) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Toggle("加密远程连接", isOn: Binding(
-                            get: { model.config.usesSSH },
-                            set: { model.config.useSSH = $0; model.probeServices() }
-                        )).disabled(!NBRemote.provisioned && !model.config.usesSSH)
-                        Text(model.config.usesSSH
-                             ? (model.isProbing ? "正在连接…" : NBRemote.shared.detail)
-                             : (NBRemote.provisioned ? "直连仅适用于可信局域网" : "尚未配置 SSH，请先配对显卡机"))
-                            .font(.subheadline)
+                        if let address = model.config.gatewayOrigin {
+                            Toggle("语音 V2 · 压缩与断点续传", isOn: Binding(
+                                get: { model.config.usesGateway },
+                                set: { enabled in
+                                    model.config.useSSH = true
+                                    model.config.useGateway = enabled
+                                    model.probeServices()
+                                }
+                            ))
+                            Text(address).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !model.config.usesGateway {
+                            Toggle("加密远程连接", isOn: Binding(
+                                get: { model.config.usesSSH },
+                                set: { model.config.useSSH = $0; model.probeServices() }
+                            )).disabled(!NBRemote.provisioned && !model.config.usesSSH)
+                            Text(model.config.usesSSH
+                                 ? (model.isProbing ? "正在连接…" : NBRemote.shared.detail)
+                                 : (NBRemote.provisioned ? "直连仅适用于可信局域网" : "尚未配置 SSH，请先配对显卡机"))
+                                .font(.subheadline)
+                        } else {
+                            Text(model.isProbing ? "正在连接…" : (model.asrConnected ? "WSS 已连接" : "WSS 未连接，请检查设备授权和网络"))
+                                .font(.subheadline)
+                        }
                         Text("远程支持听写、润色和改稿。个人记忆同步只在局域网直连时可用。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if !model.config.usesSSH {
+                if !model.config.encryptedRemote {
                     NBCard(padding: 16, radius: 20) {
                         VStack(spacing: 12) {
                             FieldRow(label: "主机地址", text: $model.config.serverHost)
