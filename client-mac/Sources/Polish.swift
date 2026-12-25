@@ -48,6 +48,40 @@ enum Polish {
         return hotwords.contains(String(text[range]))
     }
 
+    private static let asciiSpan = try! NSRegularExpression(pattern: #"[A-Za-z0-9][A-Za-z0-9_.+-]*(?: [A-Za-z0-9][A-Za-z0-9_.+-]*)*"#)
+
+    /// 含已确认热词（如 Agent、ClawChat、Liveware）的干净中英短句同样跳过润色模型：
+    /// 句中所有英文/数字片段必须精确命中用户热词表，替换为占位汉字后再复核全部短句护栏（无口癖、无连接起句、无漏问号）。
+    static func canSkipMixedHotwordSentence(_ text: String, hotwords: [String]) -> Bool {
+        guard !hotwords.isEmpty, !text.contains("  "), !text.contains("\n") else { return false }
+        let limit = text.contains("，") ? 28 : 25
+        guard text.count <= limit else { return false }
+        let ns = text as NSString
+        let matches = asciiSpan.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return false }
+        let allowed = Set(hotwords)
+        var normalized = ""
+        var cursor = 0
+        for m in matches {
+            let token = ns.substring(with: m.range)
+            guard allowed.contains(token) else { return false }
+            let prefix = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+            // 仅允许中英文之间有单个空格，不允许中文内部出现空格
+            let trimmedPrefix = prefix.hasSuffix(" ") ? String(prefix.dropLast()) : prefix
+            if cursor > 0 {
+                let withoutLeading = trimmedPrefix.hasPrefix(" ") ? String(trimmedPrefix.dropFirst()) : trimmedPrefix
+                normalized += withoutLeading
+            } else {
+                normalized += trimmedPrefix
+            }
+            normalized += "词"
+            cursor = NSMaxRange(m.range)
+        }
+        let tail = ns.substring(from: cursor)
+        normalized += tail.hasPrefix(" ") ? String(tail.dropFirst()) : tail
+        return canSkipModel(normalized)
+    }
+
     // MARK: 熔断保护
 
     /// 润色服务连续网络失败时短暂降级，避免服务异常期间每次输入都白等数秒超时。
@@ -155,7 +189,8 @@ enum Polish {
         let prepared = prepare(raw, clean: clean, hotwords: effectiveHotwords)
         let text = prepared.text, pre = prepared.note
         guard content(text).count >= minChars else { return done(text, pre + "太短，不整理") }
-        if canSkipModel(text) || canSkipNamedCommand(text, hotwords: hotwords) {
+        if canSkipModel(text) || canSkipNamedCommand(text, hotwords: hotwords)
+            || canSkipMixedHotwordSentence(text, hotwords: hotwords) {
             return done(text, pre + "短句直出")
         }
         if breaker.shouldSkip() { return done(text, pre + "润色暂停中，用原文") }

@@ -46,6 +46,14 @@ import Foundation
                      "不要打开 ClawChat。", "打开 Clochat。", "打开 ClawChat。\n", "打开 ClawChat 不对。"] {
             check(!Polish.canSkipNamedCommand(text, hotwords: words), "不确定的短指令保留润色 \(text)")
         }
+        for text in ["我们首先要送的是新注册的工作 Agent。", "请帮我检查一下 ClawChat 的连接状态。",
+                     "让 Claude Code 跑一遍测试吧！", "新版 Liveware 已经装好了吗？"] {
+            check(Polish.canSkipMixedHotwordSentence(text, hotwords: words), "含已确认热词的干净中英短句直出 \(text)")
+        }
+        for text in ["让 agent 帮我整理一下。", "请确认 P0 上线。", "嗯，让 Agent 去处理吧。",
+                     "让 Agent 怎么处理。", "所以让 Agent 去处理吧。", "请帮我检查  ClawChat 的状态。"] {
+            check(!Polish.canSkipMixedHotwordSentence(text, hotwords: words), "中英短句仍需润色 \(text)")
+        }
         var output = "", note = ""
         Polish.run("请打开 Claude Code。", clean: .mid, format: .mid, hotwords: words) { output = $0; note = $1 }
         check(output == "请打开 Claude Code。" && note == "短句直出", "用户热词指令同步直出")
