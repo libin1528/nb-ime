@@ -70,8 +70,10 @@ PBXPROJ = f"""// !$*UTF8*$!
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 = {{isa = PBXBuildFile; productRef = A20000000000000000000001; }};
 		A10000000000000000000002 = {{isa = PBXBuildFile; productRef = A20000000000000000000002; }};
+		A10000000000000000000003 = {{isa = PBXBuildFile; productRef = A20000000000000000000003; }};
 		A10000000000000000000004 = {{isa = PBXBuildFile; fileRef = A30000000000000000000001; }};
 		A1000000000000000000000A = {{isa = PBXBuildFile; fileRef = A30000000000000000000004; }};
+		A1000000000000000000000D = {{isa = PBXBuildFile; fileRef = A30000000000000000000006; }};
 		A10000000000000000000005 = {{isa = PBXBuildFile; fileRef = A30000000000000000000002; }};
 		A10000000000000000000007 = {{isa = PBXBuildFile; fileRef = A30000000000000000000003; }};
 		A1000000000000000000000B = {{isa = PBXBuildFile; fileRef = A30000000000000000000005; }};
@@ -92,6 +94,9 @@ PBXPROJ = f"""// !$*UTF8*$!
 		B00200010000000000000001 /* KeyboardViewController.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200010000000000000001 /* KeyboardViewController.swift */; }};
 		B00200020000000000000001 /* WebAudioBridge.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200020000000000000001 /* WebAudioBridge.swift */; }};
 		B00200070000000000000001 /* NBCanvasGesture.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200050000000000000001 /* NBCanvasGesture.swift */; }};
+		B00200080000000000000001 /* NBInputEngine.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200060000000000000001 /* NBInputEngine.swift */; }};
+		B00200090000000000000001 /* NBClipboardBanner.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200070000000000000001 /* NBClipboardBanner.swift */; }};
+		B00200100000000000000001 /* NBTypingKeyboardView.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200080000000000000001 /* NBTypingKeyboardView.swift */; }};
 		B00200030000000000000001 /* NBConfig.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100020000000000000001 /* NBConfig.swift */; }};
 		B00200040000000000000001 /* NBTextPipeline.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100030000000000000001 /* NBTextPipeline.swift */; }};
 		B00200050000000000000001 /* NBASRClient.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100040000000000000001 /* NBASRClient.swift */; }};
@@ -130,6 +135,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 /* Begin PBXFileReference section */
 		A30000000000000000000001 = {{isa = PBXFileReference; lastKnownFileType = folder; path = RoseDragon; sourceTree = "<group>"; }};
 		A30000000000000000000004 = {{isa = PBXFileReference; lastKnownFileType = folder; path = Murloc; sourceTree = "<group>"; }};
+		A30000000000000000000006 = {{isa = PBXFileReference; lastKnownFileType = folder; path = RimeResources/RimeData; sourceTree = "<group>"; }};
 		A30000000000000000000002 = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBRemote.swift; sourceTree = "<group>"; }};
 		A30000000000000000000003 = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBRoseArt.swift; sourceTree = "<group>"; }};
 		A30000000000000000000005 = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBMurlocView.swift; sourceTree = "<group>"; }};
@@ -151,14 +157,19 @@ PBXPROJ = f"""// !$*UTF8*$!
 		F00200010000000000000001 /* KeyboardViewController.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/KeyboardViewController.swift; sourceTree = "<group>"; }};
 		F00200020000000000000001 /* WebAudioBridge.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/WebAudioBridge.swift; sourceTree = "<group>"; }};
 		F00200050000000000000001 /* NBCanvasGesture.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/NBCanvasGesture.swift; sourceTree = "<group>"; }};
+		F00200060000000000000001 /* NBInputEngine.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/NBInputEngine.swift; sourceTree = "<group>"; }};
+		F00200070000000000000001 /* NBClipboardBanner.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/NBClipboardBanner.swift; sourceTree = "<group>"; }};
+		F00200080000000000000001 /* NBTypingKeyboardView.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/NBTypingKeyboardView.swift; sourceTree = "<group>"; }};
 		F00200030000000000000001 /* Keyboard/Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Keyboard/Info.plist; sourceTree = "<group>"; }};
 		F00200040000000000000001 /* Keyboard/NBIMEKeyboard.entitlements */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Keyboard/NBIMEKeyboard.entitlements; sourceTree = "<group>"; }};
 {chr(10).join(core_file_refs)}
 /* End PBXFileReference section */
 
 		A40000000000000000000001 = {{isa = XCLocalSwiftPackageReference; relativePath = Tunnel; }};
-		A20000000000000000000001 = {{isa = XCSwiftPackageProductDependency; productName = NBTunnel; }};
-		A20000000000000000000002 = {{isa = XCSwiftPackageProductDependency; productName = NBTunnel; }};
+		A40000000000000000000002 = {{isa = XCLocalSwiftPackageReference; relativePath = RimeBridge; }};
+		A20000000000000000000001 = {{isa = XCSwiftPackageProductDependency; package = A40000000000000000000001; productName = NBTunnel; }};
+		A20000000000000000000002 = {{isa = XCSwiftPackageProductDependency; package = A40000000000000000000001; productName = NBTunnel; }};
+		A20000000000000000000003 = {{isa = XCSwiftPackageProductDependency; package = A40000000000000000000002; productName = NBRime; }};
 
 /* Begin PBXFrameworksBuildPhase section */
 		K00100010000000000000001 /* Frameworks */ = {{
@@ -174,6 +185,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000002,
+				A10000000000000000000003,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -185,6 +197,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 			children = (
 				A30000000000000000000001,
 				A30000000000000000000004,
+				A30000000000000000000006,
 				A30000000000000000000002,
 				A30000000000000000000003,
 				A30000000000000000000005,
@@ -213,6 +226,9 @@ PBXPROJ = f"""// !$*UTF8*$!
 				F00200010000000000000001 /* KeyboardViewController.swift */,
 				F00200020000000000000001 /* WebAudioBridge.swift */,
 				F00200050000000000000001 /* NBCanvasGesture.swift */,
+				F00200060000000000000001 /* NBInputEngine.swift */,
+				F00200070000000000000001 /* NBClipboardBanner.swift */,
+				F00200080000000000000001 /* NBTypingKeyboardView.swift */,
 				F00200030000000000000001 /* Keyboard/Info.plist */,
 				F00200040000000000000001 /* Keyboard/NBIMEKeyboard.entitlements */,
 			);
@@ -276,7 +292,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 		T00200010000000000000001 /* NBIMEKeyboard */ = {{
 			isa = PBXNativeTarget;
 			buildConfigurationList = L00200010000000000000001 /* Build configuration list for PBXNativeTarget "NBIMEKeyboard" */;
-			packageProductDependencies = (A20000000000000000000002,);
+			packageProductDependencies = (A20000000000000000000002, A20000000000000000000003,);
 			buildPhases = (
 				S00200010000000000000001 /* Sources */,
 				K00200010000000000000001 /* Frameworks */,
@@ -323,7 +339,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 				Base,
 			);
 			mainGroup = G00100010000000000000001;
-			packageReferences = (A40000000000000000000001,);
+			packageReferences = (A40000000000000000000001, A40000000000000000000002,);
 			productRefGroup = G00100050000000000000001 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -349,6 +365,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 			files = (
 				A10000000000000000000004,
 				A1000000000000000000000A,
+				A1000000000000000000000D,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -384,6 +401,9 @@ PBXPROJ = f"""// !$*UTF8*$!
 				B00200010000000000000001 /* KeyboardViewController.swift in Sources */,
 				B00200020000000000000001 /* WebAudioBridge.swift in Sources */,
 				B00200070000000000000001 /* NBCanvasGesture.swift in Sources */,
+				B00200080000000000000001 /* NBInputEngine.swift in Sources */,
+				B00200090000000000000001 /* NBClipboardBanner.swift in Sources */,
+				B00200100000000000000001 /* NBTypingKeyboardView.swift in Sources */,
 				B00200030000000000000001 /* NBConfig.swift in Sources */,
 				B00200040000000000000001 /* NBTextPipeline.swift in Sources */,
 				B00200050000000000000001 /* NBASRClient.swift in Sources */,

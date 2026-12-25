@@ -1,0 +1,35 @@
+# Rime schema: NB 中文九宫格 (T9)
+schema:
+  schema_id: nb_t9
+  name: NB 九宫格拼音
+  version: "1.0"
+
+engine:
+  processors:
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - script_translator
+  filters:
+    - uniquifier
+
+speller:
+  alphabet: "23456789'"
+  delimiter: " '"
+  algebra:
+    - erase/^xx$/
+    - xlit/abcdefghijklmnopqrstuvwxyz/22233344455566677778889999/
+
+translator:
+  dictionary: nb_pinyin
+  prism: nb_t9
+  enable_user_dict: true
+  enable_sentence: true
+  enable_completion: true
+  spelling_hints: 16
+  initial_quality: 1.0

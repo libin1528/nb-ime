@@ -1,0 +1,18 @@
+# Rime default settings for NB IME
+config_version: "1.0"
+schema_list:
+  - schema: nb_pinyin
+  - schema: nb_t9
+
+menu:
+  page_size: 9
+
+ascii_composer:
+  good_old_caps_lock: true
+  switch_key:
+    Shift_L: noop
+    Shift_R: noop
+    Control_L: noop
+    Control_R: noop
+    Caps_Lock: noop
+    Eisu_toggle: noop

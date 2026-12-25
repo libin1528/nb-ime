@@ -42,12 +42,19 @@ private enum MurlocArt: String {
               let image = UIImage(data: data.subdata(in: start..<end), scale: 2) else { return nil }
         return image.preparingForDisplay() ?? image
     }
+
+    func floorImage() -> UIImage? {
+        guard let path = Bundle.nbKeyboardArt.path(forResource: "Grid", ofType: "png", inDirectory: rawValue),
+              let image = UIImage(contentsOfFile: path) else { return nil }
+        return image.preparingForDisplay() ?? image
+    }
 }
 
 /// A fixed camera keeps the pose and the grid registered even in a wider keyboard.
 final class NBMurlocView: UIView {
     private let floorView = UIImageView()
     private let pet = UIImageView()
+    private let edgeFadeMask = CAGradientLayer()
     private var art: MurlocArt { traitCollection.userInterfaceStyle == .dark ? .dark : .light }
     private var mood: NBDragonView.Mood = .resting
     private var pose = 0
@@ -62,6 +69,15 @@ final class NBMurlocView: UIView {
     private var active: Bool { awake && window != nil }
     private var reduced: Bool { UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled }
 
+    /// 键盘扩展内启用上下边缘渐隐，使画布自然融入 iOS 26 系统键盘上下灰底容器。
+    var fadesVerticalEdges: Bool = false {
+        didSet {
+            guard oldValue != fadesVerticalEdges else { return }
+            layer.mask = fadesVerticalEdges ? edgeFadeMask : nil
+            setNeedsLayout()
+        }
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
@@ -69,6 +85,18 @@ final class NBMurlocView: UIView {
         backgroundColor = UIColor { traits in
             traits.userInterfaceStyle == .dark ? UIColor(red: 28/255, green: 29/255, blue: 31/255, alpha: 1) : .white
         }
+        edgeFadeMask.startPoint = CGPoint(x: 0.5, y: 0)
+        edgeFadeMask.endPoint = CGPoint(x: 0.5, y: 1)
+        edgeFadeMask.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.35).cgColor,
+            UIColor.black.withAlphaComponent(0.82).cgColor,
+            UIColor.black.cgColor,
+            UIColor.black.cgColor,
+            UIColor.black.withAlphaComponent(0.82).cgColor,
+            UIColor.black.withAlphaComponent(0.35).cgColor,
+            UIColor.clear.cgColor,
+        ]
         addSubview(floorView)
         addSubview(pet)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: NBMurlocView, _) in
@@ -87,6 +115,24 @@ final class NBMurlocView: UIView {
         // The 2x frame starts 553 pixels from the left edge of the 2x floor.
         floorView.frame = CGRect(x: bounds.midX - 393 * scale, y: 0, width: 786 * scale, height: bounds.height)
         pet.frame = CGRect(x: bounds.midX - 116.5 * scale, y: 0, width: 240 * scale, height: 184 * scale)
+        if fadesVerticalEdges, bounds.height > 0 {
+            let topFade = min(28 / bounds.height, 0.14)
+            let bottomFade = min(24 / bounds.height, 0.12)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            edgeFadeMask.frame = bounds
+            edgeFadeMask.locations = [
+                0,
+                NSNumber(value: Double(topFade * 0.35)),
+                NSNumber(value: Double(topFade * 0.72)),
+                NSNumber(value: Double(topFade)),
+                NSNumber(value: Double(1 - bottomFade)),
+                NSNumber(value: Double(1 - bottomFade * 0.72)),
+                NSNumber(value: Double(1 - bottomFade * 0.35)),
+                1,
+            ]
+            CATransaction.commit()
+        }
     }
 
     override func didMoveToWindow() {
@@ -96,23 +142,35 @@ final class NBMurlocView: UIView {
 
     private func switchAppearance() {
         guard active else { return }
-        // Each JPEG includes its own patch of floor. Drop the old decode and
-        // reissue the pending frame, even if it's the very first frame of a swipe.
-        // A reduced-motion swipe has a pending timer to restore the idle pose.
+        // 同步原子替换新外观的地板与当前帧，避免先清空再异步解码导致的闪白。
+        pendingFloor?.cancel()
+        pendingFloor = nil
         if !reduced || swipe == nil { generation += 1 }
-        pet.image = nil
-        loadFloor()
+        let art = self.art
+        let floor = art.floorImage()
+        let first = art.frame(requestedPose)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        floorView.image = floor
+        if let first { pet.image = first }
+        CATransaction.commit()
         display(requestedPose)
     }
 
     private func loadFloor() {
         pendingFloor?.cancel()
-        floorView.image = nil
+        pendingFloor = nil
         let art = self.art
+        // 首帧同步解码轻量 Grid.png，避免键盘弹出或换肤时先露出一帧裸底色。
+        if floorView.image == nil, let floor = art.floorImage() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            floorView.image = floor
+            CATransaction.commit()
+            return
+        }
         let work = DispatchWorkItem { [weak self] in
-            guard let path = Bundle.nbKeyboardArt.path(forResource: "Grid", ofType: "png", inDirectory: art.rawValue),
-                  let image = UIImage(contentsOfFile: path) else { return }
-            let floor = image.preparingForDisplay() ?? image
+            guard let floor = art.floorImage() else { return }
             DispatchQueue.main.async {
                 guard let self, self.active, self.art == art else { return }
                 self.floorView.image = floor
@@ -256,6 +314,27 @@ final class NBMurlocView: UIView {
         requestedPose = frame
         let ticket = generation
         let art = self.art
+        // 首次出现且尚无画面时，同步解码当前单帧（约 20 KB JPEG），确保首帧零闪白。
+        if pet.image == nil, let immediate = art.frame(frame) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pet.image = immediate
+            CATransaction.commit()
+            pose = frame
+            guard !reduced, let next = nextFrame() else { return }
+            if frame == 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .random(in: 1.8...4.6)) { [weak self] in
+                    guard let self, ticket == self.generation, self.active else { return }
+                    self.display(next)
+                }
+                return
+            }
+            let idle = mood == .resting && !cheering && (frame < 61 || (208...251).contains(frame))
+            let fps: Double = idle || (frame >= 252 && mood == .thinking) ? 20 : 30
+            let target = max(deadline + (1 / fps), DispatchTime.now() + (0.75 / fps))
+            display(next, at: target)
+            return
+        }
         let work = DispatchWorkItem { [weak self] in
             guard let image = art.frame(frame) else { return }
             DispatchQueue.main.asyncAfter(deadline: deadline) {

@@ -481,22 +481,44 @@ final class NBAppModel: ObservableObject {
 
 // MARK: - 根视图
 
+private enum NBRootTab: Hashable {
+    case workspace
+    case memory
+    case settings
+}
+
 struct NBRootView: View {
     @StateObject private var model = NBAppModel()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var selectedTab: NBRootTab = .workspace
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             WorkspaceTab(model: model)
+                .tag(NBRootTab.workspace)
                 .tabItem { Label("首页", systemImage: "waveform") }
 
             MemoryTab(model: model)
+                .tag(NBRootTab.memory)
                 .tabItem { Label("记忆", systemImage: "sparkles.rectangle.stack") }
 
             SettingsTab(model: model)
+                .tag(NBRootTab.settings)
                 .tabItem { Label("设置", systemImage: "slider.horizontal.3") }
         }
         .tint(NBTheme.primaryInk)
+        .onOpenURL { url in
+            guard url.scheme?.lowercased() == "nbime" else { return }
+            let target = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
+            switch target {
+            case "settings", "config":
+                selectedTab = .settings
+            case "memory", "hotwords":
+                selectedTab = .memory
+            default:
+                selectedTab = .workspace
+            }
+        }
         .onAppear {
             model.refreshLocalState()
             if ProcessInfo.processInfo.arguments.contains("--rose-dragon") {
@@ -1546,6 +1568,19 @@ private struct SettingsTab: View {
                             Divider().opacity(0.28).padding(.leading, 56)
 
                             NavigationLink {
+                                NBTypingKeyboardSettingsView(model: model)
+                            } label: {
+                                SettingsNavRow(
+                                    icon: "keyboard",
+                                    title: "补充键盘",
+                                    detail: model.config.activeTypingLayout.shortLabel
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider().opacity(0.28).padding(.leading, 56)
+
+                            NavigationLink {
                                 NBInputExperienceSettingsView(model: model)
                             } label: {
                                 SettingsNavRow(
@@ -1751,6 +1786,130 @@ private struct NBDragonPreview: UIViewRepresentable {
     func updateUIView(_ dragon: NBDragonView, context: Context) {
         dragon.setMood(listening ? .listening : .resting)
         if listening { dragon.sound(0.6) }
+    }
+}
+
+/// 二级配置页：补充键盘（布局、手感、效率与智能适配）
+private struct NBTypingKeyboardSettingsView: View {
+    @ObservedObject var model: NBAppModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 10) {
+                    NBSectionHeader(title: "布局与排版")
+                    NBCard(padding: 16, radius: 20) {
+                        VStack(spacing: 14) {
+                            HStack {
+                                Text("默认布局")
+                                    .font(.subheadline)
+                                Spacer()
+                                Picker("", selection: $model.config.activeTypingLayout) {
+                                    Text("26 键").tag(NBTypingLayout.qwertyZh)
+                                    Text("九宫格").tag(NBTypingLayout.t9Zh)
+                                    Text("英文").tag(NBTypingLayout.qwertyEn)
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 186)
+                            }
+
+                            Divider().opacity(0.3)
+
+                            HStack {
+                                Text("键盘高度")
+                                    .font(.subheadline)
+                                Spacer()
+                                Picker("", selection: $model.config.activeTypingHeightPreset) {
+                                    ForEach(NBTypingHeightPreset.allCases, id: \.self) { preset in
+                                        Text(preset.title).tag(preset)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 186)
+                            }
+
+                            Divider().opacity(0.3)
+
+                            HStack {
+                                Text("单手模式")
+                                    .font(.subheadline)
+                                Spacer()
+                                Picker("", selection: $model.config.activeTypingOneHandedMode) {
+                                    ForEach(NBOneHandedMode.allCases, id: \.self) { mode in
+                                        Text(mode.title).tag(mode)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 186)
+                            }
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    NBSectionHeader(title: "手感与反馈")
+                    NBCard(padding: 16, radius: 20) {
+                        VStack(spacing: 12) {
+                            HStack {
+                                Text("按键震动")
+                                    .font(.subheadline)
+                                Spacer()
+                                Picker("", selection: $model.config.activeTypingHapticStrength) {
+                                    ForEach(NBHapticStrength.allCases, id: \.self) { strength in
+                                        Text(strength.title).tag(strength)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 186)
+                            }
+
+                            Divider().opacity(0.3)
+                            Toggle("系统按键音", isOn: $model.config.activeTypingKeySound)
+                            Divider().opacity(0.3)
+                            Toggle("按键放大气泡", isOn: $model.config.activeTypingKeyPopup)
+                        }
+                        .font(.subheadline)
+                        .tint(NBTheme.primaryInk)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    NBSectionHeader(title: "隐性提效与智能适配")
+                    NBCard(padding: 16, radius: 20) {
+                        VStack(spacing: 12) {
+                            Toggle("上滑直出数字与标点", isOn: $model.config.activeTypingSwipeUpSymbols)
+                            Divider().opacity(0.3)
+                            Toggle("空格键左右滑动移光标", isOn: $model.config.activeTypingSpaceTrackpad)
+                            Divider().opacity(0.3)
+                            Toggle("双击空格输入句号", isOn: $model.config.activeTypingDoubleSpacePeriod)
+                            Divider().opacity(0.3)
+                            Toggle("英文句首自动大写", isOn: $model.config.activeTypingAutoCapitalize)
+                            Divider().opacity(0.3)
+                            Toggle("数字/密码框自动切面板", isOn: $model.config.activeTypingAutoSwitchContext)
+                            Divider().opacity(0.3)
+                            Toggle("26 键免切中英混输", isOn: $model.config.activeTypingMixedEnglish)
+                            Divider().opacity(0.3)
+                            Toggle("常用模糊音辅助", isOn: $model.config.activeTypingFuzzyPinyin)
+                            Divider().opacity(0.3)
+                            Toggle("剪贴板自动提醒胶囊", isOn: $model.config.activeTypingClipboardPrompt)
+                        }
+                        .font(.subheadline)
+                        .tint(NBTheme.primaryInk)
+                    }
+
+                    Text("修改后切回键盘即刻生效。在退格键向左滑可快速整词删除或清空当前拼音，长按退格自动分段加速。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 32)
+        }
+        .background(NBTheme.canvas.ignoresSafeArea())
+        .navigationTitle("补充键盘")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

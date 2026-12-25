@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// 主 App 与键盘扩展共用的配置、热词、个人记忆与听写历史存储。
@@ -106,6 +107,98 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
         case .default: return "默认"
         case .azeroth: return "魔兽世界"
         case .jellyDragon: return "粉龙梦境"
+        }
+    }
+}
+
+/// 补充打字键盘的布局模式（支持中英 26 键与中文九宫格）
+enum NBTypingLayout: String, CaseIterable, Codable {
+    case qwertyZh
+    case qwertyEn
+    case t9Zh
+
+    var isChinese: Bool {
+        self != .qwertyEn
+    }
+
+    var isT9: Bool {
+        self == .t9Zh
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .qwertyZh: return "26键"
+        case .qwertyEn: return "EN"
+        case .t9Zh: return "九宫格"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .qwertyZh: return "26 键拼音"
+        case .qwertyEn: return "英文 26 键"
+        case .t9Zh: return "中文九宫格"
+        }
+    }
+}
+
+/// 补充键盘高度档位
+enum NBTypingHeightPreset: String, CaseIterable, Codable {
+    case compact
+    case standard
+    case comfortable
+
+    var title: String {
+        switch self {
+        case .compact: return "紧凑"
+        case .standard: return "标准"
+        case .comfortable: return "舒适"
+        }
+    }
+
+    var portraitHeight: CGFloat {
+        switch self {
+        case .compact: return 268
+        case .standard: return 290
+        case .comfortable: return 312
+        }
+    }
+
+    var landscapeHeight: CGFloat {
+        switch self {
+        case .compact: return 196
+        case .standard: return 212
+        case .comfortable: return 228
+        }
+    }
+}
+
+/// 单手模式
+enum NBOneHandedMode: String, CaseIterable, Codable {
+    case off
+    case left
+    case right
+
+    var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .left: return "左手"
+        case .right: return "右手"
+        }
+    }
+}
+
+/// 按键震动强度
+enum NBHapticStrength: String, CaseIterable, Codable {
+    case off
+    case light
+    case medium
+
+    var title: String {
+        switch self {
+        case .off: return "关"
+        case .light: return "轻柔"
+        case .medium: return "标准"
         }
     }
 }
@@ -244,6 +337,104 @@ struct NBConfig: Codable, Equatable {
     var gestureBindings: [String: String]? = nil
     /// 键盘皮肤主题（缺省自动回落为默认皮肤）
     var keyboardSkin: NBKeyboardSkin? = nil
+    /// 上次使用的补充打字键盘布局（缺省为中文 26 键）
+    var lastTypingLayout: NBTypingLayout? = nil
+    /// 补充键盘按键音（跟随系统键盘音效）
+    var typingKeySound: Bool? = nil
+    /// 补充键盘按键放大气泡
+    var typingKeyPopup: Bool? = nil
+    /// 26 键上滑直出数字与常用标点
+    var typingSwipeUpSymbols: Bool? = nil
+    /// 空格键左右滑动移动光标
+    var typingSpaceTrackpad: Bool? = nil
+    /// 双击空格输入句号
+    var typingDoubleSpacePeriod: Bool? = nil
+    /// 英文句首自动大写
+    var typingAutoCapitalize: Bool? = nil
+    /// 根据输入框类型自动切换数字/英文面板
+    var typingAutoSwitchContext: Bool? = nil
+    /// 中文 26 键下免切键盘直接带出英文原词候选
+    var typingMixedEnglish: Bool? = nil
+    /// 常用模糊音辅助（平翘舌 / 前后鼻音 / n-l）
+    var typingFuzzyPinyin: Bool? = nil
+    /// 补充键盘高度档位
+    var typingHeightPreset: NBTypingHeightPreset? = nil
+    /// 补充键盘单手模式
+    var typingOneHandedMode: NBOneHandedMode? = nil
+    /// 补充键盘震动强度
+    var typingHapticStrength: NBHapticStrength? = nil
+    /// 剪贴板主动提醒胶囊
+    var typingClipboardPrompt: Bool? = nil
+
+    var activeTypingLayout: NBTypingLayout {
+        get { lastTypingLayout ?? .qwertyZh }
+        set { lastTypingLayout = newValue }
+    }
+
+    var activeTypingKeySound: Bool {
+        get { typingKeySound ?? false }
+        set { typingKeySound = newValue }
+    }
+
+    var activeTypingKeyPopup: Bool {
+        get { typingKeyPopup ?? true }
+        set { typingKeyPopup = newValue }
+    }
+
+    var activeTypingSwipeUpSymbols: Bool {
+        get { typingSwipeUpSymbols ?? true }
+        set { typingSwipeUpSymbols = newValue }
+    }
+
+    var activeTypingSpaceTrackpad: Bool {
+        get { typingSpaceTrackpad ?? true }
+        set { typingSpaceTrackpad = newValue }
+    }
+
+    var activeTypingDoubleSpacePeriod: Bool {
+        get { typingDoubleSpacePeriod ?? true }
+        set { typingDoubleSpacePeriod = newValue }
+    }
+
+    var activeTypingAutoCapitalize: Bool {
+        get { typingAutoCapitalize ?? true }
+        set { typingAutoCapitalize = newValue }
+    }
+
+    var activeTypingAutoSwitchContext: Bool {
+        get { typingAutoSwitchContext ?? true }
+        set { typingAutoSwitchContext = newValue }
+    }
+
+    var activeTypingMixedEnglish: Bool {
+        get { typingMixedEnglish ?? true }
+        set { typingMixedEnglish = newValue }
+    }
+
+    var activeTypingFuzzyPinyin: Bool {
+        get { typingFuzzyPinyin ?? false }
+        set { typingFuzzyPinyin = newValue }
+    }
+
+    var activeTypingHeightPreset: NBTypingHeightPreset {
+        get { typingHeightPreset ?? .standard }
+        set { typingHeightPreset = newValue }
+    }
+
+    var activeTypingOneHandedMode: NBOneHandedMode {
+        get { typingOneHandedMode ?? .off }
+        set { typingOneHandedMode = newValue }
+    }
+
+    var activeTypingHapticStrength: NBHapticStrength {
+        get { typingHapticStrength ?? (haptics ? .light : .off) }
+        set { typingHapticStrength = newValue }
+    }
+
+    var activeTypingClipboardPrompt: Bool {
+        get { typingClipboardPrompt ?? true }
+        set { typingClipboardPrompt = newValue }
+    }
 
     var activeSkin: NBKeyboardSkin {
         keyboardSkin ?? .default
