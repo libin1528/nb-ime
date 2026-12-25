@@ -420,6 +420,10 @@ final class KeyboardViewController: UIInputViewController {
 
         let touchControl = UIControl()
         touchControl.translatesAutoresizingMaskIntoConstraints = false
+        // iOS 键盘扩展在系统合成层按像素 Alpha 做触摸命中检测：
+        // 默认皮肤待机时光晕不绘制，若触控层完全透明（alpha == 0），除中央图标外其余区域会漏触。
+        // 铺设肉眼不可见的 0.01 非零透明度承接层，保证整张面板任意位置 100% 命中触摸。
+        touchControl.backgroundColor = UIColor(white: 0.5, alpha: 0.01)
         touchControl.addTarget(self, action: #selector(stageTouchDown(_:with:)), for: .touchDown)
         touchControl.addTarget(self, action: #selector(stageTouchDrag(_:with:)), for: [.touchDragInside, .touchDragOutside])
         touchControl.addTarget(self, action: #selector(stageTouchUp(_:with:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
