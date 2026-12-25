@@ -338,7 +338,9 @@ final class NBTypingKeyboardView: UIView {
         case .listening:
             space.applyPalette(pal)
             space.layer.borderWidth = 1.2
-            space.layer.borderColor = (dark ? UIColor(white: 1.0, alpha: 0.34) : UIColor(white: 0.12, alpha: 0.24)).cgColor
+            space.layer.borderColor = (dark
+                ? UIColor(red: 0.49, green: 0.82, blue: 0.99, alpha: 0.42)
+                : UIColor(red: 0.23, green: 0.51, blue: 0.96, alpha: 0.34)).cgColor
         case .cancelling:
             space.applyPalette(pal)
             space.layer.borderWidth = 1.2
@@ -346,7 +348,9 @@ final class NBTypingKeyboardView: UIView {
         case .processing:
             space.applyPalette(pal)
             space.layer.borderWidth = 1.0
-            space.layer.borderColor = (dark ? UIColor(white: 1.0, alpha: 0.22) : UIColor(white: 0.12, alpha: 0.16)).cgColor
+            space.layer.borderColor = (dark
+                ? UIColor(red: 0.49, green: 0.82, blue: 0.99, alpha: 0.26)
+                : UIColor(red: 0.23, green: 0.51, blue: 0.96, alpha: 0.22)).cgColor
         }
     }
 
@@ -2620,8 +2624,9 @@ final class NBVoiceParticleRibbonView: UIView {
         )!
     }
 
-    private static let mistBlueGlow = makeRadialGlow(0x6C92E8)
-    private static let moonSilverGlow = makeRadialGlow(0xC8D8F8)
+    private static let mistBlueGlow = makeRadialGlow(0x4A8CFF)
+    private static let moonSilverGlow = makeRadialGlow(0x56CCF2)
+    private static let softVioletGlow = makeRadialGlow(0x8B7CF6)
     private static let cancelRedGlow = makeRadialGlow(0xFF3B30)
 
     override init(frame: CGRect) {
@@ -2824,29 +2829,38 @@ final class NBVoiceParticleRibbonView: UIView {
 
         let auroraAlpha = 1.0 - cancelMix
 
-        // 1. 背景层：极素雅的单色系冷银/雾蓝柔光呼吸（只做柔和托底，不喧宾夺主）
+        // 1. 背景层：同色系清透冰蓝 → 晴空青 → 淡靛紫柔雾光晕（素雅克制，与前景琴弦浑然一体）
         if auroraAlpha > 0.01 {
             let drift: CGFloat = (mode == .processing)
                 ? sin(elapsed * 2.4) * (halfW * 0.24)
                 : sin(elapsed * 1.1) * (halfW * 0.05)
 
-            // 外层柔和广域雾光
+            // 左侧冰川蓝柔雾
             drawCloud(
                 gradient: Self.mistBlueGlow,
-                cx: midX + drift * 0.6,
+                cx: midX - halfW * 0.26 + drift * 0.7,
                 cy: midY,
-                rx: halfW * (0.64 + shoulders * 0.24),
-                ry: halfH * (0.95 + shoulders * 0.45),
-                alpha: (dark ? 0.20 : 0.14) * (0.65 + shoulders * 0.55) * auroraAlpha
+                rx: halfW * (0.50 + shoulders * 0.20),
+                ry: halfH * (0.90 + shoulders * 0.45),
+                alpha: (dark ? 0.24 : 0.17) * (0.62 + shoulders * 0.55) * auroraAlpha
             )
-            // 内层月光银微光（随人声轻柔提亮）
+            // 中央晴空青光芯（随说话轻柔呼吸）
             drawCloud(
                 gradient: Self.moonSilverGlow,
                 cx: midX + drift,
                 cy: midY,
-                rx: halfW * (0.36 + crown * 0.22),
-                ry: halfH * (0.85 + crown * 0.50),
-                alpha: (dark ? 0.22 : 0.16) * (0.55 + crown * 0.65) * auroraAlpha
+                rx: halfW * (0.38 + crown * 0.22),
+                ry: halfH * (0.88 + crown * 0.52),
+                alpha: (dark ? 0.26 : 0.19) * (0.55 + crown * 0.65) * auroraAlpha
+            )
+            // 右侧淡靛紫微光
+            drawCloud(
+                gradient: Self.softVioletGlow,
+                cx: midX + halfW * 0.28 + drift * 0.7,
+                cy: midY,
+                rx: halfW * (0.46 + shoulders * 0.18),
+                ry: halfH * (0.86 + shoulders * 0.42),
+                alpha: (dark ? 0.20 : 0.14) * (0.58 + shoulders * 0.50) * auroraAlpha
             )
         }
 
@@ -2862,7 +2876,7 @@ final class NBVoiceParticleRibbonView: UIView {
             )
         }
 
-        // 3. 前景层：ClawChat 现代模式素雅单色动感琴弦（主弦 + 2 道相位错开的余波虚弦 + 整理扫光）
+        // 3. 前景层：与背景同源的清透光学丝线（告别黑色突兀，凝光成弦 + 两道极淡余波）
         ctx.setBlendMode(.normal)
         let left = Double(rect.minX + 16)
         let right = Double(rect.maxX - 16)
@@ -2893,26 +2907,48 @@ final class NBVoiceParticleRibbonView: UIView {
                 ? (-halfSpan * 0.5) + (rect.width + halfSpan) * sweepAt
                 : midX
 
-            let baseColor: UIColor
+            let gradientColors: [CGColor]
+            let locations: [CGFloat]
             if cancelMix > 0.5 {
-                baseColor = UIColor.systemRed.withAlphaComponent(finalAlpha * 0.72)
+                let red = UIColor.systemRed.withAlphaComponent(finalAlpha * 0.72)
+                gradientColors = [
+                    red.withAlphaComponent(0).cgColor,
+                    red.cgColor,
+                    red.cgColor,
+                    red.withAlphaComponent(0).cgColor,
+                ]
+                locations = [0.0, 0.22, 0.78, 1.0]
             } else if dark {
-                baseColor = isEcho
-                    ? UIColor(red: 0.68, green: 0.78, blue: 0.96, alpha: finalAlpha)
-                    : UIColor(red: 0.95, green: 0.96, blue: 0.99, alpha: finalAlpha)
+                // 深色：冰川蓝 → 晴空高光白 → 淡极光紫，通透发光
+                let cLeft = UIColor(red: 0.42, green: 0.72, blue: 1.00, alpha: finalAlpha)
+                let cMid = isEcho
+                    ? UIColor(red: 0.62, green: 0.86, blue: 1.00, alpha: finalAlpha)
+                    : UIColor(red: 0.90, green: 0.96, blue: 1.00, alpha: finalAlpha)
+                let cRight = UIColor(red: 0.68, green: 0.66, blue: 1.00, alpha: finalAlpha)
+                gradientColors = [
+                    cLeft.withAlphaComponent(0).cgColor,
+                    cLeft.cgColor,
+                    cMid.cgColor,
+                    cRight.cgColor,
+                    cRight.withAlphaComponent(0).cgColor,
+                ]
+                locations = [0.0, 0.20, 0.50, 0.80, 1.0]
             } else {
-                baseColor = isEcho
-                    ? UIColor(red: 0.36, green: 0.46, blue: 0.66, alpha: finalAlpha)
-                    : UIColor(red: 0.14, green: 0.17, blue: 0.23, alpha: finalAlpha)
+                // 浅色：光学钴蓝 → 晴空青 → 柔靛紫，清澈协调绝不发黑发硬
+                let cLeft = UIColor(red: 0.25, green: 0.53, blue: 0.96, alpha: finalAlpha)
+                let cMid = isEcho
+                    ? UIColor(red: 0.30, green: 0.74, blue: 0.96, alpha: finalAlpha)
+                    : UIColor(red: 0.18, green: 0.68, blue: 0.94, alpha: finalAlpha)
+                let cRight = UIColor(red: 0.46, green: 0.45, blue: 0.92, alpha: finalAlpha)
+                gradientColors = [
+                    cLeft.withAlphaComponent(0).cgColor,
+                    cLeft.cgColor,
+                    cMid.cgColor,
+                    cRight.cgColor,
+                    cRight.withAlphaComponent(0).cgColor,
+                ]
+                locations = [0.0, 0.20, 0.50, 0.80, 1.0]
             }
-
-            let gradientColors: [CGColor] = [
-                baseColor.withAlphaComponent(0).cgColor,
-                baseColor.cgColor,
-                baseColor.cgColor,
-                baseColor.withAlphaComponent(0).cgColor,
-            ]
-            let locations: [CGFloat] = [0.0, 0.22, 0.78, 1.0]
 
             guard let grad = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
@@ -2936,11 +2972,11 @@ final class NBVoiceParticleRibbonView: UIView {
             ctx.restoreGState()
         }
 
-        // 先画两道相位错开的淡蓝灰余波虚弦，再画素雅主弦
+        // 先画两道相位错开的清透余波虚弦，再画凝聚光弦主线
         let vis = CGFloat(stringVisible)
         let echo = CGFloat(stringEcho)
-        drawString(alpha: vis * echo * 0.20, lineWidth: 1.2, scale: 0.50, phase: 1.9, isEcho: true)
-        drawString(alpha: vis * echo * 0.36, lineWidth: 1.35, scale: 0.72, phase: 0.9, isEcho: true)
-        drawString(alpha: vis * (cancelMix > 0.5 ? 0.45 : 0.88), lineWidth: 2.0, scale: 1.0, phase: 0.0, isEcho: false)
+        drawString(alpha: vis * echo * 0.24, lineWidth: 1.25, scale: 0.50, phase: 1.9, isEcho: true)
+        drawString(alpha: vis * echo * 0.42, lineWidth: 1.4, scale: 0.72, phase: 0.9, isEcho: true)
+        drawString(alpha: vis * (cancelMix > 0.5 ? 0.45 : 0.92), lineWidth: 2.1, scale: 1.0, phase: 0.0, isEcho: false)
     }
 }
