@@ -839,7 +839,9 @@ final class ServicePane: Pane {
     private let badge = NSImageView()
     private let titleLabel = UI.label("", size: 13.5, weight: .semibold, color: UI.titleInk)
     private let sub = UI.label("", size: 12, color: UI.mutedInk)
+    private var gatewayRows: [NSView] = []
     private var sshRows: [NSView] = []
+    private var legacyRows: [NSView] = []
 
     init(host: SettingsHost) {
         self.host = host
@@ -862,21 +864,54 @@ final class ServicePane: Pane {
         add(GroupView([card]), after: 26)
 
         let s = Settings.current
-        let viaSSH = !s.tunnelHost.isEmpty
-        let sshHost = field(viaSSH ? s.tunnelHost : "winrig") { Settings.current.tunnelHost = $0 }
+        let modeIndex = s.usesGateway ? 0 : (!s.tunnelHost.isEmpty ? 1 : 2)
+        let gatewayField = field(s.gatewayOrigin) { value in
+            if let valid = VoiceGateway.origin(value) { Settings.current.gatewayOrigin = valid }
+        }
+        let copyPub = UI.button("复制公钥") {
+            if let pub = VoiceGateway.publicKeyBase64() { Paster.copy(pub) }
+        }
+        copyPub.controlSize = .small
+        let shortFP = VoiceGateway.fingerprint().map { "指纹 " + String($0.prefix(12)) } ?? "首次连接自动生成设备密钥"
+        let gatewayRow = UI.row("网关地址", "HTTPS 入口，不含路径或尾斜线", gatewayField)
+        let keyRow = UI.row("设备公钥", shortFP, copyPub)
+
+        let sshHost = field(!s.tunnelHost.isEmpty ? s.tunnelHost : "winrig") { Settings.current.tunnelHost = $0 }
         let hostField = field(s.serverHost) { Settings.current.serverHost = $0 }
         let port = field(String(s.serverPort)) { if let p = Int($0) { Settings.current.serverPort = p } }
         let sshRow = UI.row("SSH 主机", "~/.ssh/config 中的主机名（需免密登录）", sshHost)
         let hostRow = UI.row("服务器", nil, hostField)
+        let portRow = UI.row("端口", nil, port)
+
+        gatewayRows = [gatewayRow, keyRow]
         sshRows = [sshRow]
-        let mode = UI.segmented(["SSH 隧道", "局域网直连"], selected: viaSSH ? 0 : 1) { [weak self] i in
-            Settings.current.tunnelHost = i == 0 ? (sshHost.stringValue.isEmpty ? "winrig" : sshHost.stringValue) : ""
-            self?.sshRows.forEach { $0.isHidden = i != 0 }
+        legacyRows = [hostRow, portRow]
+
+        func applyModeVisibility(_ idx: Int) {
+            gatewayRows.forEach { $0.isHidden = idx != 0 }
+            sshRows.forEach { $0.isHidden = idx != 1 }
+            legacyRows.forEach { $0.isHidden = idx == 0 }
         }
-        sshRow.isHidden = !viaSSH
+        applyModeVisibility(modeIndex)
+
+        let mode = UI.segmented(["语音 V2", "SSH 隧道", "局域网直连"], selected: modeIndex) { i in
+            var next = Settings.current
+            if i == 0 {
+                if let valid = VoiceGateway.origin(gatewayField.stringValue) { next.gatewayOrigin = valid }
+                next.useGateway = true
+            } else if i == 1 {
+                next.useGateway = false
+                next.tunnelHost = sshHost.stringValue.isEmpty ? "winrig" : sshHost.stringValue
+            } else {
+                next.useGateway = false
+                next.tunnelHost = ""
+            }
+            Settings.current = next
+            applyModeVisibility(i)
+        }
         let connection = GroupView([
-            UI.row("连接方式", "SSH 隧道无需开放防火墙，切换网络自动重连", mode),
-            sshRow, hostRow, UI.row("端口", nil, port),
+            UI.row("连接方式", "语音 V2 使用 Opus 压缩与断线续传；异常时可随时切回 SSH", mode),
+            gatewayRow, keyRow, sshRow, hostRow, portRow,
         ])
         add(UI.disclosure("连接设置", content: connection), full: false, after: 24)
         add(connection, after: 22)
@@ -918,7 +953,7 @@ final class ServicePane: Pane {
         t.alignment = .right
         t.bezelStyle = .roundedBezel
         t.controlSize = .regular
-        t.widthAnchor.constraint(equalToConstant: 162).isActive = true
+        t.widthAnchor.constraint(equalToConstant: 208).isActive = true
         t.cell?.sendsActionOnEndEditing = true
         t.onAction { c in
             let v = (c as! NSTextField).stringValue.trimmingCharacters(in: .whitespaces)
@@ -929,18 +964,21 @@ final class ServicePane: Pane {
 
     private func refresh() {
         guard let host else { return }
+        let s = Settings.current
         let ok = host.isConnected
         let sym = ok ? "checkmark" : "exclamationmark.triangle"
         badge.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 15, weight: .bold))
         badge.contentTintColor = ok ? .systemGreen : .systemOrange
+        let modeText = s.usesGateway ? "V2 · Opus 压缩续传" : (!s.tunnelHost.isEmpty ? "SSH 隧道" : "局域网直连")
         titleLabel.stringValue = ok ? "已连接 ITX" : "连不上 ITX"
         if ok {
-            sub.stringValue = host.latency.map { "延迟 \(Int($0.rounded())) 毫秒" } ?? "识别服务可用"
+            let ms = host.latency.map { " · 延迟 \(Int($0.rounded())) 毫秒" } ?? ""
+            sub.stringValue = modeText + ms
         } else {
             sub.stringValue = host.needsLocalNetwork
                 ? "请在「系统设置 › 隐私与安全性 › 本地网络」打开 NB 输入法"
-                : "正在重试；请检查 ITX 电源与网络"
+                : "\(modeText) · 正在重试；请检查 ITX 电源、网络与设备授权"
         }
     }
 }

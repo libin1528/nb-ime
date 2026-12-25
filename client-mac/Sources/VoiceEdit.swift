@@ -76,7 +76,13 @@ struct VoiceEdit {
         guard !["com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "org.alacritty",
                 "net.kovidgoyal.kitty", "dev.warp.warp-stable", "com.github.wez.wezterm"].contains(bundle),
               !EditWatcher.isSecure(element), let editor = NativeTextDelivery.capture(target: focus.target, element: element),
-              editor.selectedText != nil, EditWatcher.selection(element) == range else { return unsupported }
+              editor.selectedText != nil, EditWatcher.selection(element) == range else {
+            let role = EditWatcher.role(element)
+            let hasWin = NativeTextDelivery.node(element, kAXWindowAttribute) != nil
+            let valLen = EditWatcher.value(element)?.utf16.count ?? -1
+            Log.w("选区不支持编辑 bundle=\(bundle) host=\(focus.target.editorHost ?? "nil") role=\(role) hasWin=\(hasWin) range=\(range.location):\(range.length) valLen=\(valLen)")
+            return unsupported
+        }
         return VoiceEdit(editor: editor, unchanged: unchanged, service: endpoint(settings), connectionKey: settings.connectionKey)
     }
 
@@ -230,6 +236,7 @@ struct VoiceEdit {
 
     // 不跟随云端润色选项；选区仅交给已配置的自托管文本模型。
     static func endpoint(_ settings: Settings) -> URL? {
+        if settings.usesGateway { return settings.gatewayURL("local") }
         var url = URLComponents()
         url.scheme = "http"
         url.host = settings.tunnelHost.isEmpty ? settings.serverHost : "127.0.0.1"
@@ -308,6 +315,10 @@ struct VoiceEdit {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        if service.path.hasPrefix(VoiceGateway.prefix), !VoiceGateway.authorize(&request) {
+            done(failure)
+            return
+        }
         session.dataTask(with: request) { data, response, error in
             let text = error == nil && (response as? HTTPURLResponse)?.statusCode == 200 ? data.flatMap(parse) : nil
             DispatchQueue.main.async {

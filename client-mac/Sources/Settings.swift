@@ -8,6 +8,8 @@ extension Notification.Name {
 }
 
 struct Settings {
+    var useGateway = false           // 语音 V2（WSS + Opus 压缩与断点续传）；关闭时回退到 SSH / 局域网直连
+    var gatewayOrigin = VoiceGateway.defaultOrigin
     var tunnelHost = "winrig"        // ssh 主机名；留空就直连 serverHost:serverPort
     var serverHost = "itx-1.local"
     var serverPort = 6016
@@ -83,6 +85,8 @@ struct Settings {
             return s
         }
         if let v = j["voiceEditing"] as? Bool { s.voiceEditing = v }
+        if let v = j["useGateway"] as? Bool { s.useGateway = v }
+        if let v = j["gatewayOrigin"] as? String, VoiceGateway.origin(v) != nil { s.gatewayOrigin = v }
         if let v = j["tunnelHost"] as? String { s.tunnelHost = v }
         if let v = j["serverHost"] as? String { s.serverHost = v }
         if let v = j["serverPort"] as? Int { s.serverPort = v }
@@ -119,6 +123,7 @@ struct Settings {
 
     func save() {
         var j: [String: Any] = [
+            "useGateway": useGateway, "gatewayOrigin": gatewayOrigin,
             "tunnelHost": tunnelHost, "serverHost": serverHost, "serverPort": serverPort,
             "localPort": localPort, "hotkeyCode": Int(hotkeyCode), "holdThreshold": holdThreshold,
             "tailSeconds": tailSeconds, "language": language, "restoreClipboard": restoreClipboard,
@@ -142,14 +147,25 @@ struct Settings {
     /// 两个快捷键都能按住说话；没设第二个时只有一个
     var hotkeyCodes: [UInt16] { [hotkeyCode] + (hotkeyCode2.map { [$0] } ?? []) }
 
+    var usesGateway: Bool { useGateway && VoiceGateway.origin(gatewayOrigin) != nil }
+
+    func gatewayURL(_ endpoint: String) -> URL? {
+        guard let origin = VoiceGateway.origin(gatewayOrigin),
+              var parts = URLComponents(string: origin) else { return nil }
+        if endpoint == "stream" { parts.scheme = "wss" }
+        parts.path = VoiceGateway.prefix + endpoint
+        return parts.url
+    }
+
     var url: URL {
-        tunnelHost.isEmpty
+        if usesGateway, let gw = gatewayURL("stream") { return gw }
+        return tunnelHost.isEmpty
             ? URL(string: "ws://\(serverHost):\(serverPort)")!
             : URL(string: "ws://127.0.0.1:\(localPort)")!
     }
 
     /// 连接相关的几项，变了才需要重连
-    var connectionKey: String { "\(tunnelHost)|\(serverHost)|\(serverPort)|\(localPort)|\(polishPort)|\(polishLocalPort)|\(transcribePort)|\(transcribeLocalPort)" }
+    var connectionKey: String { "\(useGateway)|\(gatewayOrigin)|\(tunnelHost)|\(serverHost)|\(serverPort)|\(localPort)|\(polishPort)|\(polishLocalPort)|\(transcribePort)|\(transcribeLocalPort)" }
 
     // MARK: 热词
 

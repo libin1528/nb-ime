@@ -100,66 +100,264 @@ final class NetWatch {
     }
 }
 
-// MARK: - WebSocket 客户端
+// MARK: - WebSocket 客户端（支持 Voice V2 压缩续传与传统 CapsWriter 协议）
 
-final class ASRClient: NSObject, URLSessionWebSocketDelegate {
+final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDelegate {
     private var session: URLSession!
     private var task: URLSessionWebSocketTask?
     private var reconnectScheduled = false
+    private var reconnectWork: DispatchWorkItem?
+    private var retryAttempt = 0
     private var pingTimer: Timer?
+    private var pingPending = false
+    private var pingSequence = 0
+    private var pingCallbacks: [(Double?) -> Void] = []
     private var stopped = false
+    private var turn: VoiceTurn?
+    private var watch: DispatchWorkItem?
+    private var resultProbe: DispatchWorkItem?
     let url: URL
     let name: String                 // 日志里分清是哪条连接
+    let usesGateway: Bool
     var connected = false { didSet { if oldValue != connected { onState?() } } }
     var onState: (() -> Void)?
     var onResult: ((String, Bool, String) -> Void)?   // taskId, isFinal, text
+    var onInterrupted: ((String) -> Void)?
     private(set) var latency: Double?                 // 最近一次 ping 的往返毫秒
 
-    init(url: URL, name: String) {
+    init(url: URL, name: String, usesGateway: Bool = false) {
         self.url = url
         self.name = name
+        self.usesGateway = usesGateway
         super.init()
-        session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.ping() }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.waitsForConnectivity = false
+        session = URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
+        pingTimer = Timer.scheduledTimer(withTimeInterval: usesGateway ? 30 : 20, repeats: true) { [weak self] _ in self?.ping() }
     }
 
     func connect() {
         guard !stopped else { return }
+        reconnectWork?.cancel()
+        reconnectWork = nil
         reconnectScheduled = false
         task?.cancel(with: .goingAway, reason: nil)
-        let t = session.webSocketTask(with: url, protocols: ["binary"])
-        t.maximumMessageSize = 64 << 20
+        let t: URLSessionWebSocketTask
+        if usesGateway {
+            var request = URLRequest(url: url)
+            guard VoiceGateway.authorize(&request) else {
+                scheduleReconnect()
+                return
+            }
+            t = session.webSocketTask(with: request)
+            t.maximumMessageSize = 256 << 10
+        } else {
+            t = session.webSocketTask(with: url, protocols: ["binary"])
+            t.maximumMessageSize = 64 << 20
+        }
         task = t
         t.resume()
         receive(t)
+        if usesGateway {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak t] in
+                guard let self, let t, t === self.task, !self.connected else { return }
+                Log.w("[\(self.name)] V2 握手超时，重试")
+                self.scheduleReconnect()
+            }
+        }
+    }
+
+    /// 网络变化或系统唤醒时，立即探测现有连接或跳过退避直接重连。
+    func wakeOrPing() {
+        guard !stopped else { return }
+        if connected {
+            ping()
+        } else {
+            retryAttempt = 0
+            connect()
+        }
     }
 
     /// 换了连接设置，旧的这条不再用
     func stop() {
         stopped = true
+        reconnectWork?.cancel()
+        reconnectWork = nil
         pingTimer?.invalidate()
+        discardAudio()
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
+        connected = false
+        finishPing(nil)
         session.invalidateAndCancel()
+    }
+
+    private func finishPing(_ ms: Double?) {
+        pingPending = false
+        let callbacks = pingCallbacks
+        pingCallbacks.removeAll()
+        callbacks.forEach { $0(ms) }
     }
 
     func ping(_ done: ((Double?) -> Void)? = nil) {
         guard let t = task, connected else { done?(nil); return }
+        if let done { pingCallbacks.append(done) }
+        guard !pingPending else { return }
+        pingPending = true
+        pingSequence += 1
+        let sequence = pingSequence
+        if usesGateway {
+            let timeout: TimeInterval = turn?.finished == true ? 3 : 5
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self, weak t] in
+                guard let self, let t, t === self.task, self.pingPending, sequence == self.pingSequence else { return }
+                Log.w("[\(self.name)] V2 心跳超时，重连")
+                self.scheduleReconnect()
+            }
+        }
         let t0 = Date()
         t.sendPing { [weak self] e in
             DispatchQueue.main.async {
-                let ms = e == nil ? Date().timeIntervalSince(t0) * 1000 : nil
-                if let ms { self?.latency = ms }
-                done?(ms)
+                guard let self, t === self.task else { return }
+                if let e {
+                    if self.usesGateway {
+                        Log.w("[\(self.name)] V2 心跳失败 \(e.localizedDescription)")
+                        self.scheduleReconnect()
+                    } else {
+                        self.finishPing(nil)
+                    }
+                    return
+                }
+                self.retryAttempt = 0
+                let ms = Date().timeIntervalSince(t0) * 1000
+                self.latency = ms
+                self.finishPing(ms)
             }
         }
     }
 
+    func discardAudio() {
+        if let active = turn, connected, active.began, let cancel = try? active.control("cancel") {
+            task?.send(cancel) { _ in }
+        }
+        turn = nil
+        resultProbe?.cancel()
+        resultProbe = nil
+        watch?.cancel()
+        watch = nil
+    }
+
+    func sendAudioChunk(taskId: String, samples: [Float], isFinal: Bool,
+                        timeStart: TimeInterval, context: String, language: String) {
+        guard usesGateway else { return }
+        do {
+            if turn == nil {
+                turn = try VoiceTurn(id: taskId, start: timeStart, context: context, language: language)
+                if !connected { wakeOrPing() }
+            }
+            guard let turn, turn.id == taskId.uppercased() else { return }
+            try turn.append(samples, final: isFinal) { [weak self, weak turn] error in
+                guard let self, let turn, self.turn === turn else { return }
+                if let error {
+                    Log.w("[\(self.name)] Opus 编码失败：\(error.localizedDescription)")
+                    self.turn = nil
+                    self.onInterrupted?("音频编码失败，可切回 SSH")
+                    return
+                }
+                self.pump()
+                if isFinal, let ws = self.task, self.connected { self.probeSlowResult(turn, ws) }
+            }
+        } catch VoiceTurn.Failure.tooLong {
+            turn = nil
+            onInterrupted?("录音超过 5 分钟")
+        } catch {
+            turn = nil
+            onInterrupted?("音频编码失败，可切回 SSH")
+        }
+    }
+
+    private func pump() {
+        guard usesGateway, let turn, let ws = task, connected, !turn.sending else { return }
+        do {
+            guard let msg = try turn.nextMessage() else { return }
+            turn.sending = true
+            armWatchdog()
+            ws.send(msg) { [weak self, weak ws, weak turn] error in
+                DispatchQueue.main.async {
+                    guard let self, let ws, let turn, self.task === ws, self.turn === turn else { return }
+                    turn.sending = false
+                    if let error {
+                        Log.w("[\(self.name)] V2 发送失败 \(error.localizedDescription)")
+                        self.scheduleReconnect()
+                        return
+                    }
+                    if turn.committed || !turn.needsAcknowledgement { self.resetWatchdog() }
+                    self.pump()
+                }
+            }
+        } catch {
+            self.turn = nil
+            onInterrupted?("语音分片无法发送")
+        }
+    }
+
+    private func resetWatchdog() {
+        watch?.cancel()
+        watch = nil
+        armWatchdog()
+    }
+
+    private func armWatchdog() {
+        guard usesGateway, watch == nil, let turn, let ws = task,
+              turn.sending || turn.needsAcknowledgement || turn.committed else { return }
+        if turn.finished { probeSlowResult(turn, ws) }
+        let progress = turn.progress
+        let work = DispatchWorkItem { [weak self, weak turn, weak ws] in
+            guard let self, let turn, let ws, self.task === ws, self.turn === turn,
+                  turn.progress == progress else { return }
+            Log.w("[\(self.name)] V2 分片确认或结果超时，重连续传")
+            self.scheduleReconnect()
+        }
+        watch = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (turn.committed ? 22 : 7), execute: work)
+    }
+
+    private func probeSlowResult(_ active: VoiceTurn, _ ws: URLSessionWebSocketTask) {
+        guard resultProbe == nil else { return }
+        let probe = DispatchWorkItem { [weak self, weak active, weak ws] in
+            guard let self, let active, let ws, self.task === ws, self.turn === active,
+                  active.finished else { return }
+            if !active.committed { self.resultProbe = nil }
+            self.ping()
+        }
+        resultProbe = probe
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: probe)
+    }
+
     private func scheduleReconnect() {
+        resultProbe?.cancel()
+        resultProbe = nil
+        watch?.cancel()
+        watch = nil
+        turn?.disconnect()
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
         connected = false
+        latency = nil
+        finishPing(nil)
         guard !reconnectScheduled, !stopped else { return }
         reconnectScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.connect() }
+        let delay: Double
+        if usesGateway {
+            let schedule: [Double] = turn != nil ? [0.2, 0.5, 1, 2, 3] : [0.5, 2, 4, 8, 16]
+            delay = schedule[min(retryAttempt, schedule.count - 1)]
+            retryAttempt += 1
+        } else {
+            delay = 2
+        }
+        let work = DispatchWorkItem { [weak self] in self?.connect() }
+        reconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func receive(_ t: URLSessionWebSocketTask) {
@@ -176,7 +374,30 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate {
                     }
                     if let data, let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                        let id = j["task_id"] as? String {
-                        self.onResult?(id, j["is_final"] as? Bool ?? false, j["text"] as? String ?? "")
+                        if self.usesGateway {
+                            if let turn = self.turn, id.uppercased() == turn.id {
+                                if let type = j["type"] as? String, (type == "ready" || type == "ack"),
+                                   let next = j["next"] as? Int {
+                                    do { try turn.accept(type, next: next) }
+                                    catch { self.scheduleReconnect(); return }
+                                    self.resetWatchdog()
+                                    self.pump()
+                                } else if let text = j["text"] as? String, j["is_final"] as? Bool == true, turn.finished {
+                                    self.resultProbe?.cancel()
+                                    self.resultProbe = nil
+                                    self.turn = nil
+                                    self.resetWatchdog()
+                                    if let done = try? turn.control("cancel") {
+                                        t.send(done) { _ in }
+                                    }
+                                    let kb = String(format: "%.1f", Double(turn.uploadBytes) / 1000.0)
+                                    Log.w("[\(self.name)] \(turn.id.prefix(8)) V2 · Opus 上行 \(kb) KB，重连 \(turn.recoveries) 次")
+                                    self.onResult?(turn.id, true, text)
+                                }
+                            }
+                        } else {
+                            self.onResult?(id, j["is_final"] as? Bool ?? false, j["text"] as? String ?? "")
+                        }
                     }
                     self.receive(t)
                 case .failure(let e):
@@ -188,6 +409,7 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     func send(_ obj: [String: Any]) {
+        guard !usesGateway else { return }
         guard let d = try? JSONSerialization.data(withJSONObject: obj),
               let s = String(data: d, encoding: .utf8) else { return }
         let id = String((obj["task_id"] as? String ?? "").prefix(8))
@@ -205,10 +427,17 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         guard webSocketTask === task else { return }
-        Log.w("[\(name)] 已连上 \(url)")
+        Log.w("[\(name)] 已连上 \(url)\(usesGateway ? " (V2)" : "")")
+        retryAttempt = 0
         connected = true
+        if usesGateway { pump() }
         ping()
     }
 

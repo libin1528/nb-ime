@@ -69,7 +69,12 @@ struct PasteTarget: Equatable {
     var editorHost: String? {
         switch bundleID {
         case "com.openai.codex": return "codex"
+        case "com.google.antigravity": return "antigravity"
+        case "com.tencent.xinWeChat": return "wechat"
         case "com.clawling.clawchat", "com.newbaselab.clawchat", "com.newbaselab.clawchattest": return "clawchat"
+        case "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.google.Chrome",
+             "company.thebrowser.Browser", "com.openai.chat", "com.electron.lark", "com.bytedance.lark",
+             "notion.id", "com.tinyspeck.slackmacgap", "md.obsidian": return "chromium"
         default: return nil
         }
     }

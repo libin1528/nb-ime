@@ -113,7 +113,7 @@ struct NativeTextDelivery: NativeTextDestination {
         guard let host = target.editorHost else { return }
         let app = AXUIElementCreateApplication(target.pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
-        let key = host == "codex" ? "AXManualAccessibility" : "AXEnhancedUserInterface"
+        let key = ["codex", "antigravity", "chromium"].contains(host) ? "AXManualAccessibility" : "AXEnhancedUserInterface"
         _ = AXUIElementSetAttributeValue(app, key as CFString, kCFBooleanTrue)
     }
 
@@ -125,7 +125,7 @@ struct NativeTextDelivery: NativeTextDestination {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
         AXUIElementSetMessagingTimeout(element, 0.15)
-        guard let window = node(element, kAXWindowAttribute) else { return nil }
+        guard let window = node(element, kAXWindowAttribute) ?? node(app, kAXFocusedWindowAttribute) else { return nil }
         let host = target.editorHost
         // 终端即使收到纯文字负载也可把 LF 当作执行。Codex 的多行输入只在
         // 网页暴露了对话编辑器自身的 DOM 标识时开放，不由通用 AXTextArea 推断。
@@ -137,6 +137,11 @@ struct NativeTextDelivery: NativeTextDestination {
             let names = classes as? [String] ?? []
             if names.contains(where: { $0.lowercased().contains("xterm") }) { return nil }
             permitsTextLineBreaks = isWebComposer(classes: names, identifier: identifier as? String)
+        } else if host == "antigravity" || host == "chromium" {
+            var classes: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(element, "AXDOMClassList" as CFString, &classes)
+            let names = classes as? [String] ?? []
+            if names.contains(where: { $0.lowercased().contains("xterm") }) { return nil }
         } else if host == "clawchat" {
             // ClawChat 的原生多行 field editor 与应用内可嵌入的网页属于不同焦点树。
             // 只有从原生文本域追溯到捕获窗口才允许 LF 作为文本输入。
@@ -145,8 +150,8 @@ struct NativeTextDelivery: NativeTextDestination {
         func anchored() -> Bool {
             guard !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   let current = node(app, kAXFocusedUIElementAttribute), CFEqual(current, element),
-                  let currentWindow = node(app, kAXFocusedWindowAttribute), CFEqual(window, currentWindow),
-                  let owner = node(element, kAXWindowAttribute), CFEqual(window, owner) else { return false }
+                  let currentWindow = node(app, kAXFocusedWindowAttribute), CFEqual(window, currentWindow) else { return false }
+            if let owner = node(element, kAXWindowAttribute), !CFEqual(window, owner) { return false }
             return true
         }
         // 捕获菜单打开前的焦点时，系统焦点可能暂属菜单；读取原应用自己的焦点。
@@ -348,22 +353,24 @@ struct NativeTextDelivery: NativeTextDestination {
               optional(kAXSubroleAttribute, accepts: { ($0 as? String).map { $0 != kAXSecureTextFieldSubrole } == true }),
               optional("AXProtectedContent", accepts: { $0 as? Bool == false }),
               (!textEvents || optional("AXReadOnly", accepts: { $0 as? Bool == false })),
-              optional(kAXEnabledAttribute, accepts: { $0 as? Bool == true }), writable() else { return nil }
+              optional(kAXEnabledAttribute, accepts: { $0 as? Bool == true }),
+              (textEvents || writable()) else { return nil }
         let (countStatus, countValue) = attribute(kAXNumberOfCharactersAttribute)
         let count = (countValue as? NSNumber)?.intValue
         guard (countStatus == .success && count.map { (0...32_768).contains($0) } == true) ||
               (textEvents && (countStatus == .attributeUnsupported || countStatus == .noValue)),
               let selection = range(required(kAXSelectedTextRangeAttribute)),
               optional(kAXSelectedTextRangesAttribute, accepts: { values in
-                  guard let list = values as? [AnyObject], list.count == 1 else { return false }
-                  return range(list[0]) == selection
+                  guard let list = values as? [AnyObject] else { return false }
+                  if list.isEmpty { return textEvents }
+                  return list.count == 1 && range(list[0]) == selection
               }), let value = required(kAXValueAttribute) as? String else { return nil }
         let multiline = role == kAXTextAreaRole || (textEvents && fieldEditorAcceptsTextLines)
         if textEvents, selection == NSRange(location: 0, length: 0), count == 0, !value.isEmpty,
            let placeholder = required(kAXPlaceholderValueAttribute) as? String, value == placeholder {
             return State(value: "", selection: selection, multiline: multiline)
         }
-        guard count == nil || count == value.utf16.count else { return nil }
+        guard textEvents || count == nil || count == value.utf16.count else { return nil }
         return State(value: value, selection: selection, multiline: multiline)
     }
 }

@@ -95,12 +95,24 @@ enum Polish {
 
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
+        c.httpShouldSetCookies = false
         c.timeoutIntervalForRequest = 30
-        return URLSession(configuration: c)
+        return URLSession(configuration: c, delegate: VoiceGateway.NoRedirect(), delegateQueue: nil)
     }()
 
     private static func endpoint(_ path: String) -> URL {
         let s = Settings.current
+        if s.usesGateway {
+            let mapped: String
+            switch path {
+            case "/nb/polish/flash": mapped = "flash"
+            case "/nb/polish/flash/status": mapped = "flash/status"
+            case "/v1/chat/completions": mapped = "local"
+            case "/health": mapped = "local/status"
+            default: mapped = "local"
+            }
+            if let gw = s.gatewayURL(mapped) { return gw }
+        }
         let flash = s.polishProvider == .flash
         let port = flash ? s.transcribePort : s.polishPort
         let localPort = flash ? s.transcribeLocalPort : s.polishLocalPort
@@ -154,9 +166,11 @@ enum Polish {
             finished = true
             done(r, String(format: "%.2fs ", Date().timeIntervalSince(started)) + pre + note)
         }
-        let flash = Settings.current.polishProvider == .flash
+        let s = Settings.current
+        let flash = s.polishProvider == .flash
+        let usesGateway = s.usesGateway
         let memory = MemoryStore.load()
-        let previous = Settings.current.canReferencePreviousSentence && !flash ? previousSentence() : nil
+        let previous = s.canReferencePreviousSentence && !flash ? previousSentence() : nil
         var req = URLRequest(url: endpoint(flash ? "/nb/polish/flash" : "/v1/chat/completions"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -167,16 +181,22 @@ enum Polish {
                 "hotwords": effectiveHotwords,
             ]
             if !memory.isEmpty { p["memory"] = memory }
-            if let hint = context.scene.polishHint { p["scene"] = hint }
+            if !usesGateway, let hint = context.scene.polishHint { p["scene"] = hint }
             payload = p
         } else {
+            let msgs = usesGateway
+                ? gatewayMessages(text, clean: clean, format: format, hotwords: hotwords, sceneHint: context.scene.polishHint, previous: previous, memory: memory)
+                : messages(text, clean: clean, format: format, hotwords: hotwords, sceneHint: context.scene.polishHint, previous: previous, memory: memory)
             payload = [
-                "messages": messages(text, clean: clean, format: format, hotwords: hotwords, sceneHint: context.scene.polishHint, previous: previous, memory: memory),
+                "messages": msgs,
                 "temperature": 0, "max_tokens": 1024, "cache_prompt": true,
                 "chat_template_kwargs": ["enable_thinking": false],
             ]
         }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        if usesGateway, !VoiceGateway.authorize(&req) {
+            return finish(text, "V2 签名失败，用原文")
+        }
         let task = session.dataTask(with: req) { data, _, err in
             let out = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 .flatMap { ($0["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] }
@@ -226,8 +246,13 @@ enum Polish {
 
     /// 设置页看模型那边在不在
     static func ping(_ done: @escaping (Bool) -> Void) {
-        var req = URLRequest(url: endpoint(Settings.current.polishProvider == .flash ? "/nb/polish/flash/status" : "/health"))
+        let s = Settings.current
+        var req = URLRequest(url: endpoint(s.polishProvider == .flash ? "/nb/polish/flash/status" : "/health"))
         req.timeoutInterval = 3
+        if s.usesGateway, !VoiceGateway.authorize(&req) {
+            DispatchQueue.main.async { done(false) }
+            return
+        }
         session.dataTask(with: req) { data, _, _ in
             let ok = data.flatMap { String(data: $0, encoding: .utf8) }?.contains("ok") ?? false
             DispatchQueue.main.async {
@@ -610,6 +635,26 @@ enum Polish {
         let userContent = sceneHint.map { "<场景>\($0)</场景>\n<原文>\(text)</原文>" } ?? "<原文>\(text)</原文>"
         msgs.append(["role": "user", "content": userContent])
         return msgs
+    }
+
+    /// Voice V2 网关的 /nb/v2/local 仅允许 [system, user] 两条消息；将 few-shot 示例折叠进 system 提示词以保持同等效果与前缀缓存命中。
+    static func gatewayMessages(_ text: String, clean: Level, format: Level, hotwords: [String],
+                                sceneHint: String? = nil, previous: String? = nil, memory: String = "") -> [[String: String]] {
+        let all = messages(text, clean: clean, format: format, hotwords: hotwords,
+                           sceneHint: sceneHint, previous: previous, memory: memory)
+        guard all.count > 2, let systemBase = all.first?["content"], let userContent = all.last?["content"] else {
+            return all
+        }
+        var sampleLines: [String] = []
+        var i = 1
+        while i + 1 < all.count - 1 {
+            if let u = all[i]["content"], let a = all[i + 1]["content"] {
+                sampleLines.append("输入：\(u)\n输出：\(a)")
+            }
+            i += 2
+        }
+        let system = sampleLines.isEmpty ? systemBase : systemBase + "\n\n参考示例：\n" + sampleLines.joined(separator: "\n\n")
+        return [["role": "system", "content": system], ["role": "user", "content": userContent]]
     }
 
     private static let base = """

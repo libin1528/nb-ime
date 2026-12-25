@@ -119,12 +119,20 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             }
         }
         if testFile == nil, demo == nil {
-            netWatch.onPath = { [weak self] in self?.reconnect.pathChanged(online: $0) }
+            netWatch.onPath = { [weak self] online in
+                self?.reconnect.pathChanged(online: online)
+                if online, self?.client?.usesGateway == true {
+                    self?.client.wakeOrPing()
+                }
+            }
             netWatch.onWake = { [weak self] in
                 // 合盖期间可能漏掉松键。先撤回旧轮开麦许可，再让硬件处理唤醒。
                 self?.hotkey.resync()
                 self?.recorder.woke()
                 self?.reconnect.woke()
+                if self?.client?.usesGateway == true {
+                    self?.client.wakeOrPing()
+                }
             }
             netWatch.start()
         } else {
@@ -237,7 +245,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         connKey = s.connectionKey
         Polish.resetBreaker()
         tunnel = nil
-        if !s.tunnelHost.isEmpty, !useExistingTunnel {
+        if !s.usesGateway, !s.tunnelHost.isEmpty, !useExistingTunnel {
             let t = Tunnel(s)
             t.onExit = { [weak self] msg in
                 guard let self else { return }
@@ -249,7 +257,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             tunnel = t
             if reconnect.online { t.start() }
         }
-        client = ASRClient(url: s.url, name: "识别")
+        client = ASRClient(url: s.url, name: "识别", usesGateway: s.usesGateway)
         client.onState = { [weak self] in
             guard let self else { return }
             if self.client.connected {
@@ -261,6 +269,12 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             NotificationCenter.default.post(name: .connectionChanged, object: nil)
         }
         client.onResult = { [weak self] id, final, text in self?.handleResult(id, final, text) }
+        client.onInterrupted = { [weak self] message in
+            guard let self else { return }
+            Log.w("V2 传输中断：\(message)")
+            if self.phase != .idle { self.cancelRecording(message) }
+            self.capsule.show(.note("exclamationmark.triangle", message), for: 3)
+        }
         let c = client!
         DispatchQueue.main.asyncAfter(deadline: .now() + (tunnel == nil ? 0 : 1)) {
             c.connect()
@@ -268,6 +282,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private func recognitionDisconnected() {
+        // Voice V2 在 VoiceTurn 中保留 Opus 分片，重连后自动续传，无需触发旧版整句重发。
+        guard !client.usesGateway else { return }
         if phase != .idle { recordingConnectionLost = true }
         for id in Array(finalFrames.keys) {
             resendRecording(id, reason: "识别连接中断")
@@ -582,7 +598,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             deliveryOrder.finish(timing.id, .skipped)
             previousSentence.clear()
             timing.report("too_short", console: testFile != nil)
-            send(data: "", final: true)
+            if client.usesGateway { client.discardAudio() }
+            else { send(data: "", final: true) }
             if testFile != nil { print("RESULT 录音太短"); NSApp.terminate(nil) }
             capsule.hide()
             refreshStatus()
@@ -599,13 +616,21 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             showEditPanel("正在修改…", text: text, processing: true)
         } else if testFile == nil { capsule.showThinking(editing: timing.voiceEdit != nil) }
         Log.w("收尾 \(id.prefix(8)) 时长 \(String(format: "%.1f", secs))s 音量峰值 \(String(format: "%.2f", peakLevel)) 麦克风 \(mic)")
-        let frame = message(id, "", true, asrHot.joined(separator: "，"))
-        finalFrames[id] = frame
-        if recordingConnectionLost {
-            resendRecording(id, reason: "录音期间识别连接中断")
-        } else {
-            client.send(frame)
+        if client.usesGateway {
+            client.sendAudioChunk(
+                taskId: id, samples: [], isFinal: true, timeStart: startTime,
+                context: asrHot.joined(separator: "，"), language: Settings.current.language
+            )
             armTimeout(id)
+        } else {
+            let frame = message(id, "", true, asrHot.joined(separator: "，"))
+            finalFrames[id] = frame
+            if recordingConnectionLost {
+                resendRecording(id, reason: "录音期间识别连接中断")
+            } else {
+                client.send(frame)
+                armTimeout(id)
+            }
         }
         refreshStatus()
     }
@@ -664,7 +689,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         mediaDuck.end()
         recorder.stop()
         if phase == .recording || phase == .finishing {
-            if taskAudio[taskId] != nil { send(data: "", final: true) }
+            if client.usesGateway {
+                client.discardAudio()
+            } else if taskAudio[taskId] != nil {
+                send(data: "", final: true)
+            }
             taskAudio[taskId] = nil
             pending = []
         }
@@ -740,6 +769,13 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         samples = softAGC.process(samples)
         taskAudio[taskId, default: []] += samples
         pending = []
+        if client.usesGateway {
+            client.sendAudioChunk(
+                taskId: taskId, samples: samples, isFinal: false, timeStart: startTime,
+                context: currentASRHotwords().joined(separator: "，"), language: Settings.current.language
+            )
+            return
+        }
         guard !recordingConnectionLost else { return }
         let b64 = samples.withUnsafeBufferPointer { Data(buffer: $0) }.base64EncodedString()
         let request = phase == .recording ? draft.append(samples, task: taskId) : nil
@@ -804,7 +840,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         taskContext[rid] = taskContext.removeValue(forKey: id)
         taskASRHotwords[rid] = taskASRHotwords.removeValue(forKey: id)
         releasedAt[rid] = started
-        let retry = ASRClient(url: client.url, name: "重认")
+        let retry = ASRClient(url: client.url, name: "重认", usesGateway: client.usesGateway)
         retryClients[rid] = retry
         retry.onResult = { [weak self] id, final, text in self?.handleResult(id, final, text) }
         // 录音重送可能要等 SSH 重连。连接就绪后再开始等待识别结果。
@@ -822,6 +858,13 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private func sendRecording(_ audio: [Float], id: String, via retry: ASRClient, frame: [String: Any]?) {
+        if retry.usesGateway {
+            retry.sendAudioChunk(
+                taskId: id, samples: audio, isFinal: true, timeStart: startTime,
+                context: frame?["context"] as? String ?? "", language: Settings.current.language
+            )
+            return
+        }
         var packet = frame ?? message(id, "", true, "")
         packet["task_id"] = id
         packet["is_final"] = false
@@ -1666,15 +1709,8 @@ private extension AppController {
                         }
                     }
                 }
-                if destination.target.editorHost == nil {
-                    var focus = destination
-                    focus.native = editor
-                    Paster.editSelection(result, destination: focus, validating: valid) { status in
-                        if status == .posted { posted() }
-                        else if status.needsRecovery { stop("选区已变 · 未修改") }
-                    }
-                } else {
-                    // Electron / Flutter 的长文字事件可能截断，沿用听写的串行粘贴。
+                func pasteFallback() {
+                    // Electron / Flutter / Qt 等非原生输入框不响应 AXSelectedText，沿用听写的串行粘贴替换选区。
                     Paster.paste(result, restore: true, destination: destination, validating: valid,
                                  measure: { timing.pasteDelivery = $0 }) { status in
                         if status == .posted { posted() }
@@ -1683,6 +1719,29 @@ private extension AppController {
                             self.capsule.updatePasteFeedback(status, isCurrent: self.feedbackOwner == id && self.taskId == id.uuidString)
                         }
                     }
+                }
+                if destination.target.editorHost == nil {
+                    var focus = destination
+                    focus.native = editor
+                    var attempted = false
+                    var observed = false
+                    var recovery = false
+                    Paster.editSelection(result, destination: focus, validating: valid) { status in
+                        if status == .posted { attempted = true }
+                        else if status == .observed { observed = true }
+                        else if status.needsRecovery { recovery = true }
+                    }
+                    if recovery {
+                        stop("选区已变 · 未修改")
+                    } else if attempted && !observed && editor.selectionUnchanged() {
+                        // 宿主静默忽略了 AXSelectedText 且原文纹丝未动，安全降级走一次剪贴板粘贴。
+                        Log.w("AX 选区写入未生效且原文未变，改用剪贴板粘贴替换")
+                        pasteFallback()
+                    } else if attempted || observed {
+                        posted()
+                    }
+                } else {
+                    pasteFallback()
                 }
             }
         }
