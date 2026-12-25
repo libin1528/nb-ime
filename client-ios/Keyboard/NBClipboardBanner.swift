@@ -29,6 +29,14 @@ final class NBClipboardBannerView: UIView {
         }
     }
 
+    /// 默认皮肤极简纯图标模式（去掉文字，仅以剪贴板与下滑箭头图形示意）
+    var iconOnly: Bool = false {
+        didSet {
+            guard oldValue != iconOnly else { return }
+            updateTitle()
+        }
+    }
+
     private let contentButton = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
 
@@ -96,7 +104,35 @@ final class NBClipboardBannerView: UIView {
     }
 
     private func updateTitle() {
-        contentButton.setTitle(showsSwipeDownHint ? " 下滑粘贴 ↓" : " 粘贴剪贴板", for: .normal)
+        if iconOnly {
+            contentButton.setImage(
+                UIImage(systemName: "doc.on.clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)),
+                for: .normal
+            )
+            if showsSwipeDownHint {
+                let arrowCfg = UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+                let att = NSTextAttachment()
+                att.image = UIImage(systemName: "arrow.down", withConfiguration: arrowCfg)?.withRenderingMode(.alwaysTemplate)
+                att.bounds = CGRect(x: 0, y: -1, width: 10, height: 11)
+                let attr = NSMutableAttributedString(string: " ")
+                attr.append(NSAttributedString(attachment: att))
+                contentButton.setAttributedTitle(attr, for: .normal)
+                contentButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 3)
+            } else {
+                contentButton.setAttributedTitle(nil, for: .normal)
+                contentButton.setTitle(nil, for: .normal)
+                contentButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 2)
+            }
+            contentButton.accessibilityLabel = showsSwipeDownHint ? "下滑或轻点粘贴剪贴板" : "粘贴剪贴板"
+        } else {
+            contentButton.setAttributedTitle(nil, for: .normal)
+            contentButton.setImage(
+                UIImage(systemName: "doc.on.clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
+                for: .normal
+            )
+            contentButton.setTitle(showsSwipeDownHint ? " 下滑粘贴 ↓" : " 粘贴剪贴板", for: .normal)
+            contentButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 4)
+        }
     }
 
     private static var consumedChangeCount: Int? {
