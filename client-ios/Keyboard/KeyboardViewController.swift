@@ -41,6 +41,9 @@ final class KeyboardViewController: UIInputViewController {
     private var pendingConfirmedEdit: (before: String, instruction: String, after: String)?
     /// 全框清空任务的代际令牌：新任务启动或键盘收起时递增，取消尚未结束的旧异步清空批次
     private var clearAllGeneration: Int = 0
+    /// 正在进行中的全框清空回调（由 textDidChange 驱动加速下一批，超时定时器兜底）
+    private var clearAllNextTick: (() -> Void)?
+    private var clearAllFallbackWorkItem: DispatchWorkItem?
 
     private var currentTaskId: String? {
         didSet {
@@ -166,6 +169,9 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         clearAllGeneration &+= 1
+        clearAllNextTick = nil
+        clearAllFallbackWorkItem?.cancel()
+        clearAllFallbackWorkItem = nil
         stopDeleteRepeat()
         armingWorkItem?.cancel()
         armingWorkItem = nil
@@ -193,6 +199,13 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        if let tick = clearAllNextTick {
+            clearAllNextTick = nil
+            clearAllFallbackWorkItem?.cancel()
+            clearAllFallbackWorkItem = nil
+            DispatchQueue.main.async(execute: tick)
+            return
+        }
         syncKeyboardAppearance()
         applyHostInputContextIfNeeded()
         updateReturnButtonState()
@@ -769,25 +782,48 @@ final class KeyboardViewController: UIInputViewController {
         return before + after
     }
 
-    /// 工业级全框清空并可选插入新正文：
-    /// 解决 iOS UITextDocumentProxy 在长文本滑动窗口截断、多行换行符边界、XPC 队列拥塞及异步延迟下「删不干净」的问题。
+    /// 工业级全框清空并可选插入新正文（事件驱动 + 轻量批次 + 超时兜底）：
+    /// - 每批轻量节流（<= 24 字），不堵死 SwiftUI TextEditor / 微信等重型宿主的 XPC 队列；
+    /// - 依赖系统 textDidChange 回调立刻推进下一批，并用 65ms 超时定时器兜底；
+    /// - 兼容长文本滑动窗口截断、多行换行符边界及光标位于文首/文中的情况。
     private func replaceAllInputText(with newText: String) {
         clearAllGeneration &+= 1
+        clearAllNextTick = nil
+        clearAllFallbackWorkItem?.cancel()
+        clearAllFallbackWorkItem = nil
         let generation = clearAllGeneration
         clearAllInputText(
             generation: generation,
-            remainingRounds: 80,
+            remainingRounds: 180,
             consecutiveAfterStalls: 0,
             lastAfterSnapshot: nil,
             stagnantRounds: 0,
             lastContextSnapshot: nil
         ) { [weak self] in
             guard let self, self.clearAllGeneration == generation else { return }
+            self.clearAllNextTick = nil
+            self.clearAllFallbackWorkItem?.cancel()
+            self.clearAllFallbackWorkItem = nil
             if !newText.isEmpty {
                 self.textDocumentProxy.insertText(newText)
             }
             self.updateReturnButtonState()
         }
+    }
+
+    private func scheduleNextClearStep(generation: Int, delay: TimeInterval, action: @escaping () -> Void) {
+        clearAllFallbackWorkItem?.cancel()
+        let wrapped: () -> Void = { [weak self] in
+            guard let self, self.clearAllGeneration == generation else { return }
+            self.clearAllNextTick = nil
+            self.clearAllFallbackWorkItem?.cancel()
+            self.clearAllFallbackWorkItem = nil
+            action()
+        }
+        clearAllNextTick = wrapped
+        let work = DispatchWorkItem(block: wrapped)
+        clearAllFallbackWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func clearAllInputText(
@@ -805,7 +841,7 @@ final class KeyboardViewController: UIInputViewController {
         if let selected = textDocumentProxy.selectedText, !selected.isEmpty {
             textDocumentProxy.deleteBackward()
             if remainingRounds > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                scheduleNextClearStep(generation: generation, delay: 0.065) { [weak self] in
                     self?.clearAllInputText(
                         generation: generation,
                         remainingRounds: remainingRounds - 1,
@@ -820,17 +856,16 @@ final class KeyboardViewController: UIInputViewController {
             }
         }
 
-        // 1. 光标后方有文字时先移向末尾（按 UTF-16 偏移兼容 Emoji）；
-        //    若连续 2 轮 after 毫无变化（宿主忽略 adjustTextPosition），跳过移光标直接删前文。
+        // 1. 光标后方有文字时先逐步移向末尾（每步 <= 120 UTF-16，允许最多 6 次停滞等待宿主回包）
         let after = textDocumentProxy.documentContextAfterInput ?? ""
-        if !after.isEmpty && consecutiveAfterStalls < 2 {
-            let offset = min(after.utf16.count, 500)
+        if !after.isEmpty && consecutiveAfterStalls < 6 {
+            let offset = min(after.utf16.count, 120)
             if offset > 0 {
                 textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
             }
             let nextAfterStalls = (after == lastAfterSnapshot) ? (consecutiveAfterStalls + 1) : 0
             if remainingRounds > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                scheduleNextClearStep(generation: generation, delay: 0.065) { [weak self] in
                     self?.clearAllInputText(
                         generation: generation,
                         remainingRounds: remainingRounds - 1,
@@ -845,9 +880,9 @@ final class KeyboardViewController: UIInputViewController {
             }
         }
 
-        // 2. 分批删除光标前文本：单批节流为 <= 80 次，避免一次性向 XPC 灌入数百条删除消息导致宿主丢包或无响应
+        // 2. 分批删除光标前文本：每批 <= 24 字，防止一次性灌爆 SwiftUI TextEditor / 微信的 XPC 队列
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
-        let maxBatch = 80
+        let maxBatch = 24
         let currentSnapshot = "\(before.count)|\(after.count)|\(textDocumentProxy.hasText)|\(before.suffix(12))"
         let canJudgeStagnation = before.count < maxBatch
         let nextStagnantRounds: Int
@@ -863,16 +898,16 @@ final class KeyboardViewController: UIInputViewController {
                 textDocumentProxy.deleteBackward()
             }
         } else if textDocumentProxy.hasText {
-            // 光标停在多行文本的换行边界，documentContextBeforeInput 短暂为空但全局仍有文字：删穿换行符并等待窗口刷新
-            for _ in 0..<12 {
+            // 光标停在换行边界且 before 短暂为空：小步删穿换行符并等待窗口刷新
+            for _ in 0..<8 {
                 guard textDocumentProxy.hasText else { break }
                 textDocumentProxy.deleteBackward()
             }
         }
 
-        // 3. 给宿主 App 留出 30ms 消化本批 XPC 删除并刷新 documentContext，再判断是否还需下一轮
-        if remainingRounds > 0 && nextStagnantRounds < 4 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+        // 3. 等待 textDidChange 立即驱动下一批（或 65ms 超时兜底）
+        if remainingRounds > 0 && nextStagnantRounds < 6 {
+            scheduleNextClearStep(generation: generation, delay: 0.065) { [weak self] in
                 guard let self, self.clearAllGeneration == generation else { return }
                 let stillHasText = self.textDocumentProxy.hasText
                     || !(self.textDocumentProxy.documentContextBeforeInput ?? "").isEmpty
