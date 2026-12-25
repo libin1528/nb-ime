@@ -89,7 +89,7 @@ final class KeyboardViewController: UIInputViewController {
     private let azerothBackdrop = NBMurlocView()
     private let jellyDragonBackdrop = NBJellyDragonBackdropView()
     private let haloView = NBAntigravityHaloView()
-    private let voiceTopBar = UIStackView()
+    private let voiceTopBar = NBPassthroughStackView()
     private let voiceStageView = UIView()
     private let voiceBottomBar = UIStackView()
     private let modeChipButton = NBModeChipButton()
@@ -98,6 +98,9 @@ final class KeyboardViewController: UIInputViewController {
     private let topDeleteButton = NBTopIconButton(symbol: "delete.left")
     private let dismissButton = NBTopIconButton(symbol: "chevron.down")
     private let mainVoiceStringRibbon = NBVoiceParticleRibbonView()
+    private var ribbonTopBarConstraints: [NSLayoutConstraint] = []
+    private var ribbonStageCenterConstraints: [NSLayoutConstraint] = []
+    private var invitePromptCenterYConstraint: NSLayoutConstraint?
 
     private let invitePromptView = NBInvitePromptView()
 
@@ -124,6 +127,12 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidLoad()
         hasDictationKey = true
         setupUI()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: KeyboardViewController, _) in
+            UIView.performWithoutAnimation {
+                self.applySkin(self.config.activeSkin)
+                self.view.layoutIfNeeded()
+            }
+        }
         // 首帧合成前即按当前配置与外观完成上妆，避免先闪出默认皮肤或浅色底。
         UIView.performWithoutAnimation {
             syncKeyboardAppearance()
@@ -132,6 +141,11 @@ final class KeyboardViewController: UIInputViewController {
         }
         setupBridge()
         setupASR()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        syncKeyboardAppearance()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -275,7 +289,11 @@ final class KeyboardViewController: UIInputViewController {
         case .light: style = .light
         default: style = .unspecified
         }
-        if overrideUserInterfaceStyle != style { overrideUserInterfaceStyle = style }
+        if overrideUserInterfaceStyle != style {
+            overrideUserInterfaceStyle = style
+            updateTraitsIfNeeded()
+            viewIfLoaded?.updateTraitsIfNeeded()
+        }
     }
 
     override func didReceiveMemoryWarning() {
@@ -345,7 +363,7 @@ final class KeyboardViewController: UIInputViewController {
         previewLabel.numberOfLines = 1
         previewLabel.lineBreakMode = .byTruncatingHead
         previewLabel.text = ""
-        previewLabel.isUserInteractionEnabled = true
+        previewLabel.isUserInteractionEnabled = false
         previewLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cancelPendingVoice)))
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -364,7 +382,7 @@ final class KeyboardViewController: UIInputViewController {
             self.performPasteTextGesture(spell: .pasteText, endPoint: nil)
         }
 
-        let topMiddleHost = UIView()
+        let topMiddleHost = NBPassthroughView()
         topMiddleHost.translatesAutoresizingMaskIntoConstraints = false
         topMiddleHost.addSubview(previewLabel)
         NSLayoutConstraint.activate([
@@ -489,12 +507,12 @@ final class KeyboardViewController: UIInputViewController {
         bottomBar.addArrangedSubview(editButton)
         bottomBar.addArrangedSubview(returnButton)
 
+        view.addSubview(voiceStage)
         view.addSubview(topBar)
         view.addSubview(voiceClipboardBanner)
         mainVoiceStringRibbon.translatesAutoresizingMaskIntoConstraints = false
         mainVoiceStringRibbon.isHidden = true
         view.addSubview(mainVoiceStringRibbon)
-        view.addSubview(voiceStage)
         view.addSubview(bottomBar)
 
         typingKeyboardView.translatesAutoresizingMaskIntoConstraints = false
@@ -533,17 +551,11 @@ final class KeyboardViewController: UIInputViewController {
             voiceClipboardBanner.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             voiceClipboardBanner.heightAnchor.constraint(equalToConstant: 28),
 
-            mainVoiceStringRibbon.topAnchor.constraint(equalTo: topBar.topAnchor),
-            mainVoiceStringRibbon.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
-            mainVoiceStringRibbon.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
-            mainVoiceStringRibbon.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
-
-            voiceStage.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            voiceStage.topAnchor.constraint(equalTo: view.topAnchor),
             voiceStage.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             voiceStage.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
             invitePromptView.centerXAnchor.constraint(equalTo: voiceStage.centerXAnchor),
-            invitePromptView.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: -12),
 
             touchControl.topAnchor.constraint(equalTo: voiceStage.topAnchor),
             touchControl.bottomAnchor.constraint(equalTo: voiceStage.bottomAnchor),
@@ -556,6 +568,24 @@ final class KeyboardViewController: UIInputViewController {
             bottomBar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -5),
             bottomBar.heightAnchor.constraint(equalToConstant: 44)
         ])
+
+        let promptCenterY = invitePromptView.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: 16)
+        promptCenterY.isActive = true
+        invitePromptCenterYConstraint = promptCenterY
+
+        ribbonTopBarConstraints = [
+            mainVoiceStringRibbon.topAnchor.constraint(equalTo: topBar.topAnchor),
+            mainVoiceStringRibbon.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            mainVoiceStringRibbon.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            mainVoiceStringRibbon.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+        ]
+        ribbonStageCenterConstraints = [
+            mainVoiceStringRibbon.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: 12),
+            mainVoiceStringRibbon.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+            mainVoiceStringRibbon.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            mainVoiceStringRibbon.heightAnchor.constraint(equalToConstant: 66),
+        ]
+        updateRibbonLayout(for: config.activeDefaultSkinStyle.staffPosition)
 
         bridge.attach(to: view)
     }
@@ -579,12 +609,29 @@ final class KeyboardViewController: UIInputViewController {
         return btn
     }
 
+    private func updateRibbonLayout(for position: NBVoiceStaffPosition) {
+        NSLayoutConstraint.deactivate(ribbonTopBarConstraints)
+        NSLayoutConstraint.deactivate(ribbonStageCenterConstraints)
+        switch position {
+        case .topBar:
+            NSLayoutConstraint.activate(ribbonTopBarConstraints)
+        case .stageCenter:
+            NSLayoutConstraint.activate(ribbonStageCenterConstraints)
+        }
+    }
+
     private func applySkin(_ skin: NBKeyboardSkin) {
+        let defaultStyle = config.activeDefaultSkinStyle
         azerothBackdrop.isHidden = isTypingMode || (skin != .azeroth)
         jellyDragonBackdrop.isHidden = isTypingMode || (skin != .jellyDragon)
         jellyDragonBackdrop.setNeedsDisplay()
         haloView.skin = skin
+        haloView.defaultStyle = defaultStyle
+        mainVoiceStringRibbon.skinStyle = defaultStyle
+        typingKeyboardView.applyVoiceSkinStyle(defaultStyle)
+        updateRibbonLayout(for: defaultStyle.staffPosition)
         invitePromptView.setSkin(skin)
+        invitePromptView.setPalette(defaultStyle.palette)
         modeChipButton.skin = skin
         voiceClipboardBanner.skin = skin
         voiceClipboardBanner.iconOnly = (skin == .default)
@@ -636,9 +683,7 @@ final class KeyboardViewController: UIInputViewController {
             editButton.setTitle(" 改稿", for: .normal)
             previewLabel.textColor = RoseKeys.ink
         case .default:
-            let dark = traitCollection.userInterfaceStyle == .dark
-            let ink = dark ? UIColor(white: 0.97, alpha: 1) : UIColor(white: 0.08, alpha: 1)
-            for btn in punctButtons { btn.setTitleColor(ink, for: .normal) }
+            for btn in punctButtons { btn.setTitleColor(DefaultKeys.ink, for: .normal) }
             // 默认输入界面全面去文字化：空格、改稿均采用极简图形图标
             spaceButton.setTitle(nil, for: .normal)
             spaceButton.setImage(
@@ -654,19 +699,9 @@ final class KeyboardViewController: UIInputViewController {
                 for: .normal
             )
             editButton.accessibilityLabel = "按住改稿"
-            previewLabel.textColor = dark ? UIColor(white: 0.66, alpha: 1) : UIColor(white: 0.38, alpha: 1)
+            previewLabel.textColor = DefaultKeys.mutedInk
         }
         updateReturnButtonState()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            UIView.performWithoutAnimation {
-                applySkin(config.activeSkin)
-                view.layoutIfNeeded()
-            }
-        }
     }
 
     private var punctDividers: [UIView] = []
@@ -803,8 +838,8 @@ final class KeyboardViewController: UIInputViewController {
             return NBAntigravityHalo.defaultFocus
         }
         return CGPoint(
-            x: min(0.92, max(0.08, pt.x / view.bounds.width)),
-            y: min(0.88, max(0.16, pt.y / view.bounds.height))
+            x: min(0.95, max(0.05, pt.x / view.bounds.width)),
+            y: min(0.92, max(0.10, pt.y / view.bounds.height))
         )
     }
 
@@ -1446,6 +1481,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func setPreview(_ text: String, isMuted: Bool = false) {
         previewLabel.text = text
+        previewLabel.isUserInteractionEnabled = !text.isEmpty && waitingForNetwork
         switch config.activeSkin {
         case .azeroth:
             previewLabel.textColor = FishKeys.ink.withAlphaComponent(isMuted ? 0.68 : 1)
@@ -1591,7 +1627,9 @@ final class KeyboardViewController: UIInputViewController {
         tail.reset()
         recordingIntent = .dictate
         haloView.isEditingTone = false
-        haloView.touchFocus = normalizedTouchFocus(from: event)
+        let focus = normalizedTouchFocus(from: event)
+        haloView.snapTouchFocus(focus)
+        haloView.setMode(.listening)
         haloView.gestureTrail = [pt]
         haloView.startAnimating()
 
@@ -1629,6 +1667,7 @@ final class KeyboardViewController: UIInputViewController {
                 armingWorkItem = nil
                 preRollSamples.removeAll()
                 bridge.stopCapture()
+                haloView.setMode(.idle)
                 phase = .gesturing
             }
 
@@ -1969,6 +2008,7 @@ final class KeyboardViewController: UIInputViewController {
         updateVoiceClipboardVisibility()
 
         let useMainVoiceString = !isTypingMode && config.activeSkin == .default
+        let isCenterStaff = useMainVoiceString && config.activeDefaultSkinStyle.staffPosition == .stageCenter
 
         switch newPhase {
         case .idle, .arming, .gesturing:
@@ -1977,6 +2017,7 @@ final class KeyboardViewController: UIInputViewController {
             }
             mainVoiceStringRibbon.setMode(.hidden)
             voiceTopBar.alpha = 1
+            invitePromptCenterYConstraint?.constant = 16
             invitePromptView.setActivity(.resting, completed: completed)
             haloView.setMode(.idle)
             haloView.targetLevel = 0
@@ -1987,7 +2028,8 @@ final class KeyboardViewController: UIInputViewController {
             if isTypingMode {
                 typingKeyboardView.updateVoiceRibbon(mode: .listening)
             } else if useMainVoiceString {
-                voiceTopBar.alpha = 0
+                voiceTopBar.alpha = isCenterStaff ? 0.35 : 0
+                invitePromptCenterYConstraint?.constant = isCenterStaff ? 60 : 16
                 mainVoiceStringRibbon.setMode(.listening)
             }
             feedbackResetWorkItem?.cancel()
@@ -2002,13 +2044,16 @@ final class KeyboardViewController: UIInputViewController {
                     alpha: 0.92
                 )
             } else {
-                let dark = traitCollection.userInterfaceStyle == .dark
                 let listenColor: UIColor
                 switch config.activeSkin {
                 case .azeroth:
                     listenColor = FishKeys.accent
                 case .jellyDragon:
-                    listenColor = dark ? UIColor(red: 0.98, green: 0.84, blue: 0.90, alpha: 0.82) : UIColor(red: 0.52, green: 0.30, blue: 0.40, alpha: 0.78)
+                    listenColor = UIColor { t in
+                        t.userInterfaceStyle == .dark
+                            ? UIColor(red: 0.98, green: 0.84, blue: 0.90, alpha: 0.82)
+                            : UIColor(red: 0.52, green: 0.30, blue: 0.40, alpha: 0.78)
+                    }
                 case .default:
                     listenColor = .secondaryLabel
                 }
@@ -2023,7 +2068,8 @@ final class KeyboardViewController: UIInputViewController {
             if isTypingMode {
                 typingKeyboardView.updateVoiceRibbon(mode: .cancelling)
             } else if useMainVoiceString {
-                voiceTopBar.alpha = 0
+                voiceTopBar.alpha = isCenterStaff ? 0.35 : 0
+                invitePromptCenterYConstraint?.constant = isCenterStaff ? 60 : 16
                 mainVoiceStringRibbon.setMode(.cancelling)
             }
             invitePromptView.setActivity(.cancelling)
@@ -2033,13 +2079,13 @@ final class KeyboardViewController: UIInputViewController {
             if isTypingMode {
                 typingKeyboardView.updateVoiceRibbon(mode: .processing)
             } else if useMainVoiceString {
-                voiceTopBar.alpha = 0
+                voiceTopBar.alpha = isCenterStaff ? 0.35 : 0
+                invitePromptCenterYConstraint?.constant = isCenterStaff ? 60 : 16
                 mainVoiceStringRibbon.setMode(.processing)
             }
             invitePromptView.setActivity(.thinking)
             haloView.setMode(.processing)
             let skin = config.activeSkin
-            let dark = traitCollection.userInterfaceStyle == .dark
             if case .editAll = recordingIntent {
                 let editText: String
                 let editColor: UIColor
@@ -2049,7 +2095,11 @@ final class KeyboardViewController: UIInputViewController {
                     editColor = FishKeys.accent
                 case .jellyDragon:
                     editText = "星绒改稿中…"
-                    editColor = dark ? UIColor(red: 0.98, green: 0.70, blue: 0.86, alpha: 1.0) : UIColor(red: 0.78, green: 0.34, blue: 0.56, alpha: 1.0)
+                    editColor = UIColor { t in
+                        t.userInterfaceStyle == .dark
+                            ? UIColor(red: 0.98, green: 0.70, blue: 0.86, alpha: 1.0)
+                            : UIColor(red: 0.78, green: 0.34, blue: 0.56, alpha: 1.0)
+                    }
                 case .default:
                     editText = "改稿中…"
                     editColor = UIColor(red: 0.43, green: 0.37, blue: 0.96, alpha: 1.0)
@@ -2064,7 +2114,11 @@ final class KeyboardViewController: UIInputViewController {
                     procColor = FishKeys.ink
                 case .jellyDragon:
                     procText = "绒云整理中…"
-                    procColor = dark ? UIColor(red: 0.98, green: 0.82, blue: 0.88, alpha: 0.92) : UIColor(red: 0.58, green: 0.32, blue: 0.44, alpha: 0.90)
+                    procColor = UIColor { t in
+                        t.userInterfaceStyle == .dark
+                            ? UIColor(red: 0.98, green: 0.82, blue: 0.88, alpha: 0.92)
+                            : UIColor(red: 0.58, green: 0.32, blue: 0.44, alpha: 0.90)
+                    }
                 case .default:
                     procText = "整理中…"
                     procColor = .secondaryLabel
@@ -2120,6 +2174,37 @@ final class KeyboardViewController: UIInputViewController {
 }
 
 // MARK: - 旗舰精工组件（原生级键帽微影 + 物理按压微缩 + 顶栏轻图标）
+
+/// 默认皮肤动态语义色：由 UIKit 在绘制时按实时 traitCollection 解析，避免因外观切换时序导致的静态白字残留。
+private enum DefaultKeys {
+    private static func dynamic(light: UIColor, dark: UIColor) -> UIColor {
+        UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+    }
+
+    static let ink = dynamic(light: UIColor(white: 0.08, alpha: 1), dark: UIColor(white: 0.97, alpha: 1))
+    static let mutedInk = dynamic(light: UIColor(white: 0.38, alpha: 1), dark: UIColor(white: 0.66, alpha: 1))
+    static let disabledMutedInk = dynamic(light: UIColor(white: 0.38, alpha: 0.55), dark: UIColor(white: 0.66, alpha: 0.55))
+    static let keyFace = dynamic(light: UIColor(white: 1.0, alpha: 0.96), dark: UIColor(white: 1.0, alpha: 0.25))
+    static let functionFace = dynamic(light: UIColor(white: 0.0, alpha: 0.125), dark: UIColor(white: 1.0, alpha: 0.11))
+    static let primaryFace = dynamic(light: UIColor(white: 0.13, alpha: 1), dark: UIColor(white: 0.94, alpha: 1))
+    static let primaryInk = dynamic(light: .white, dark: UIColor(white: 0.08, alpha: 1))
+    static let chipFace = dynamic(light: UIColor(white: 0.0, alpha: 0.055), dark: UIColor(white: 1.0, alpha: 0.10))
+    static let idleTouchTint = dynamic(light: UIColor(white: 0.10, alpha: 0.28), dark: UIColor(white: 1.0, alpha: 0.30))
+
+    static func idleTitleInk(online: Bool) -> UIColor {
+        dynamic(
+            light: UIColor(red: 0.14, green: 0.16, blue: 0.24, alpha: online ? 0.56 : 0.38),
+            dark: UIColor(white: 1.0, alpha: online ? 0.64 : 0.42)
+        )
+    }
+
+    static func jellyIdleTitleInk(online: Bool) -> UIColor {
+        dynamic(
+            light: UIColor(red: 0.44, green: 0.24, blue: 0.33, alpha: online ? 1 : 0.86),
+            dark: UIColor(red: 1.00, green: 0.90, blue: 0.94, alpha: online ? 0.98 : 0.82)
+        )
+    }
+}
 
 private struct FishKeys {
     static let ink = UIColor { traits in
@@ -2198,6 +2283,9 @@ private final class NBJellyDragonBackdropView: UIView {
         super.init(frame: frame)
         isOpaque = false
         contentMode = .redraw
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBJellyDragonBackdropView, _) in
+            self.setNeedsDisplay()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2209,11 +2297,6 @@ private final class NBJellyDragonBackdropView: UIView {
         base.setFill()
         UIRectFill(bounds)
         NBRoseArt.nest.draw(in: bounds, blendMode: .normal, alpha: dark ? 0.26 : 0.86)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        setNeedsDisplay()
     }
 }
 
@@ -2257,15 +2340,13 @@ private final class NBKeySurfaceView: UIView {
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOffset = CGSize(width: 0, height: 1)
         layer.shadowRadius = 0
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBKeySurfaceView, _) in
+            self.applyAppearance()
+        }
         applyAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applyAppearance()
-    }
 
     private func applyAppearance() {
         guard skin == .default else {
@@ -2276,7 +2357,7 @@ private final class NBKeySurfaceView: UIView {
         }
         let dark = traitCollection.userInterfaceStyle == .dark
         layer.cornerRadius = 8.5
-        backgroundColor = dark ? UIColor(white: 1, alpha: 0.25) : UIColor(white: 1, alpha: 0.96)
+        backgroundColor = DefaultKeys.keyFace
         layer.borderWidth = 0
         layer.shadowOpacity = dark ? 0.34 : 0.24
     }
@@ -2327,6 +2408,9 @@ private final class NBKeyButton: UIButton {
         layer.borderWidth = 0.5
         layer.shadowOffset = CGSize(width: 0, height: 1.5)
         layer.shadowRadius = 1.5
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBKeyButton, _) in
+            self.applyAppearance()
+        }
 
         applyAppearance()
     }
@@ -2347,11 +2431,6 @@ private final class NBKeyButton: UIButton {
                 self.alpha = self.isHighlighted ? 0.90 : 1.0
             }
         }
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applyAppearance()
     }
 
     private func applyAppearance() {
@@ -2385,10 +2464,7 @@ private final class NBKeyButton: UIButton {
             return
         }
 
-        // 默认皮肤：与补充键盘 100% 同源的 Liquid Glass 单色精工键帽质感
-        let ink = dark ? UIColor(white: 0.97, alpha: 1) : UIColor(white: 0.08, alpha: 1)
-        let keyFace = dark ? UIColor(white: 1.0, alpha: 0.25) : UIColor(white: 1.0, alpha: 0.96)
-        let functionFace = dark ? UIColor(white: 1.0, alpha: 0.11) : UIColor(white: 0.0, alpha: 0.125)
+        // 默认皮肤：与补充键盘 100% 同源的 Liquid Glass 单色精工键帽质感（全动态语义色）
         let keyShadow: Float = dark ? 0.34 : 0.24
 
         layer.shadowOffset = CGSize(width: 0, height: 1)
@@ -2398,9 +2474,9 @@ private final class NBKeyButton: UIButton {
 
         switch style {
         case .regular:
-            backgroundColor = keyFace
-            tintColor = ink
-            setTitleColor(ink, for: .normal)
+            backgroundColor = DefaultKeys.keyFace
+            tintColor = DefaultKeys.ink
+            setTitleColor(DefaultKeys.ink, for: .normal)
             layer.shadowOpacity = keyShadow
 
         case .edit:
@@ -2411,30 +2487,28 @@ private final class NBKeyButton: UIButton {
                 layer.shadowOpacity = 0.24
             } else {
                 // 常态下与空格、标点保持一致的中性墨色，整排底栏极简统一；按住改稿时再点亮紫靛色
-                backgroundColor = keyFace
-                tintColor = ink
-                setTitleColor(ink, for: .normal)
+                backgroundColor = DefaultKeys.keyFace
+                tintColor = DefaultKeys.ink
+                setTitleColor(DefaultKeys.ink, for: .normal)
                 layer.shadowOpacity = keyShadow
             }
 
         case .primary:
             if !isEnabled {
-                backgroundColor = functionFace
-                let muted = dark ? UIColor(white: 0.66, alpha: 0.55) : UIColor(white: 0.38, alpha: 0.55)
-                tintColor = muted
-                setTitleColor(muted, for: .normal)
-                setTitleColor(muted, for: .disabled)
+                backgroundColor = DefaultKeys.functionFace
+                tintColor = DefaultKeys.disabledMutedInk
+                setTitleColor(DefaultKeys.disabledMutedInk, for: .normal)
+                setTitleColor(DefaultKeys.disabledMutedInk, for: .disabled)
                 layer.shadowOpacity = keyShadow * 0.5
             } else if isPrimaryProminent {
-                backgroundColor = dark ? UIColor(white: 0.94, alpha: 1) : UIColor(white: 0.13, alpha: 1)
-                let fg = dark ? UIColor(white: 0.08, alpha: 1) : .white
-                tintColor = fg
-                setTitleColor(fg, for: .normal)
+                backgroundColor = DefaultKeys.primaryFace
+                tintColor = DefaultKeys.primaryInk
+                setTitleColor(DefaultKeys.primaryInk, for: .normal)
                 layer.shadowOpacity = keyShadow
             } else {
-                backgroundColor = functionFace
-                tintColor = ink
-                setTitleColor(ink, for: .normal)
+                backgroundColor = DefaultKeys.functionFace
+                tintColor = DefaultKeys.ink
+                setTitleColor(DefaultKeys.ink, for: .normal)
                 layer.shadowOpacity = keyShadow
             }
         }
@@ -2451,6 +2525,9 @@ private final class NBTopIconButton: UIButton {
         translatesAutoresizingMaskIntoConstraints = false
         layer.cornerRadius = 10
         layer.cornerCurve = .continuous
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBTopIconButton, _) in
+            self.updateTint()
+        }
         updateTint()
         setSymbol(symbol)
         NSLayoutConstraint.activate([
@@ -2474,19 +2551,12 @@ private final class NBTopIconButton: UIButton {
         case .jellyDragon:
             tintColor = RoseKeys.berry
         case .default:
-            let dark = traitCollection.userInterfaceStyle == .dark
-            let muted = dark ? UIColor(white: 0.66, alpha: 1) : UIColor(white: 0.38, alpha: 1)
-            tintColor = isHighlighted ? .label : muted
+            tintColor = isHighlighted ? .label : DefaultKeys.mutedInk
         }
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         bounds.insetBy(dx: -6, dy: -8).contains(point)
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        updateTint()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2526,6 +2596,9 @@ private final class NBModeChipButton: UIButton {
         layer.cornerCurve = .continuous
         titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
         contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBModeChipButton, _) in
+            self.applyAppearance()
+        }
         applyAppearance()
     }
 
@@ -2593,13 +2666,7 @@ private final class NBModeChipButton: UIButton {
         }
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applyAppearance()
-    }
-
     private func applyAppearance() {
-        let dark = traitCollection.userInterfaceStyle == .dark
         RoseKeys.dress(self, skin)
         let isIconOnly = (currentTitle ?? "").isEmpty
         if isIconOnly {
@@ -2616,12 +2683,9 @@ private final class NBModeChipButton: UIButton {
             return
         }
         layer.borderWidth = 0
-        backgroundColor = isIconOnly
-            ? .clear
-            : (dark ? UIColor(white: 1.0, alpha: 0.10) : UIColor(white: 0.0, alpha: 0.055))
-        let muted = dark ? UIColor(white: 0.66, alpha: 1) : UIColor(white: 0.38, alpha: 1)
-        tintColor = muted
-        setTitleColor(muted, for: .normal)
+        backgroundColor = isIconOnly ? .clear : DefaultKeys.chipFace
+        tintColor = DefaultKeys.mutedInk
+        setTitleColor(DefaultKeys.mutedInk, for: .normal)
     }
 }
 
@@ -2740,13 +2804,19 @@ private final class NBInvitePromptView: UIView {
             statusStack.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBInvitePromptView, _) in
+            self.applyColors()
+        }
         updateIdleTitleText()
         applyColors()
         showIdleInvite()
     }
 
     func setSkin(_ newSkin: NBKeyboardSkin) {
-        guard skin != newSkin else { return }
+        guard skin != newSkin else {
+            applyColors()
+            return
+        }
         skin = newSkin
         miniHaloView.isHidden = (newSkin != .default)
         leftMeter.isHidden = true
@@ -2764,6 +2834,10 @@ private final class NBInvitePromptView: UIView {
             stopBreathing()
             startBreathing()
         }
+    }
+
+    func setPalette(_ palette: NBVoicePalette) {
+        miniHaloView.palette = palette
     }
 
     private func updateIdleTitleText() {
@@ -2799,11 +2873,6 @@ private final class NBInvitePromptView: UIView {
         )
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applyColors()
-    }
-
     func setConnectionState(_ state: ConnectionState) {
         guard connectionState != state else { return }
         connectionState = state
@@ -2818,7 +2887,6 @@ private final class NBInvitePromptView: UIView {
     }
 
     private func applyColors() {
-        let dark = traitCollection.userInterfaceStyle == .dark
         miniHaloView.state = connectionState
         miniHaloView.setNeedsDisplay()
 
@@ -2826,16 +2894,10 @@ private final class NBInvitePromptView: UIView {
         case .azeroth:
             idleTitleLabel.textColor = connectionState == .offline ? .systemRed : FishKeys.ink
         case .jellyDragon:
-            idleTitleLabel.textColor = dark
-                ? UIColor(red: 1.00, green: 0.90, blue: 0.94, alpha: connectionState == .online ? 0.98 : 0.82)
-                : UIColor(red: 0.44, green: 0.24, blue: 0.33, alpha: connectionState == .online ? 1 : 0.86)
+            idleTitleLabel.textColor = DefaultKeys.jellyIdleTitleInk(online: connectionState == .online)
         case .default:
-            idleTitleLabel.textColor = dark
-                ? UIColor(white: 1.0, alpha: connectionState == .online ? 0.64 : 0.42)
-                : UIColor(red: 0.14, green: 0.16, blue: 0.24, alpha: connectionState == .online ? 0.56 : 0.38)
-            idleTouchIcon.tintColor = dark
-                ? UIColor(white: 1.0, alpha: 0.30)
-                : UIColor(white: 0.10, alpha: 0.28)
+            idleTitleLabel.textColor = DefaultKeys.idleTitleInk(online: connectionState == .online)
+            idleTouchIcon.tintColor = DefaultKeys.idleTouchTint
         }
     }
 
@@ -3009,6 +3071,11 @@ private final class FishMeter: UIView {
 /// 待机态小型七彩光晕（1x 离屏光栅一次绘制，极柔羽化无边界，与按住后的大光晕同源）
 private final class NBMiniRainbowHaloView: UIView {
     var state: NBInvitePromptView.ConnectionState = .online
+    var palette: NBVoicePalette = .sunset {
+        didSet {
+            if oldValue != palette { setNeedsDisplay() }
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -3052,11 +3119,15 @@ private final class NBMiniRainbowHaloView: UIView {
 
         switch state {
         case .online:
-            // 与顶栏冰蓝晴空琴弦同源的清透冷色柔雾，彻底消除暖红绿斑块与冷色弦波的色系割裂
-            let p: CGFloat = dark ? 0.22 : 0.16
-            blob(0x4A8CFF, 0.36, 0.50, 0.40, 0.44, p)         // 冰川蓝
-            blob(0x56CCF2, 0.52, 0.48, 0.34, 0.42, p * 0.95)  // 晴空青
-            blob(0x8B7CF6, 0.64, 0.52, 0.36, 0.40, p * 0.72)  // 淡靛紫
+            // 与当前配色同源的极淡待机柔雾，待机到按住过渡浑然一体
+            let p: CGFloat = dark ? 0.18 : 0.14
+            let hexes = palette.haloHexes
+            let c0 = hexes.count > 0 ? hexes[0] : 0xF59E0B
+            let c1 = hexes.count > 1 ? hexes[1] : c0
+            let c2 = hexes.count > 2 ? hexes[2] : c1
+            blob(c0, 0.36, 0.50, 0.38, 0.42, p)
+            blob(c1, 0.52, 0.48, 0.34, 0.40, p * 0.90)
+            blob(c2, 0.64, 0.52, 0.34, 0.38, p * 0.70)
         case .connecting:
             blob(0xF59E0B, 0.50, 0.50, 0.42, 0.44, dark ? 0.22 : 0.16)
         case .offline:
@@ -3208,5 +3279,20 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
         } else {
             typingKeyboardView.updateVoiceRibbon(mode: .hidden)
         }
+    }
+}
+
+/// 空白区域透传触摸事件的容器：确保顶栏空白处也能直接按下触发说话
+private final class NBPassthroughStackView: UIStackView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
+private final class NBPassthroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
     }
 }

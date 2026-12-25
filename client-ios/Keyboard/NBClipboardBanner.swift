@@ -46,6 +46,9 @@ final class NBClipboardBannerView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         setupUI()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBClipboardBannerView, _) in
+            self.applyAppearance()
+        }
         isHidden = true
     }
 
@@ -216,43 +219,51 @@ final class NBClipboardBannerView: UIView {
         }
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applyAppearance()
+    private static func dynamicColor(light: UIColor, dark: UIColor) -> UIColor {
+        UIColor { $0.userInterfaceStyle == .dark ? dark : light }
     }
 
     private func applyAppearance() {
-        let dark = traitCollection.userInterfaceStyle == .dark
         let effectiveSkin: NBKeyboardSkin = monochrome ? .default : skin
         switch effectiveSkin {
         case .azeroth:
-            backgroundColor = dark
-                ? UIColor(red: 0.18, green: 0.30, blue: 0.25, alpha: 0.92)
-                : UIColor(red: 0.91, green: 0.97, blue: 0.94, alpha: 0.96)
-            let ink = dark ? UIColor(red: 0.56, green: 0.94, blue: 0.76, alpha: 1)
-                           : UIColor(red: 0.08, green: 0.44, blue: 0.28, alpha: 1)
+            backgroundColor = Self.dynamicColor(
+                light: UIColor(red: 0.91, green: 0.97, blue: 0.94, alpha: 0.96),
+                dark: UIColor(red: 0.18, green: 0.30, blue: 0.25, alpha: 0.92)
+            )
+            let ink = Self.dynamicColor(
+                light: UIColor(red: 0.08, green: 0.44, blue: 0.28, alpha: 1),
+                dark: UIColor(red: 0.56, green: 0.94, blue: 0.76, alpha: 1)
+            )
             contentButton.tintColor = ink
             contentButton.setTitleColor(ink, for: .normal)
             closeButton.tintColor = ink.withAlphaComponent(0.65)
             layer.borderWidth = 0.5
-            layer.borderColor = ink.withAlphaComponent(0.22).cgColor
+            layer.borderColor = ink.resolvedColor(with: traitCollection).withAlphaComponent(0.22).cgColor
         case .jellyDragon:
-            backgroundColor = dark
-                ? UIColor(red: 0.32, green: 0.17, blue: 0.26, alpha: 0.92)
-                : UIColor(red: 1.0, green: 0.95, blue: 0.97, alpha: 0.96)
-            let ink = dark ? UIColor(red: 1.0, green: 0.86, blue: 0.93, alpha: 1)
-                           : UIColor(red: 0.42, green: 0.16, blue: 0.27, alpha: 1)
+            backgroundColor = Self.dynamicColor(
+                light: UIColor(red: 1.0, green: 0.95, blue: 0.97, alpha: 0.96),
+                dark: UIColor(red: 0.32, green: 0.17, blue: 0.26, alpha: 0.92)
+            )
+            let ink = Self.dynamicColor(
+                light: UIColor(red: 0.42, green: 0.16, blue: 0.27, alpha: 1),
+                dark: UIColor(red: 1.0, green: 0.86, blue: 0.93, alpha: 1)
+            )
             contentButton.tintColor = ink
             contentButton.setTitleColor(ink, for: .normal)
             closeButton.tintColor = ink.withAlphaComponent(0.6)
             layer.borderWidth = 0.5
-            layer.borderColor = ink.withAlphaComponent(0.20).cgColor
+            layer.borderColor = ink.resolvedColor(with: traitCollection).withAlphaComponent(0.20).cgColor
         case .default:
             // 默认皮肤下极度克制弱化，颜色与顶栏其他图标完全一致，像一枚轻透水印静静浮现
-            backgroundColor = dark
-                ? UIColor(white: 1.0, alpha: 0.075)
-                : UIColor(white: 0.0, alpha: 0.04)
-            let muted = dark ? UIColor(white: 0.66, alpha: 1) : UIColor(white: 0.38, alpha: 1)
+            backgroundColor = Self.dynamicColor(
+                light: UIColor(white: 0.0, alpha: 0.04),
+                dark: UIColor(white: 1.0, alpha: 0.075)
+            )
+            let muted = Self.dynamicColor(
+                light: UIColor(white: 0.38, alpha: 1),
+                dark: UIColor(white: 0.66, alpha: 1)
+            )
             contentButton.tintColor = muted
             contentButton.setTitleColor(muted, for: .normal)
             closeButton.tintColor = muted.withAlphaComponent(0.55)

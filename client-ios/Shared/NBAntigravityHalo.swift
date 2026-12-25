@@ -50,6 +50,13 @@ struct NBAntigravityHalo {
         focus.y += (0.58 - focus.y) * fBlend
     }
 
+    mutating func snapFocus(to point: CGPoint) {
+        focus = CGPoint(
+            x: min(0.95, max(0.05, point.x)),
+            y: min(0.92, max(0.10, point.y))
+        )
+    }
+
     mutating func tick(target: Float, touchFocus: CGPoint, dt: TimeInterval) {
         let volume = CGFloat(min(1, max(0.24, target)))
         func follow(_ value: CGFloat, _ goal: CGFloat, _ seconds: Double) -> CGFloat {
@@ -58,9 +65,9 @@ struct NBAntigravityHalo {
         wings = follow(wings, shoulders, 0.07)
         shoulders = follow(shoulders, crown, 0.055)
         crown = follow(crown, volume, volume > crown ? 0.05 : 0.18)
-        press = follow(press, 1.0, 0.075)
-        focus.x = follow(focus.x, min(0.92, max(0.08, touchFocus.x)), 0.065)
-        focus.y = follow(focus.y, min(0.88, max(0.16, touchFocus.y)), 0.065)
+        press = follow(press, 1.0, 0.055)
+        focus.x = follow(focus.x, min(0.95, max(0.05, touchFocus.x)), 0.045)
+        focus.y = follow(focus.y, min(0.92, max(0.10, touchFocus.y)), 0.045)
     }
 
     private static func glow(_ hex: UInt32) -> CGGradient {
@@ -91,7 +98,23 @@ struct NBAntigravityHalo {
     private static let babySky = glow(0x93E1FF)
     private static let roseGoldDust = glow(0xF7C6B8)
 
-    func draw(_ ctx: CGContext, in rect: CGRect, dark: Bool, cancelling: Bool, editing: Bool, skin: NBKeyboardSkin, reduceMotion: Bool) {
+    // 光影琴谱 4 套同源配色光晕缓存（避免每帧重复分配 CGGradient）
+    private static let paletteGlows: [NBVoicePalette: [CGGradient]] = {
+        var map: [NBVoicePalette: [CGGradient]] = [:]
+        for pal in NBVoicePalette.allCases {
+            map[pal] = pal.haloHexes.map { glow($0) }
+        }
+        return map
+    }()
+
+    private static func uiColor(_ hex: UInt32, alpha: CGFloat) -> UIColor {
+        let r = CGFloat((hex >> 16) & 0xFF) / 255
+        let g = CGFloat((hex >> 8) & 0xFF) / 255
+        let b = CGFloat(hex & 0xFF) / 255
+        return UIColor(red: r, green: g, blue: b, alpha: alpha)
+    }
+
+    func draw(_ ctx: CGContext, in rect: CGRect, dark: Bool, cancelling: Bool, editing: Bool, skin: NBKeyboardSkin, defaultStyle: NBDefaultSkinStyle = .default, reduceMotion: Bool) {
         let peak = min(1, crown * 1.22)
         let span = reduceMotion ? 0.62 : shoulders
         let rise = reduceMotion ? 0.65 : peak
@@ -155,18 +178,72 @@ struct NBAntigravityHalo {
             return
         }
 
-        // 外翼蓝/青光晕：以拇指为中心向左右展开
-        for side: CGFloat in [-1, 1] {
-            light(Self.blue, side * (0.14 + 0.18 * edge), 0.06, 0.38 + 0.14 * edge, 0.72 + 0.18 * edge, 0.08 + 0.58 * wings)
-            light(Self.cyan, side * (0.07 + 0.13 * span), -0.02, 0.26 + 0.10 * span, 0.54 + 0.14 * span, 0.06 + 0.42 * shoulders)
+        // 默认「光影琴谱」皮肤：光晕与声音彻底解耦，只克制地表达「已按住」
+        if defaultStyle.haloStyle == .none {
+            return
         }
 
-        // 中心七彩核心（绿 / 黄 / 珊瑚 / 紫）：紧扣拇指按压坐标随声波起伏
-        let lift = -0.18 * rise
-        light(Self.green, -0.07 - 0.08 * span, lift * 0.7, 0.18 + 0.12 * span, 0.46 + 0.14 * span, 0.08 + 0.66 * shoulders)
-        light(Self.yellow, -0.02, lift, 0.15 + 0.10 * peak, 0.40 + 0.14 * peak, 0.08 + 0.68 * peak)
-        light(Self.coral, 0.05 + 0.07 * span, lift * 0.9, 0.17 + 0.12 * peak, 0.44 + 0.14 * peak, 0.08 + 0.72 * peak)
-        light(Self.violet, 0.0, 0.04, 0.22 + 0.10 * press, 0.42 + 0.12 * press, 0.10 + 0.36 * press)
+        let pressVisible = max(0, min(1, press))
+        guard pressVisible > 0.015 else { return }
+
+        let strength = defaultStyle.haloStrength.factor
+        let calmGain = strength * pressVisible * (dark ? 0.96 : 0.92)
+        let breathe: CGFloat = reduceMotion ? 1.0 : (1.0 + 0.045 * CGFloat(sin(elapsed * 2.1)))
+        let glows = Self.paletteGlows[defaultStyle.palette] ?? [Self.blue, Self.cyan, Self.violet]
+        let hexes = defaultStyle.palette.haloHexes
+
+        func localGlow(_ gradient: CGGradient, x: CGFloat, y: CGFloat, rx: CGFloat, ry: CGFloat, alpha: CGFloat) {
+            guard alpha > 0.004, rx > 1, ry > 1 else { return }
+            ctx.saveGState()
+            ctx.translateBy(x: x, y: y)
+            ctx.scaleBy(x: rx, y: ry)
+            ctx.setAlpha(min(1, alpha))
+            ctx.drawRadialGradient(
+                gradient,
+                startCenter: .zero, startRadius: 0,
+                endCenter: .zero, endRadius: 1,
+                options: []
+            )
+            ctx.restoreGState()
+        }
+
+        switch defaultStyle.haloStyle {
+        case .none:
+            break
+
+        case .thumbSoft:
+            // 指尖温润微晕：贴合拇指落点清晰亮起，局限于手指周围，不铺满全局、不随声音乱跳
+            let r = 68.0 * breathe
+            localGlow(glows[0], x: cx - 14, y: cy + 2, rx: r * 1.25, ry: r * 0.98, alpha: calmGain * 0.95)
+            localGlow(glows[1], x: cx + 14, y: cy - 6, rx: r * 1.08, ry: r * 0.90, alpha: calmGain * 0.85)
+            localGlow(glows[2], x: cx, y: cy, rx: r * 0.72, ry: r * 0.66, alpha: calmGain * 0.75)
+
+        case .thumbRing:
+            // 柔焦呼吸环：极简触控确认环，点到哪里就在哪里亮起清晰圆环
+            let r = 34.0 * breathe
+            localGlow(glows[1], x: cx, y: cy, rx: r * 1.55, ry: r * 1.55, alpha: calmGain * 0.58)
+            ctx.saveGState()
+            let ringColor = Self.uiColor(hexes[1], alpha: min(0.75, calmGain * 1.45))
+            ctx.setStrokeColor(ringColor.cgColor)
+            ctx.setLineWidth(1.8)
+            ctx.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.strokePath()
+
+            let outerColor = Self.uiColor(hexes[0], alpha: min(0.42, calmGain * 0.80))
+            ctx.setStrokeColor(outerColor.cgColor)
+            ctx.setLineWidth(1.1)
+            ctx.addArc(center: CGPoint(x: cx, y: cy), radius: r + 11, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            ctx.strokePath()
+            ctx.restoreGState()
+
+        case .bottomShore:
+            // 底岸微澜 + 指尖清晰轻触点：光晕主体退守底缘，指尖落点仍有明确暖光确认
+            let shoreY = rect.maxY - 40
+            localGlow(glows[0], x: rect.minX + rect.width * 0.34, y: shoreY, rx: rect.width * 0.32, ry: 36, alpha: calmGain * 0.78)
+            localGlow(glows[1], x: rect.minX + rect.width * 0.52, y: shoreY, rx: rect.width * 0.30, ry: 32, alpha: calmGain * 0.85)
+            localGlow(glows[2], x: rect.minX + rect.width * 0.68, y: shoreY, rx: rect.width * 0.30, ry: 34, alpha: calmGain * 0.72)
+            localGlow(glows[1], x: cx, y: cy, rx: 38 * breathe, ry: 38 * breathe, alpha: calmGain * 0.78)
+        }
     }
 }
 
@@ -205,6 +282,11 @@ final class NBAntigravityHaloView: UIView {
             if oldValue != skin { setNeedsDisplay() }
         }
     }
+    var defaultStyle: NBDefaultSkinStyle = .default {
+        didSet {
+            if oldValue != defaultStyle { setNeedsDisplay() }
+        }
+    }
     var isEditingTone: Bool = false
     var targetLevel: Float = 0
     var touchFocus: CGPoint = NBAntigravityHalo.defaultFocus
@@ -229,6 +311,13 @@ final class NBAntigravityHaloView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// 手指刚落点时立刻将光晕中心吸附到触点，避免从画布中央漂移过来
+    func snapTouchFocus(_ point: CGPoint) {
+        touchFocus = point
+        halo.snapFocus(to: point)
+        setNeedsDisplay()
+    }
 
     func setMode(_ newMode: Mode) {
         // Keep gesture trails, but let the fish and voice meter handle recording feedback.
@@ -326,7 +415,7 @@ final class NBAntigravityHaloView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let dark = traitCollection.userInterfaceStyle == .dark
         if skin != .azeroth {
-            halo.draw(ctx, in: rect, dark: dark, cancelling: mode == .cancelling, editing: isEditingTone, skin: skin, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            halo.draw(ctx, in: rect, dark: dark, cancelling: mode == .cancelling, editing: isEditingTone, skin: skin, defaultStyle: defaultStyle, reduceMotion: UIAccessibility.isReduceMotionEnabled)
         }
         drawGestureTrail(ctx, dark: dark)
         if let spell = activeSpell {

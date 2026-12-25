@@ -78,7 +78,7 @@ enum NBPolishLevel: String, CaseIterable, Codable {
     }
 }
 
-/// 键盘主题皮肤（默认虹彩极简 / 魔兽世界 · 毛绒鱼人 / 绒云粉龙 · 梦境）
+/// 键盘主题皮肤（默认光影琴谱 / 魔兽世界 · 毛绒鱼人 / 绒云粉龙 · 梦境）
 enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
     case `default`
     case azeroth
@@ -88,7 +88,7 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
 
     var title: String {
         switch self {
-        case .default: return "虹彩极简"
+        case .default: return "光影琴谱"
         case .azeroth: return "魔兽世界 · 毛绒鱼人"
         case .jellyDragon: return "绒云粉龙 · 梦境"
         }
@@ -96,7 +96,7 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .default: return "通透原生质感 · 七彩光学呼吸"
+        case .default: return "按住微光轻衬 · 琴谱随声而动"
         case .azeroth: return "按住说话，小鱼人会歪头听你说"
         case .jellyDragon: return "按住说话，发呆的小龙会抬头看你"
         }
@@ -104,9 +104,208 @@ enum NBKeyboardSkin: String, CaseIterable, Codable, Identifiable {
 
     var shortName: String {
         switch self {
-        case .default: return "默认"
+        case .default: return "光影琴谱"
         case .azeroth: return "魔兽世界"
         case .jellyDragon: return "粉龙梦境"
+        }
+    }
+}
+
+/// 光影琴谱配色主题（光晕与琴谱同源协调）
+enum NBVoicePalette: String, CaseIterable, Codable, Identifiable {
+    case sunset
+    case prism
+    case glacier
+    case aurora
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sunset: return "暮光暖金"
+        case .prism: return "棱镜虹彩"
+        case .glacier: return "霜白冰蓝"
+        case .aurora: return "森氧极光"
+        }
+    }
+
+    /// 供光晕绘制的 3 个同源 RGB hex
+    var haloHexes: [UInt32] {
+        switch self {
+        case .sunset:  return [0xF59E0B, 0xFB7185, 0xFCD34D]
+        case .prism:   return [0x4391FF, 0x3CC2F6, 0x9E7BFF]
+        case .glacier: return [0x94A3B8, 0x60A5FA, 0xCBD5E1]
+        case .aurora:  return [0x34D399, 0x2DD4BF, 0x60A5FA]
+        }
+    }
+
+    /// 浅色模式下的琴谱渐变色
+    var stringLightHexes: [UInt32] {
+        switch self {
+        case .sunset:  return [0xD97706, 0xEA580C, 0xDB2777]
+        case .prism:   return [0x2580F5, 0x18B7A6, 0xF2A918, 0xF25C4D]
+        case .glacier: return [0x1D4ED8, 0x0284C7, 0x4F46E5]
+        case .aurora:  return [0x059669, 0x0D9488, 0x0284C7]
+        }
+    }
+
+    /// 深色模式下的琴谱渐变色
+    var stringDarkHexes: [UInt32] {
+        switch self {
+        case .sunset:  return [0xFDE047, 0xFB923C, 0xF472B6]
+        case .prism:   return [0x5CC8FF, 0x56E39F, 0xFFD95A, 0xFF7E6B]
+        case .glacier: return [0x7DD3FC, 0xF0F9FF, 0xA5B4FC]
+        case .aurora:  return [0x6EE7B7, 0x5EEAD4, 0x7DD3FC]
+        }
+    }
+}
+
+/// 按压光晕形态（克制表达「已按住」，不再随声音乱跳）
+enum NBPressHaloStyle: String, CaseIterable, Codable, Identifiable {
+    case thumbSoft
+    case thumbRing
+    case bottomShore
+    case none
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .thumbSoft: return "指尖微晕"
+        case .thumbRing: return "呼吸环"
+        case .bottomShore: return "底岸微澜"
+        case .none: return "关闭"
+        }
+    }
+}
+
+/// 光晕全局可见度档位（保持整体克制）
+enum NBHaloStrength: String, CaseIterable, Codable, Identifiable {
+    case subtle
+    case soft
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .subtle: return "轻淡"
+        case .soft: return "柔和"
+        }
+    }
+
+    var factor: CGFloat {
+        switch self {
+        case .subtle: return 0.44
+        case .soft: return 0.64
+        }
+    }
+}
+
+/// 声音琴谱形态（视觉绝对主角，随人声物理共振）
+enum NBVoiceStaffStyle: String, CaseIterable, Codable, Identifiable {
+    case prismSilk
+    case fiveStaff
+    case ribbonGlow
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .prismSilk: return "三弦丝绸"
+        case .fiveStaff: return "五线琴谱"
+        case .ribbonGlow: return "双轨声带"
+        }
+    }
+}
+
+/// 声音琴谱显示位置
+enum NBVoiceStaffPosition: String, CaseIterable, Codable, Identifiable {
+    case topBar
+    case stageCenter
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .topBar: return "顶栏"
+        case .stageCenter: return "画布中上"
+        }
+    }
+}
+
+/// 默认「光影琴谱」皮肤的完整可自定义组合
+struct NBDefaultSkinStyle: Codable, Equatable {
+    var palette: NBVoicePalette = .sunset
+    var haloStyle: NBPressHaloStyle = .thumbSoft
+    var haloStrength: NBHaloStrength = .subtle
+    var staffStyle: NBVoiceStaffStyle = .prismSilk
+    var staffPosition: NBVoiceStaffPosition = .topBar
+
+    /// 默认方案：方案 D · 暮光暖韵
+    static let `default` = NBDefaultSkinPreset.sunset.style
+
+    /// 若当前组合正好命中某套预设，返回对应预设
+    var matchedPreset: NBDefaultSkinPreset? {
+        NBDefaultSkinPreset.allCases.first { $0.style == self }
+    }
+}
+
+/// 4 套开箱即用的精选光影模板
+enum NBDefaultSkinPreset: String, CaseIterable, Identifiable {
+    case sunset
+    case prism
+    case frost
+    case aurora
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sunset: return "暮光暖韵"
+        case .prism: return "棱镜虹彩"
+        case .frost: return "霜白琴谱"
+        case .aurora: return "森氧极光"
+        }
+    }
+
+    var badge: String? {
+        self == .sunset ? "默认" : nil
+    }
+
+    var style: NBDefaultSkinStyle {
+        switch self {
+        case .sunset:
+            return NBDefaultSkinStyle(
+                palette: .sunset,
+                haloStyle: .thumbSoft,
+                haloStrength: .subtle,
+                staffStyle: .prismSilk,
+                staffPosition: .topBar
+            )
+        case .prism:
+            return NBDefaultSkinStyle(
+                palette: .prism,
+                haloStyle: .thumbSoft,
+                haloStrength: .subtle,
+                staffStyle: .prismSilk,
+                staffPosition: .topBar
+            )
+        case .frost:
+            return NBDefaultSkinStyle(
+                palette: .glacier,
+                haloStyle: .thumbRing,
+                haloStrength: .subtle,
+                staffStyle: .fiveStaff,
+                staffPosition: .topBar
+            )
+        case .aurora:
+            return NBDefaultSkinStyle(
+                palette: .aurora,
+                haloStyle: .bottomShore,
+                haloStrength: .soft,
+                staffStyle: .ribbonGlow,
+                staffPosition: .stageCenter
+            )
         }
     }
 }
@@ -351,6 +550,8 @@ struct NBConfig: Codable, Equatable {
     var gestureCustomTexts: [String: String]? = nil
     /// 键盘皮肤主题（缺省自动回落为默认皮肤）
     var keyboardSkin: NBKeyboardSkin? = nil
+    /// 默认「光影琴谱」皮肤的可自定义组合（缺省自动回落为方案 D · 暮光暖韵）
+    var defaultSkinStyle: NBDefaultSkinStyle? = nil
     /// 上次使用的补充打字键盘布局（缺省为中文 26 键）
     var lastTypingLayout: NBTypingLayout? = nil
     /// 补充键盘按键音（跟随系统键盘音效）
@@ -452,6 +653,11 @@ struct NBConfig: Codable, Equatable {
 
     var activeSkin: NBKeyboardSkin {
         keyboardSkin ?? .default
+    }
+
+    var activeDefaultSkinStyle: NBDefaultSkinStyle {
+        get { defaultSkinStyle ?? .default }
+        set { defaultSkinStyle = newValue }
     }
 
     func action(for gesture: NBGestureKind) -> NBGestureAction {

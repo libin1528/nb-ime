@@ -178,6 +178,10 @@ final class NBTypingKeyboardView: UIView {
         setupUI()
         setupRouterCallbacks()
         rebuildKeyGrid()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBTypingKeyboardView, _) in
+            self.applyTheme()
+            self.updateSpaceKeyVoiceVisual()
+        }
         applyTheme()
     }
 
@@ -325,6 +329,10 @@ final class NBTypingKeyboardView: UIView {
     func updateVoiceLevel(_ level: Float) {
         guard voiceRibbonMode == .listening else { return }
         voiceParticleRibbon.targetLevel = CGFloat(max(0, min(1, level)))
+    }
+
+    func applyVoiceSkinStyle(_ style: NBDefaultSkinStyle) {
+        voiceParticleRibbon.skinStyle = style
     }
 
     private func updateSpaceKeyVoiceVisual() {
@@ -1733,37 +1741,58 @@ final class NBTypingKeyboardView: UIView {
         let shadowOpacity: Float
     }
 
+    private static func dynamicColor(light: UIColor, dark: UIColor) -> UIColor {
+        UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+    }
+
+    private static let dynamicKeyFace = dynamicColor(
+        light: UIColor(white: 1.0, alpha: 0.96),
+        dark: UIColor(white: 1.0, alpha: 0.25)
+    )
+    private static let dynamicFunctionFace = dynamicColor(
+        light: UIColor(white: 0.0, alpha: 0.125),
+        dark: UIColor(white: 1.0, alpha: 0.11)
+    )
+    private static let dynamicPrimaryFace = dynamicColor(
+        light: UIColor(white: 0.13, alpha: 1),
+        dark: UIColor(white: 0.94, alpha: 1)
+    )
+    private static let dynamicPrimaryInk = dynamicColor(
+        light: .white,
+        dark: UIColor(white: 0.08, alpha: 1)
+    )
+    private static let dynamicInk = dynamicColor(
+        light: UIColor(white: 0.08, alpha: 1),
+        dark: UIColor(white: 0.97, alpha: 1)
+    )
+    private static let dynamicMutedInk = dynamicColor(
+        light: UIColor(white: 0.38, alpha: 1),
+        dark: UIColor(white: 0.66, alpha: 1)
+    )
+    private static let dynamicAccentInk = dynamicColor(
+        light: UIColor(white: 0.06, alpha: 1),
+        dark: UIColor(white: 1.0, alpha: 1)
+    )
+    private static let dynamicAccentSoft = dynamicColor(
+        light: UIColor(white: 0.0, alpha: 0.075),
+        dark: UIColor(white: 1.0, alpha: 0.14)
+    )
+
     fileprivate func palette() -> Palette {
         let dark = traitCollection.userInterfaceStyle == .dark
-        if dark {
-            return Palette(
-                backdrop: .clear,
-                keyFace: UIColor(white: 1.0, alpha: 0.25),
-                functionFace: UIColor(white: 1.0, alpha: 0.11),
-                primaryFace: UIColor(white: 0.94, alpha: 1),
-                primaryInk: UIColor(white: 0.08, alpha: 1),
-                ink: UIColor(white: 0.97, alpha: 1),
-                mutedInk: UIColor(white: 0.66, alpha: 1),
-                accentInk: UIColor(white: 1.0, alpha: 1),
-                accentSoft: UIColor(white: 1.0, alpha: 0.14),
-                border: .clear,
-                shadowOpacity: 0.34
-            )
-        } else {
-            return Palette(
-                backdrop: .clear,
-                keyFace: UIColor(white: 1.0, alpha: 0.96),
-                functionFace: UIColor(white: 0.0, alpha: 0.125),
-                primaryFace: UIColor(white: 0.13, alpha: 1),
-                primaryInk: .white,
-                ink: UIColor(white: 0.08, alpha: 1),
-                mutedInk: UIColor(white: 0.38, alpha: 1),
-                accentInk: UIColor(white: 0.06, alpha: 1),
-                accentSoft: UIColor(white: 0.0, alpha: 0.075),
-                border: .clear,
-                shadowOpacity: 0.24
-            )
-        }
+        return Palette(
+            backdrop: .clear,
+            keyFace: Self.dynamicKeyFace,
+            functionFace: Self.dynamicFunctionFace,
+            primaryFace: Self.dynamicPrimaryFace,
+            primaryInk: Self.dynamicPrimaryInk,
+            ink: Self.dynamicInk,
+            mutedInk: Self.dynamicMutedInk,
+            accentInk: Self.dynamicAccentInk,
+            accentSoft: Self.dynamicAccentSoft,
+            border: .clear,
+            shadowOpacity: dark ? 0.34 : 0.24
+        )
     }
 
     private func applyTheme() {
@@ -1800,13 +1829,6 @@ final class NBTypingKeyboardView: UIView {
             scrollView.bottomEdgeEffect.isHidden = true
             scrollView.leftEdgeEffect.isHidden = true
             scrollView.rightEdgeEffect.isHidden = true
-        }
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            applyTheme()
         }
     }
 
@@ -2514,6 +2536,9 @@ private final class NBToolbarIconButton: UIButton {
         pillLayer.cornerRadius = 10
         pillLayer.cornerCurve = .continuous
         layer.insertSublayer(pillLayer, at: 0)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBToolbarIconButton, _) in
+            self.updatePillColor()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2587,11 +2612,6 @@ private final class NBToolbarIconButton: UIButton {
         }
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        updatePillColor()
-    }
-
     private func updatePillColor() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2604,6 +2624,11 @@ private final class NBToolbarIconButton: UIButton {
 
 final class NBVoiceParticleRibbonView: UIView {
     var targetLevel: CGFloat = 0
+    var skinStyle: NBDefaultSkinStyle = .default {
+        didSet {
+            if oldValue != skinStyle { setNeedsDisplay() }
+        }
+    }
 
     private var mode: NBTypingKeyboardView.VoiceRibbonMode = .hidden
     private var displayLink: CADisplayLink?
@@ -2653,10 +2678,22 @@ final class NBVoiceParticleRibbonView: UIView {
         )!
     }
 
-    private static let mistBlueGlow = makeRadialGlow(0x4A8CFF)
-    private static let moonSilverGlow = makeRadialGlow(0x56CCF2)
-    private static let softVioletGlow = makeRadialGlow(0x8B7CF6)
     private static let cancelRedGlow = makeRadialGlow(0xFF3B30)
+    private static let palettePadGlows: [NBVoicePalette: CGGradient] = {
+        var map: [NBVoicePalette: CGGradient] = [:]
+        for pal in NBVoicePalette.allCases {
+            let hex = pal.haloHexes.count > 1 ? pal.haloHexes[1] : pal.haloHexes[0]
+            map[pal] = makeRadialGlow(hex)
+        }
+        return map
+    }()
+
+    private static func uiColor(_ hex: UInt32, alpha: CGFloat) -> UIColor {
+        let r = CGFloat((hex >> 16) & 0xFF) / 255
+        let g = CGFloat((hex >> 8) & 0xFF) / 255
+        let b = CGFloat(hex & 0xFF) / 255
+        return UIColor(red: r, green: g, blue: b, alpha: alpha)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2809,7 +2846,7 @@ final class NBVoiceParticleRibbonView: UIView {
     }
 
     /// 琴弦在水平位置 x 处的垂直振幅（从中心向左右以 420pt/s 振开，双频行波叠加）
-    private func stringLift(x: Double, left: Double, right: Double, origin: Double, scale: Double, phase: Double) -> CGFloat {
+    private func stringLift(x: Double, left: Double, right: Double, origin: Double, scale: Double, phase: Double, maxSwing: CGFloat) -> CGFloat {
         guard right > left else { return 0 }
         let u = max(0.0, min(1.0, (x - left) / (right - left)))
         let d = sqrt((x - origin) * (x - origin) + 100.0) - 10.0
@@ -2823,7 +2860,7 @@ final class NBVoiceParticleRibbonView: UIView {
         let wave = 0.68 * sin(d * 0.066 - t * 15.0 + phase) +
                    0.34 * sin(d * 0.125 - t * 23.0 + phase * 1.6)
         let swing = then * scale * min(1.0, stringVisible * 2.0) * (1.0 - stringDanger) * envelope * wave
-        return CGFloat(max(-1.0, min(1.0, swing))) * Self.stringSwing
+        return CGFloat(max(-1.0, min(1.0, swing))) * maxSwing
     }
 
     override func draw(_ rect: CGRect) {
@@ -2836,6 +2873,7 @@ final class NBVoiceParticleRibbonView: UIView {
         let halfW = rect.width * 0.5
         let halfH = rect.height * 0.5
         let cancelMix = CGFloat(stringDanger)
+        let maxSwing: CGFloat = min(22.0, max(Self.stringSwing, rect.height * 0.30))
 
         ctx.setBlendMode(dark ? .plusLighter : .normal)
 
@@ -2858,38 +2896,18 @@ final class NBVoiceParticleRibbonView: UIView {
 
         let auroraAlpha = 1.0 - cancelMix
 
-        // 1. 背景层：同色系清透冰蓝 → 晴空青 → 淡靛紫柔雾光晕（素雅克制，与前景琴弦浑然一体）
-        if auroraAlpha > 0.01 {
+        // 1. 极轻同源垫光：只在琴谱正后方轻柔托底，绝不抢戏
+        if auroraAlpha > 0.01, let padGlow = Self.palettePadGlows[skinStyle.palette] {
             let drift: CGFloat = (mode == .processing)
-                ? sin(elapsed * 2.4) * (halfW * 0.24)
-                : sin(elapsed * 1.1) * (halfW * 0.05)
-
-            // 左侧冰川蓝柔雾
+                ? sin(elapsed * 2.4) * (halfW * 0.22)
+                : sin(elapsed * 1.1) * (halfW * 0.04)
             drawCloud(
-                gradient: Self.mistBlueGlow,
-                cx: midX - halfW * 0.26 + drift * 0.7,
-                cy: midY,
-                rx: halfW * (0.50 + shoulders * 0.20),
-                ry: halfH * (0.90 + shoulders * 0.45),
-                alpha: (dark ? 0.24 : 0.17) * (0.62 + shoulders * 0.55) * auroraAlpha
-            )
-            // 中央晴空青光芯（随说话轻柔呼吸）
-            drawCloud(
-                gradient: Self.moonSilverGlow,
+                gradient: padGlow,
                 cx: midX + drift,
                 cy: midY,
-                rx: halfW * (0.38 + crown * 0.22),
-                ry: halfH * (0.88 + crown * 0.52),
-                alpha: (dark ? 0.26 : 0.19) * (0.55 + crown * 0.65) * auroraAlpha
-            )
-            // 右侧淡靛紫微光
-            drawCloud(
-                gradient: Self.softVioletGlow,
-                cx: midX + halfW * 0.28 + drift * 0.7,
-                cy: midY,
-                rx: halfW * (0.46 + shoulders * 0.18),
-                ry: halfH * (0.86 + shoulders * 0.42),
-                alpha: (dark ? 0.20 : 0.14) * (0.58 + shoulders * 0.50) * auroraAlpha
+                rx: halfW * (0.48 + crown * 0.16),
+                ry: halfH * (0.64 + crown * 0.22),
+                alpha: (dark ? 0.15 : 0.09) * (0.55 + crown * 0.45) * auroraAlpha
             )
         }
 
@@ -2905,85 +2923,62 @@ final class NBVoiceParticleRibbonView: UIView {
             )
         }
 
-        // 3. 前景层：与背景同源的清透光学丝线（告别黑色突兀，凝光成弦 + 两道极淡余波）
+        // 3. 前景层：声音琴谱主角（随 skinStyle.palette 与 staffStyle 动态渲染）
         ctx.setBlendMode(.normal)
         let left = Double(rect.minX + 16)
         let right = Double(rect.maxX - 16)
         let origin = Double(midX)
         let sweepAt = CGFloat(sweepUs % Self.sweepPeriodUs) / CGFloat(Self.sweepPeriodUs)
+        let paletteHexes = dark ? skinStyle.palette.stringDarkHexes : skinStyle.palette.stringLightHexes
 
-        func drawString(alpha: CGFloat, lineWidth: CGFloat, scale: Double, phase: Double, isEcho: Bool) {
+        func makeLineGradient(alpha: CGFloat) -> CGGradient? {
+            if cancelMix > 0.5 {
+                let red = UIColor.systemRed.withAlphaComponent(alpha * 0.78)
+                let colors: [CGColor] = [
+                    red.withAlphaComponent(0).cgColor,
+                    red.cgColor,
+                    red.cgColor,
+                    red.withAlphaComponent(0).cgColor,
+                ]
+                return CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0.0, 0.22, 0.78, 1.0])
+            }
+            guard !paletteHexes.isEmpty else { return nil }
+            var colors: [CGColor] = [Self.uiColor(paletteHexes[0], alpha: 0).cgColor]
+            var locs: [CGFloat] = [0.0]
+            let count = paletteHexes.count
+            for (idx, hex) in paletteHexes.enumerated() {
+                let pos: CGFloat = count == 1 ? 0.5 : (0.16 + 0.68 * CGFloat(idx) / CGFloat(count - 1))
+                colors.append(Self.uiColor(hex, alpha: alpha).cgColor)
+                locs.append(pos)
+            }
+            colors.append(Self.uiColor(paletteHexes[count - 1], alpha: 0).cgColor)
+            locs.append(1.0)
+            return CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locs)
+        }
+
+        func drawString(alpha: CGFloat, lineWidth: CGFloat, scale: Double, phase: Double, yOffset: CGFloat = 0) {
             guard alpha > 0.004, right > left else { return }
             let path = CGMutablePath()
-            let startY = midY - stringLift(x: left, left: left, right: right, origin: origin, scale: scale, phase: phase)
+            let startY = midY + yOffset - stringLift(x: left, left: left, right: right, origin: origin, scale: scale, phase: phase, maxSwing: maxSwing)
             path.move(to: CGPoint(x: left, y: Double(startY)))
             var x = left + 3.0
             while x < right {
-                let y = midY - stringLift(x: x, left: left, right: right, origin: origin, scale: scale, phase: phase)
+                let y = midY + yOffset - stringLift(x: x, left: left, right: right, origin: origin, scale: scale, phase: phase, maxSwing: maxSwing)
                 path.addLine(to: CGPoint(x: x, y: Double(y)))
                 x += 3.0
             }
-            let endY = midY - stringLift(x: right, left: left, right: right, origin: origin, scale: scale, phase: phase)
+            let endY = midY + yOffset - stringLift(x: right, left: left, right: right, origin: origin, scale: scale, phase: phase, maxSwing: maxSwing)
             path.addLine(to: CGPoint(x: right, y: Double(endY)))
 
             let sweeping = stringSweep > 0.5
             let fade = CGFloat(abs(stringSweep * 2.0 - 1.0))
             let finalAlpha = alpha * fade
-            guard finalAlpha > 0.004 else { return }
+            guard finalAlpha > 0.004, let grad = makeLineGradient(alpha: finalAlpha) else { return }
 
             let halfSpan = sweeping ? Self.sweepHalfWidth : CGFloat((right - left) * 0.5)
             let center: CGFloat = sweeping
                 ? (-halfSpan * 0.5) + (rect.width + halfSpan) * sweepAt
                 : midX
-
-            let gradientColors: [CGColor]
-            let locations: [CGFloat]
-            if cancelMix > 0.5 {
-                let red = UIColor.systemRed.withAlphaComponent(finalAlpha * 0.72)
-                gradientColors = [
-                    red.withAlphaComponent(0).cgColor,
-                    red.cgColor,
-                    red.cgColor,
-                    red.withAlphaComponent(0).cgColor,
-                ]
-                locations = [0.0, 0.22, 0.78, 1.0]
-            } else if dark {
-                // 深色：冰川蓝 → 晴空高光白 → 淡极光紫，通透发光
-                let cLeft = UIColor(red: 0.42, green: 0.72, blue: 1.00, alpha: finalAlpha)
-                let cMid = isEcho
-                    ? UIColor(red: 0.62, green: 0.86, blue: 1.00, alpha: finalAlpha)
-                    : UIColor(red: 0.90, green: 0.96, blue: 1.00, alpha: finalAlpha)
-                let cRight = UIColor(red: 0.68, green: 0.66, blue: 1.00, alpha: finalAlpha)
-                gradientColors = [
-                    cLeft.withAlphaComponent(0).cgColor,
-                    cLeft.cgColor,
-                    cMid.cgColor,
-                    cRight.cgColor,
-                    cRight.withAlphaComponent(0).cgColor,
-                ]
-                locations = [0.0, 0.20, 0.50, 0.80, 1.0]
-            } else {
-                // 浅色：光学钴蓝 → 晴空青 → 柔靛紫，清澈协调绝不发黑发硬
-                let cLeft = UIColor(red: 0.25, green: 0.53, blue: 0.96, alpha: finalAlpha)
-                let cMid = isEcho
-                    ? UIColor(red: 0.30, green: 0.74, blue: 0.96, alpha: finalAlpha)
-                    : UIColor(red: 0.18, green: 0.68, blue: 0.94, alpha: finalAlpha)
-                let cRight = UIColor(red: 0.46, green: 0.45, blue: 0.92, alpha: finalAlpha)
-                gradientColors = [
-                    cLeft.withAlphaComponent(0).cgColor,
-                    cLeft.cgColor,
-                    cMid.cgColor,
-                    cRight.cgColor,
-                    cRight.withAlphaComponent(0).cgColor,
-                ]
-                locations = [0.0, 0.20, 0.50, 0.80, 1.0]
-            }
-
-            guard let grad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: gradientColors as CFArray,
-                locations: locations
-            ) else { return }
 
             ctx.saveGState()
             ctx.addPath(path)
@@ -3001,11 +2996,63 @@ final class NBVoiceParticleRibbonView: UIView {
             ctx.restoreGState()
         }
 
-        // 先画两道相位错开的清透余波虚弦，再画凝聚光弦主线
         let vis = CGFloat(stringVisible)
         let echo = CGFloat(stringEcho)
-        drawString(alpha: vis * echo * 0.24, lineWidth: 1.25, scale: 0.50, phase: 1.9, isEcho: true)
-        drawString(alpha: vis * echo * 0.42, lineWidth: 1.4, scale: 0.72, phase: 0.9, isEcho: true)
-        drawString(alpha: vis * (cancelMix > 0.5 ? 0.45 : 0.92), lineWidth: 2.1, scale: 1.0, phase: 0.0, isEcho: false)
+        let primaryAlpha = vis * (cancelMix > 0.5 ? 0.55 : 0.96)
+
+        switch skinStyle.staffStyle {
+        case .prismSilk:
+            // 三弦丝绸光琴：主弦扎实饱满 + 两道错相和声弦
+            drawString(alpha: vis * echo * 0.26, lineWidth: 1.25, scale: 0.54, phase: 2.05)
+            drawString(alpha: vis * echo * 0.46, lineWidth: 1.55, scale: 0.76, phase: 1.0)
+            drawString(alpha: primaryAlpha, lineWidth: 2.35, scale: 1.05, phase: 0.0)
+
+        case .fiveStaff:
+            // 五线柔光琴谱：5 条乐谱弦分层微展，声音拨动时层层共振
+            let offsets: [CGFloat] = [-8, -4, 0, 4, 8]
+            let scales: [Double] = [0.42, 0.72, 1.05, 0.72, 0.42]
+            let alphas: [CGFloat] = [vis * echo * 0.22, vis * echo * 0.46, primaryAlpha, vis * echo * 0.46, vis * echo * 0.22]
+            let widths: [CGFloat] = [1.0, 1.35, 2.25, 1.35, 1.0]
+            let phases: [Double] = [2.4, 1.1, 0.0, 1.6, 2.9]
+            for i in 0..<5 {
+                drawString(alpha: alphas[i], lineWidth: widths[i], scale: scales[i], phase: phases[i], yOffset: offsets[i])
+            }
+
+        case .ribbonGlow:
+            // 双轨极光声带：上下镜像声带包络 + 双轨清透光弦
+            let fade = CGFloat(abs(stringSweep * 2.0 - 1.0))
+            let fillAlpha = vis * fade * (dark ? 0.18 : 0.13) * (1.0 - cancelMix * 0.5)
+            if fillAlpha > 0.005, let fillGrad = makeLineGradient(alpha: fillAlpha) {
+                let envPath = CGMutablePath()
+                var x = left
+                var first = true
+                while x <= right {
+                    let amp = abs(stringLift(x: x, left: left, right: right, origin: origin, scale: 0.95, phase: 0.0, maxSwing: maxSwing)) + 1.5
+                    let pt = CGPoint(x: x, y: Double(midY - amp))
+                    if first { envPath.move(to: pt); first = false } else { envPath.addLine(to: pt) }
+                    x += 3.0
+                }
+                x = right
+                while x >= left {
+                    let amp = abs(stringLift(x: x, left: left, right: right, origin: origin, scale: 0.95, phase: 0.0, maxSwing: maxSwing)) + 1.5
+                    envPath.addLine(to: CGPoint(x: x, y: Double(midY + amp)))
+                    x -= 3.0
+                }
+                envPath.closeSubpath()
+                ctx.saveGState()
+                ctx.addPath(envPath)
+                ctx.clip()
+                ctx.drawLinearGradient(
+                    fillGrad,
+                    start: CGPoint(x: CGFloat(left), y: midY),
+                    end: CGPoint(x: CGFloat(right), y: midY),
+                    options: []
+                )
+                ctx.restoreGState()
+            }
+            drawString(alpha: vis * echo * 0.32, lineWidth: 1.1, scale: 0.55, phase: 1.8)
+            drawString(alpha: vis * echo * 0.72, lineWidth: 1.6, scale: -0.82, phase: 0.7, yOffset: 1.0)
+            drawString(alpha: primaryAlpha, lineWidth: 2.15, scale: 0.98, phase: 0.0, yOffset: -1.0)
+        }
     }
 }
