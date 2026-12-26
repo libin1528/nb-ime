@@ -133,19 +133,16 @@ final class KeyboardViewController: UIInputViewController {
                 self.view.layoutIfNeeded()
             }
         }
-        // 首帧合成前即按当前配置与外观完成上妆，避免先闪出默认皮肤或浅色底。
+        // 首帧合成前即按当前配置与系统键盘窗口外观完成上妆，避免先闪出默认皮肤或浅色底。
+        // 注意：不要根据 textDocumentProxy.keyboardAppearance 覆写 overrideUserInterfaceStyle——
+        // 微信等宿主在切后台再切回前台后可能错报 keyboardAppearance = .dark，而系统键盘窗口与背板仍是 .light，
+        // 强行覆写会导致明亮模式下浅色底板配白色字体。自然继承系统键盘窗口的 traitCollection 即可与背板始终一致。
         UIView.performWithoutAnimation {
-            syncKeyboardAppearance()
             applySkin(config.activeSkin)
             view.layoutIfNeeded()
         }
         setupBridge()
         setupASR()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        syncKeyboardAppearance()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -154,7 +151,6 @@ final class KeyboardViewController: UIInputViewController {
         NBPersonalLexiconIndex.shared.reloadIfNeededAsync()
         typingKeyboardView.applyConfig(config)
         UIView.performWithoutAnimation {
-            syncKeyboardAppearance()
             typingKeyboardView.setLayout(config.activeTypingLayout, notify: false)
             applySkin(config.activeSkin)
             applyHostInputContextIfNeeded()
@@ -220,7 +216,6 @@ final class KeyboardViewController: UIInputViewController {
             DispatchQueue.main.async(execute: tick)
             return
         }
-        syncKeyboardAppearance()
         applyHostInputContextIfNeeded()
         updateReturnButtonState()
         refreshClipboardBanners()
@@ -279,20 +274,6 @@ final class KeyboardViewController: UIInputViewController {
                 isSecure: false,
                 beforeInput: textDocumentProxy.documentContextBeforeInput
             )
-        }
-    }
-
-    private func syncKeyboardAppearance() {
-        let style: UIUserInterfaceStyle
-        switch textDocumentProxy.keyboardAppearance {
-        case .dark: style = .dark
-        case .light: style = .light
-        default: style = .unspecified
-        }
-        if overrideUserInterfaceStyle != style {
-            overrideUserInterfaceStyle = style
-            updateTraitsIfNeeded()
-            viewIfLoaded?.updateTraitsIfNeeded()
         }
     }
 
