@@ -203,34 +203,45 @@ enum Polish {
         }
         let s = Settings.current
         let flash = s.polishProvider == .flash
+        let useCustomDirect = flash && CustomLLM.hasAPIKey
         let usesGateway = s.usesGateway
         let memory = MemoryStore.load()
         let previous = s.canReferencePreviousSentence && !flash ? previousSentence() : nil
-        var req = URLRequest(url: endpoint(flash ? "/nb/polish/flash" : "/v1/chat/completions"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload: [String: Any]
-        if flash {
-            var p: [String: Any] = [
-                "text": text, "clean": clean.rawValue, "format": format.rawValue,
-                "hotwords": effectiveHotwords,
-            ]
-            if !memory.isEmpty { p["memory"] = memory }
-            if !usesGateway, let hint = context.scene.polishHint { p["scene"] = hint }
-            payload = p
+        var req: URLRequest
+        if useCustomDirect {
+            let msgs = messages(text, clean: clean, format: format, hotwords: effectiveHotwords,
+                                sceneHint: context.scene.polishHint, previous: nil, memory: memory)
+            guard let directReq = CustomLLM.makeRequest(settings: s, messages: msgs, temperature: 0, maxTokens: 1024) else {
+                return finish(text, "自定义接口地址无效，用原文")
+            }
+            req = directReq
         } else {
-            let msgs = usesGateway
-                ? gatewayMessages(text, clean: clean, format: format, hotwords: hotwords, sceneHint: context.scene.polishHint, previous: previous, memory: memory)
-                : messages(text, clean: clean, format: format, hotwords: hotwords, sceneHint: context.scene.polishHint, previous: previous, memory: memory)
-            payload = [
-                "messages": msgs,
-                "temperature": 0, "max_tokens": 1024, "cache_prompt": true,
-                "chat_template_kwargs": ["enable_thinking": false],
-            ]
-        }
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-        if usesGateway, !VoiceGateway.authorize(&req) {
-            return finish(text, "V2 签名失败，用原文")
+            req = URLRequest(url: endpoint(flash ? "/nb/polish/flash" : "/v1/chat/completions"))
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let payload: [String: Any]
+            if flash {
+                var p: [String: Any] = [
+                    "text": text, "clean": clean.rawValue, "format": format.rawValue,
+                    "hotwords": effectiveHotwords,
+                ]
+                if !memory.isEmpty { p["memory"] = memory }
+                if !usesGateway, let hint = context.scene.polishHint { p["scene"] = hint }
+                payload = p
+            } else {
+                let msgs = usesGateway
+                    ? gatewayMessages(text, clean: clean, format: format, hotwords: hotwords, sceneHint: context.scene.polishHint, previous: previous, memory: memory)
+                    : messages(text, clean: clean, format: format, hotwords: hotwords, sceneHint: context.scene.polishHint, previous: previous, memory: memory)
+                payload = [
+                    "messages": msgs,
+                    "temperature": 0, "max_tokens": 1024, "cache_prompt": true,
+                    "chat_template_kwargs": ["enable_thinking": false],
+                ]
+            }
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+            if usesGateway, !VoiceGateway.authorize(&req) {
+                return finish(text, "V2 签名失败，用原文")
+            }
         }
         let task = session.dataTask(with: req) { data, _, err in
             let out = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -282,6 +293,10 @@ enum Polish {
     /// 设置页看模型那边在不在
     static func ping(_ done: @escaping (Bool) -> Void) {
         let s = Settings.current
+        if s.polishProvider == .flash && CustomLLM.hasAPIKey {
+            CustomLLM.testConnection(settings: s) { ok, _ in done(ok) }
+            return
+        }
         var req = URLRequest(url: endpoint(s.polishProvider == .flash ? "/nb/polish/flash/status" : "/health"))
         req.timeoutInterval = 3
         if s.usesGateway, !VoiceGateway.authorize(&req) {

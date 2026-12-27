@@ -23,7 +23,7 @@ struct Settings {
     var stripShortTrailingPeriod = true
     var commaBetween = true   // 接着上一句说时，上一句末尾没标点就在这一句开头补逗号
     var hudPosition = "bottom"       // bottom 屏幕底部 / caret 跟着光标
-    var capsuleSkin = CapsuleSkin.intelligence
+    var capsuleSkin = CapsuleSkin.staff
     var companionAnchorX = 0.93      // 常驻小幽灵在屏幕可见区里的水平位置（0 左 ~ 1 右）
     var companionAnchorY = 0.09      // 常驻小幽灵在屏幕可见区里的垂直位置（0 底 ~ 1 顶）
     var pauseMedia = false           // 说话时压低系统音量；保留历史键名，兼容已打开的设置
@@ -35,6 +35,8 @@ struct Settings {
         referencePreviousSentence && polishProvider == .local && (polishClean != .off || polishFormat != .off)
     }
     var polishProvider = Polish.Provider.local
+    var llmBaseURL = ""              // 自定义 OpenAI 兼容 Base URL；留空默认 https://api.deepseek.com/v1
+    var llmModel = ""                // 自定义模型名；留空默认 deepseek-flash
     var polishClean = Polish.Level.mid    // 识别后去掉口误：重复、改口、语气词
     var polishFormat = Polish.Level.mid   // 识别后整理格式：标点、分段、列表
     var polishPort = 6017            // ITX 上润色模型（llama-server）的端口
@@ -108,6 +110,8 @@ struct Settings {
         if let v = j["streamPreview"] as? Bool { s.streamPreview = v }
         s.referencePreviousSentence = j["referencePreviousSentence"] as? Bool ?? false
         if let value = j["polishProvider"] as? String, let provider = Polish.Provider(rawValue: value) { s.polishProvider = provider }
+        if let v = j["llmBaseURL"] as? String { s.llmBaseURL = v }
+        if let v = j["llmModel"] as? String { s.llmModel = v }
         if let v = j["polishClean"] as? String, let l = Polish.Level(rawValue: v) { s.polishClean = l }
         if let v = j["polishFormat"] as? String, let l = Polish.Level(rawValue: v) { s.polishFormat = l }
         if let v = j["polishPort"] as? Int { s.polishPort = v }
@@ -133,6 +137,7 @@ struct Settings {
             "pauseMedia": pauseMedia, "sounds": sounds, "streamPreview": streamPreview, "onboarded": onboarded,
             "referencePreviousSentence": referencePreviousSentence, "voiceEditing": voiceEditing,
             "polishProvider": polishProvider.rawValue,
+            "llmBaseURL": llmBaseURL, "llmModel": llmModel,
             "polishClean": polishClean.rawValue, "polishFormat": polishFormat.rawValue,
             "polishPort": polishPort, "polishLocalPort": polishLocalPort,
             "transcribePort": transcribePort, "transcribeLocalPort": transcribeLocalPort,
@@ -146,6 +151,16 @@ struct Settings {
 
     /// 两个快捷键都能按住说话；没设第二个时只有一个
     var hotkeyCodes: [UInt16] { [hotkeyCode] + (hotkeyCode2.map { [$0] } ?? []) }
+
+    var activeLLMBaseURL: String {
+        let trimmed = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? CustomLLM.defaultBaseURL : trimmed
+    }
+
+    var activeLLMModel: String {
+        let trimmed = llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? CustomLLM.defaultModel : trimmed
+    }
 
     var usesGateway: Bool { useGateway && VoiceGateway.origin(gatewayOrigin) != nil }
 

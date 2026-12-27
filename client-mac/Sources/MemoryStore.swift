@@ -43,6 +43,29 @@ enum MemoryStore {
         (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
     }
 
+    /// 追加一条由 AI 模式提炼的个人记忆到 memory.md（去重），并刷新缓存立即生效。
+    static func appendEntry(_ rawEntry: String, to fileURL: URL = url) {
+        let cleaned = rawEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let line = cleaned.hasPrefix("- ") ? cleaned : "- \(cleaned)"
+        let current = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+        if current.contains(cleaned) { return }
+        let next: String
+        if current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            next = "# 个人记忆\n\n\(line)\n"
+        } else if current.hasSuffix("\n") {
+            next = current + line + "\n"
+        } else {
+            next = current + "\n" + line + "\n"
+        }
+        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? next.write(to: fileURL, atomically: true, encoding: .utf8)
+        lock.lock()
+        cachedPath = ""
+        cachedModDate = nil
+        lock.unlock()
+    }
+
     /// 去掉 HTML 注释、压缩多余空行并按上限截断。
     static func sanitize(_ raw: String, maxChars: Int = maxChars) -> String {
         let withoutComments = raw.replacingOccurrences(

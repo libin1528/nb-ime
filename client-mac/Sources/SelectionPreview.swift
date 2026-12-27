@@ -2,7 +2,8 @@ import Cocoa
 
 // 只生成非激活面板里的富文本。投递只取草稿原始字符串，绝不把删除线内容带入宿主。
 enum SelectionPreview {
-    static let accent = UI.dynamic(light: NSColor(hex: 0x165FBC), dark: NSColor(hex: 0x87BCFF))
+    /// 与 AI 琴谱及移动端 AI 按钮完全同源的雪青主色
+    static let accent = UI.dynamic(light: NSColor(hex: 0x6B5CE0), dark: NSColor(hex: 0xB3A6FA))
 
     // 默认完整朗读改稿。详细对照才插入被删除的原字。
     static func text(_ value: String, comparedTo source: String? = nil, showDeletions: Bool = false) -> NSAttributedString {

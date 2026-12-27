@@ -144,6 +144,14 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             return
         }
         setupMenuBar()
+        if demo == nil {
+            // 切换前台应用时提前唤醒 Chromium/Electron/Qt/WebKit 辅助功能树，避免首次选区改写读不到选区。
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                               object: nil, queue: .main) { _ in
+                Caret.warmUpFrontmostApp()
+            }
+            Caret.warmUpFrontmostApp()
+        }
         if demo == nil, let channel = selectionChannel {
             let warm = {
                 if Settings.current.voiceEditing, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.carriez.rustdesk" {
@@ -380,7 +388,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         // 新输入位置仍按新一轮捕获。仅原选区和面板均有效时才继承草稿。
         let continuation = activeReview()?.voiceEdit
-        let showAt = pressed + (continuation == nil ? Settings.current.holdThreshold : 0.3)
+        let doubleTapAI = (continuation == nil && hotkey.isDoubleTapHold)
+        let holdDelay = continuation != nil ? 0.3 : (doubleTapAI ? min(Settings.current.holdThreshold, 0.22) : Settings.current.holdThreshold)
+        let showAt = pressed + holdDelay
         cancelPendingEdit(keepingPanel: continuation != nil)
         guard client.connected || continuation != nil else {
             previousSentence.clear()
@@ -396,6 +406,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         mediaDuck.begin(enabled: Settings.current.pauseMedia)
         edits.finish()   // 又要说下一句了，上一句改成什么样就按现在的记
         let round = beginTiming(pressed: down)
+        recordingTiming?.isAIMode = doubleTapAI
         startTime = Date().timeIntervalSince1970
         adaptiveTail.reset()
         softAGC.reset()
@@ -441,6 +452,12 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             guard let self, self.taskId == id, self.phase == .holding else { return }
             self.feedbackOwner = self.recordingTiming?.id
             self.phase = .recording
+            let isAI = self.recordingTiming?.isAIMode == true
+            if isAI {
+                self.hotkey.cancelRepeat()
+                self.recentRepeat.cancel()
+                Log.w("进入 AI 模式（双击长按）")
+            }
             if self.recordingTiming?.checkingRemoteSelection == true {
                 self.capsule.show(.note("waveform", "正在听 · 核对远程选区"), for: nil)
             } else if let edit = self.recordingTiming?.voiceEdit, let text = edit.currentText {
@@ -448,11 +465,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 let question = !edit.review.options.isEmpty ? "你想选哪一处？" : edit.review.canConfirm ? "还想怎么改？" : "你想怎么改？"
                 self.showEditPanel(question, text: text)
             } else {
-                self.capsule.showListening(editing: self.recordingTiming?.voiceEdit != nil)
+                self.capsule.showListening(editing: self.recordingTiming?.voiceEdit != nil, aiMode: isAI)
             }
             self.capsule.setLevel(self.peakLevel)
             self.recorder.monitorSilence()
-            self.startPreview()
+            if !isAI { self.startPreview() }
             self.flush()
             self.mediaDuck.playStartSound { Sounds.start() }
             self.refreshStatus()
@@ -614,7 +631,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         taskASRHotwords[id] = asrHot
         if let edit = timing.voiceEdit, let text = edit.currentText, edit.valid(for: Settings.current) {
             showEditPanel("正在修改…", text: text, processing: true)
-        } else if testFile == nil { capsule.showThinking(editing: timing.voiceEdit != nil) }
+        } else if testFile == nil { capsule.showThinking(editing: timing.voiceEdit != nil, aiMode: timing.isAIMode) }
         Log.w("收尾 \(id.prefix(8)) 时长 \(String(format: "%.1f", secs))s 音量峰值 \(String(format: "%.2f", peakLevel)) 麦克风 \(mic)")
         if client.usesGateway {
             client.sendAudioChunk(
@@ -960,6 +977,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             runVoiceEdit(edit, input: .speech(text), timing: started)
             return
         }
+        if started.isAIMode {
+            runAIMode(text, started: started, meta: meta)
+            return
+        }
         let route = "远端完整"
         let ms = started.releaseMilliseconds
         Log.w("结果 \(route) 松开后 \(ms)ms：\(text)")
@@ -972,22 +993,117 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         polishing += 1
         refreshStatus()
         let raw = text
-        var referenced = false
-        Polish.run(raw, clean: s.polishClean, format: s.polishFormat, hotwords: hot, context: context, previousSentence: {
-            let previous = self.reference(started.id, destination: meta?.destination)
-            referenced = previous != nil
-            return previous
-        }) { [weak self] out, note in
+
+        // 0ms 本地场景输入规则初筛：未命中任何已启用输入习惯时直接走原润色快路径（0 额外延迟）
+        let ruleCandidates = AIAssistant.SceneRuleStore.candidateRules(for: raw)
+        let proceedNormalPolish = { [weak self] in
+            guard let self else { return }
+            var referenced = false
+            Polish.run(raw, clean: s.polishClean, format: s.polishFormat, hotwords: hot, context: context, previousSentence: {
+                let previous = self.reference(started.id, destination: meta?.destination)
+                referenced = previous != nil
+                return previous
+            }) { [weak self] out, note in
+                guard let self else { return }
+                self.polishing -= 1
+                if referenced, self.reference(started.id, destination: meta?.destination) == nil {
+                    let fallback = Polish.prepare(raw, clean: s.polishClean, hotwords: Polish.mergedHotwords(hot, dynamicTerms: context.dynamicTerms, in: raw)).text
+                    self.deliver(fallback, recognized: raw, started: started, meta: meta)
+                    return
+                }
+                if note != "没开" { Log.w("润色 \(note)" + (out != raw ? "：\(out)" : "")) }
+                if self.testFile != nil { self.replayText("POLISH", out, note: note) }
+                self.deliver(out, recognized: raw, started: started, meta: meta, referenced: referenced && out != raw)
+            }
+        }
+
+        if !ruleCandidates.isEmpty {
+            AIAssistant.applySceneRulesIfMatched(rawText: raw, candidates: ruleCandidates, settings: s) { [weak self] ruleName, formatted in
+                guard let self else { return }
+                if let formatted, !formatted.isEmpty {
+                    self.polishing -= 1
+                    Log.w("输入习惯「\(ruleName ?? "规则")」命中：\(raw) → \(formatted)")
+                    self.deliver(formatted, recognized: raw, started: started, meta: meta)
+                } else {
+                    proceedNormalPolish()
+                }
+            }
+        } else {
+            proceedNormalPolish()
+        }
+    }
+
+    private func runAIMode(_ instruction: String, started: DictationTiming, meta: Meta?) {
+        let appName = meta?.app ?? frontApp
+        let clipboard = NSPasteboard.general.string(forType: .string)
+        Log.w("AI 模式执行：\(instruction)（应用：\(appName)）")
+        polishing += 1
+        refreshStatus()
+        let aiContext = NBAIUnifiedContext(
+            platform: "mac",
+            instruction: instruction,
+            selectedText: nil,
+            beforeContext: nil,
+            afterContext: nil,
+            clipboardText: clipboard,
+            memory: MemoryStore.load(),
+            hotwords: Settings.hotwordList(),
+            sceneRules: AIAssistant.SceneRuleStore.load(),
+            appName: appName,
+            candidateCount: 1,
+            currentTimeCST: NBAIUnifiedContext.shanghaiNowString()
+        )
+        AIAssistant.execute(context: aiContext) { [weak self] result in
             guard let self else { return }
             self.polishing -= 1
-            if referenced, self.reference(started.id, destination: meta?.destination) == nil {
-                let fallback = Polish.prepare(raw, clean: s.polishClean, hotwords: Polish.mergedHotwords(hot, dynamicTerms: context.dynamicTerms, in: raw)).text
-                self.deliver(fallback, recognized: raw, started: started, meta: meta)
-                return
+            self.refreshStatus()
+            switch result {
+            case .failure(let err):
+                Log.w("AI 模式失败：\(err.localizedDescription)")
+                self.deliveryOrder.finish(started.id, .skipped)
+                started.report("ai_error")
+                if self.feedbackOwner == started.id {
+                    self.capsule.show(.note("nb.warn.star", err.localizedDescription), for: 3.4)
+                }
+
+            case .success(let resp):
+                if let missing = resp.missingTool {
+                    Log.w("AI 缺失工具：\(missing.toolName)（\(missing.toolTitle)）— \(missing.reason)")
+                    AIAssistant.MissingToolLogStore.record(missing, instruction: instruction, contextSnippet: appName)
+                    self.deliveryOrder.finish(started.id, .skipped)
+                    started.report("ai_missing_tool")
+                    if self.feedbackOwner == started.id {
+                        self.capsule.show(.note("nb.warn.star", resp.toast), for: 4.2)
+                    }
+                    return
+                }
+
+                var proposalNotice: String?
+                if let proposal = resp.proposal {
+                    proposalNotice = AIAssistant.applyProposal(proposal)
+                }
+
+                switch resp.textOp {
+                case .insertText(let text), .replaceSelection(let text):
+                    Log.w("AI 输出上屏（\(text.count) 字）：\(resp.toast)")
+                    self.deliver(text, recognized: instruction, started: started, meta: meta)
+                case .chooseCandidates(_, let options):
+                    if let first = options.first {
+                        self.deliver(first, recognized: instruction, started: started, meta: meta)
+                    } else {
+                        self.deliveryOrder.finish(started.id, .skipped)
+                        if self.feedbackOwner == started.id {
+                            self.capsule.show(.note("nb.ai.star", proposalNotice ?? resp.toast), for: 3.4)
+                        }
+                    }
+                case .none:
+                    self.deliveryOrder.finish(started.id, .skipped)
+                    started.report("ai_notice")
+                    if self.feedbackOwner == started.id {
+                        self.capsule.show(.note("nb.ai.star", proposalNotice ?? resp.toast), for: 3.4)
+                    }
+                }
             }
-            if note != "没开" { Log.w("润色 \(note)" + (out != raw ? "：\(out)" : "")) }
-            if self.testFile != nil { self.replayText("POLISH", out, note: note) }
-            self.deliver(out, recognized: raw, started: started, meta: meta, referenced: referenced && out != raw)
         }
     }
 
@@ -1511,7 +1627,7 @@ private extension AppController {
                 self.capsule.show(.note("pencil.slash", "无法核对远程选区 · 未输入"), for: 2)
                 return
             }
-            var edit = VoiceEdit(editor: nil, unchanged: unchanged, service: VoiceEdit.endpoint(settings),
+            var edit = VoiceEdit(editor: nil, unchanged: unchanged, services: VoiceEdit.endpoints(settings),
                                  connectionKey: settings.connectionKey)
             edit.remote = RemoteSelection(text: text, id: timing.id, current: anchor, exchange: request)
             timing.voiceEdit = edit
@@ -1651,6 +1767,7 @@ private extension AppController {
             clearEditChoices()
             pendingEdit = nil
             deliveryOrder.finish(id, .notSent)
+            Log.w("选区编辑结束：\(message)")
             timing.report("edit_cancelled")
             refreshStatus()
             if feedbackOwner == id { capsule.show(.note("pencil.slash", message), for: 2.2) }
@@ -1690,7 +1807,7 @@ private extension AppController {
                     }
                     return
                 }
-                guard let editor = edit.editor else { stop("此选区不支持编辑"); return }
+                guard edit.hasLocalTarget else { stop("此选区不支持编辑"); return }
                 func posted() {
                     if self.pendingEdit == id { self.pendingEdit = nil }
                     self.deliveryOrder.finish(id, .unconfirmed)
@@ -1701,7 +1818,7 @@ private extension AppController {
                         guard let self, self.feedbackOwner == id else { return }
                         // 短按新热键只更新 taskId，不会接管面板。此时需收掉旧的「编辑中」。
                         guard self.taskId == id.uuidString else { self.capsule.hide(); return }
-                        if editor.containsEdit(result) {
+                        if edit.confirmWritten(result) {
                             timing.report("observed")
                             self.capsule.show(.note("checkmark", "已编辑 · ⌘Z 撤销"), for: 1.4)
                         } else {
@@ -1710,7 +1827,7 @@ private extension AppController {
                     }
                 }
                 func pasteFallback() {
-                    // Electron / Flutter / Qt 等非原生输入框不响应 AXSelectedText，沿用听写的串行粘贴替换选区。
+                    // Electron / Chromium / WebKit / Flutter / Qt 等输入框不响应 AXSelectedText，沿用听写的串行粘贴替换选区。
                     Paster.paste(result, restore: true, destination: destination, validating: valid,
                                  measure: { timing.pasteDelivery = $0 }) { status in
                         if status == .posted { posted() }
@@ -1720,7 +1837,7 @@ private extension AppController {
                         }
                     }
                 }
-                if destination.target.editorHost == nil {
+                if destination.target.editorHost == nil, edit.canWriteViaAX, let editor = edit.nativeEditor {
                     var focus = destination
                     focus.native = editor
                     var attempted = false
@@ -1746,7 +1863,10 @@ private extension AppController {
             }
         }
         func preview(_ result: String, instruction: String) {
-            guard result != original else { stop("已还原原文"); return }
+            guard result != original else {
+                stop(edit.review.versions.isEmpty ? "内容无变化" : "已还原原文")
+                return
+            }
             guard result.count <= 3000, edit.acceptsEdit(result) else { stop("结果不适合此选区"); return }
             var next = edit
             next.review.options = []
@@ -1811,16 +1931,98 @@ private extension AppController {
         }
         let action = VoiceEdit.action(command, source: source)
         if case .rewrite(let instruction) = action {
-            guard let service = edit.service else { stop("请检查编辑服务设置"); return }
+            guard !edit.services.isEmpty else { stop("请检查编辑服务设置"); return }
             polishing += 1
             refreshStatus()
-            VoiceEdit.rewrite(instruction, source: source, context: edit.editor?.selectionContext ?? ("", ""), service: service) { [weak self] result in
+            // 统一接入跨端 AI Agent 内核：选区改写同步具备「改写 + 沉淀记忆/输入习惯 + 缺工具如实拦截」能力，
+            // 同时完整保留原有的多候选选择、预览对照、短按/回车确认、长按追改、D 切换对照与 Esc 取消。
+            let candidateCount = VoiceEdit.requestedCandidateCount(instruction)
+            let clipboard = NSPasteboard.general.string(forType: .string)
+            let aiContext = NBAIUnifiedContext(
+                platform: "mac",
+                instruction: instruction,
+                selectedText: source,
+                beforeContext: edit.selectionContext.before,
+                afterContext: edit.selectionContext.after,
+                clipboardText: clipboard,
+                memory: MemoryStore.load(),
+                hotwords: Settings.hotwordList(),
+                sceneRules: AIAssistant.SceneRuleStore.load(),
+                appName: frontApp,
+                candidateCount: candidateCount,
+                currentTimeCST: NBAIUnifiedContext.shanghaiNowString()
+            )
+            AIAssistant.execute(context: aiContext, services: edit.services) { [weak self] result in
                 guard let self else { return }
                 self.polishing -= 1
                 self.refreshStatus()
                 guard self.pendingEdit == id else { return }
                 guard valid() else { stop("选区已变 · 未修改"); return }
-                resolve(result)
+                switch result {
+                case .failure(let err):
+                    Log.w("选区 AI 改写失败：\(err.localizedDescription)")
+                    stop("AI 处理失败 · 原文已保留")
+
+                case .success(let resp):
+                    if let missing = resp.missingTool {
+                        Log.w("选区 AI 缺失工具：\(missing.toolName)（\(missing.toolTitle)）— \(missing.reason)")
+                        AIAssistant.MissingToolLogStore.record(missing, instruction: instruction, contextSnippet: source)
+                        clearEditChoices()
+                        self.pendingEdit = nil
+                        self.deliveryOrder.finish(id, .skipped)
+                        timing.report("ai_missing_tool")
+                        if self.feedbackOwner == id {
+                            self.capsule.show(.note("nb.warn.star", resp.toast), for: 4.2)
+                        }
+                        return
+                    }
+
+                    var proposalNote: String?
+                    if let proposal = resp.proposal {
+                        proposalNote = AIAssistant.applyProposal(proposal)
+                    }
+
+                    switch resp.textOp {
+                    case .replaceSelection(let rewritten), .insertText(let rewritten):
+                        guard rewritten != original else {
+                            if let note = proposalNote {
+                                clearEditChoices()
+                                self.pendingEdit = nil
+                                self.deliveryOrder.finish(id, .skipped)
+                                if self.feedbackOwner == id {
+                                    self.capsule.show(.note("nb.ai.star", note), for: 3.4)
+                                }
+                            } else {
+                                stop(edit.review.versions.isEmpty ? "内容无变化" : "已还原原文")
+                            }
+                            return
+                        }
+                        guard rewritten.count <= 3000, edit.acceptsEdit(rewritten) else {
+                            stop("结果不适合此选区")
+                            return
+                        }
+                        var next = edit
+                        next.review.options = []
+                        if rewritten != source {
+                            next.review.versions.append((rewritten, instruction))
+                            if next.review.versions.count > 20 { next.review.versions.removeFirst() }
+                        }
+                        self.editShowsComparison = false
+                        self.showReview(timing, edit: next, note: proposalNote ?? "")
+
+                    case .chooseCandidates(let prompt, let options):
+                        let mapped = options.map { VoiceEdit.Option(label: $0, text: $0) }
+                        resolve(.choose(prompt: prompt, options: mapped))
+
+                    case .none:
+                        clearEditChoices()
+                        self.pendingEdit = nil
+                        self.deliveryOrder.finish(id, .skipped)
+                        if self.feedbackOwner == id {
+                            self.capsule.show(.note("nb.ai.star", proposalNote ?? resp.toast), for: 3.4)
+                        }
+                    }
+                }
             }
         } else {
             resolve(action)

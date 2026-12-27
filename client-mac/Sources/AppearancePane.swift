@@ -61,11 +61,12 @@ final class AppearancePane: Pane {
     override var scrollsContent: Bool { true }
 
     private enum PreviewState: Int, CaseIterable {
-        case listening, preview, thinking, folded, recovery
+        case listening, aiMode, preview, thinking, folded, recovery
 
         var title: String {
             switch self {
             case .listening: return "收音"
+            case .aiMode: return "AI 模式"
             case .preview: return "实时文字"
             case .thinking: return "松手处理"
             case .folded: return "收起"
@@ -158,11 +159,22 @@ final class AppearancePane: Pane {
         switch previewState {
         case .folded:
             caption.stringValue = companion ? "小幽灵回到桌角" : "输入后自动收起"
+            content.isAIMode = false
             content.reset(to: .idle)
             content.ghostState.idleElapsed = 0
             content.ghostState.opacity = content.ghostState.targetOpacity(for: .idle)
+        case .aiMode:
+            caption.stringValue = "双击长按或选中文字后长按 · 雪青 AI 琴谱"
+            content.isAIMode = true
+            content.reset(to: .listening)
+            content.ghostState.opacity = 1.0
+            for i in 0..<32 {
+                content.target = Float(0.2 + 0.62 * abs(sin(Double(i) * 0.42) * cos(Double(i) * 0.19)))
+                content.tick()
+            }
         case .preview:
             caption.stringValue = "说话时显示草稿"
+            content.isAIMode = false
             content.reset(to: .listening)
             content.ghostState.opacity = 1.0
             for i in 0..<32 {
@@ -172,7 +184,8 @@ final class AppearancePane: Pane {
             content.setPreview(Self.sample)
             content.freeze()
         case .listening:
-            caption.stringValue = "按住快捷键说话"
+            caption.stringValue = "单击长按快捷键说话"
+            content.isAIMode = false
             content.reset(to: .listening)
             content.ghostState.opacity = 1.0
             for i in 0..<32 {
@@ -181,12 +194,14 @@ final class AppearancePane: Pane {
             }
         case .thinking:
             caption.stringValue = "松开后整理文字"
+            content.isAIMode = false
             content.reset(to: .thinking)
             content.setPreview(Self.sample)
             content.ghostState.opacity = 1.0
             content.freeze()
         case .recovery:
             caption.stringValue = "可从菜单栏找回原句"
+            content.isAIMode = false
             content.reset(to: Capsule.Mode.pasteNotice(.unsupported))
             content.ghostState.opacity = 1
         }

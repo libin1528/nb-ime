@@ -20,19 +20,39 @@ final class WordsPane: Pane {
     private var recordButton: NSButton!
     private var copyResetWork: DispatchWorkItem?
 
-    private static let accentBlue = UI.dynamic(light: NSColor(hex: 0x1A73E8), dark: NSColor(hex: 0x669DF6))
-    private static let dueBG = UI.dynamic(light: NSColor(hex: 0xF7FAFF), dark: NSColor(hex: 0x1E2534))
+    // 新增：输入习惯（场景规则）与缺工具日志（与移动端统一能力）
+    private let habitsCard = GroupView([])
+    private let habitsMeta = UI.label("", size: 12, color: UI.mutedInk)
+    private let habitsList = UI.vstack([], spacing: 0)
+
+    private let missingCard = GroupView([])
+    private let missingMeta = UI.label("", size: 12, color: UI.mutedInk)
+    private let missingList = UI.vstack([], spacing: 0)
+    private var exportMissingButton: NSButton!
+    private var clearMissingButton: NSButton!
+    private var exportResetWork: DispatchWorkItem?
+
+    private static let accentBlue = UI.dynamic(light: NSColor(hex: 0x6B5CE0), dark: NSColor(hex: 0xB3A6FA))
+    private static let dueBG = UI.dynamic(light: NSColor(hex: 0xF7F6FF), dark: NSColor(hex: 0x201E30))
 
     override func build() {
         buildMemoryCard()
         add(memoryCard, after: 16)
 
+        buildHabitsCard()
+        add(habitsCard, after: 16)
+
+        buildMissingToolsCard()
+        add(missingCard, after: 16)
+
         buildAgentCard()
         add(agentCard, after: 14)
 
-        add(UI.footnote("记忆以纯文本保存在本机，修改后下次听写立即生效。", width: SettingsWindow.inner - 4), after: 0)
+        add(UI.footnote("记忆、输入习惯与缺工具日志均保存在本机，修改后下次听写与 AI 模式立即生效。", width: SettingsWindow.inner - 4), after: 0)
 
         reloadMemory()
+        reloadHabits()
+        reloadMissingTools()
         refreshStatus()
 
         NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in
@@ -42,15 +62,23 @@ final class WordsPane: Pane {
             self?.reloadMemory()
             self?.refreshStatus()
         }
+        NotificationCenter.default.addObserver(forName: .aiDataChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.reloadHabits()
+            self?.reloadMissingTools()
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard self?.view.window?.isVisible == true else { return }
             self?.reloadMemory()
+            self?.reloadHabits()
+            self?.reloadMissingTools()
         }
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
         reloadMemory()
+        reloadHabits()
+        reloadMissingTools()
         refreshStatus()
     }
 
@@ -185,6 +213,175 @@ final class WordsPane: Pane {
             reloadMemory()
         }
         NSWorkspace.shared.open(url)
+    }
+
+    // MARK: - 中卡 1：输入习惯（场景规则，听写命中自动格式化）
+
+    private func buildHabitsCard() {
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let header = UI.hstack([
+            UI.label("输入习惯", size: 13.5, weight: .semibold, color: UI.titleInk),
+            habitsMeta,
+            gap,
+        ], spacing: 8)
+        header.alignment = .centerY
+        header.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 12, right: 16)
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        let content = UI.vstack([header, divider, habitsList], spacing: 0)
+        habitsCard.add(content)
+        header.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        divider.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        habitsList.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+    }
+
+    private func reloadHabits() {
+        habitsList.arrangedSubviews.forEach {
+            habitsList.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        let rules = AIAssistant.SceneRuleStore.load()
+        habitsMeta.stringValue = rules.isEmpty ? "暂无" : "\(rules.filter(\.enabled).count)/\(rules.count) 项开启"
+        if rules.isEmpty {
+            let empty = UI.wrapping(
+                "选中一段范例后长按热键，或双击长按说「以后记账都按这个格式」，AI 会自动提炼并在普通听写命中时生效。",
+                size: 12, color: UI.mutedInk, width: SettingsWindow.inner - 36
+            )
+            let box = UI.pad(empty, NSEdgeInsets(top: 12, left: 16, bottom: 14, right: 16))
+            habitsList.addArrangedSubview(box)
+            box.widthAnchor.constraint(equalTo: habitsList.widthAnchor).isActive = true
+            return
+        }
+
+        for (idx, rule) in rules.enumerated() {
+            if idx > 0 {
+                let sep = NSBox()
+                sep.boxType = .separator
+                sep.translatesAutoresizingMaskIntoConstraints = false
+                habitsList.addArrangedSubview(sep)
+                sep.widthAnchor.constraint(equalTo: habitsList.widthAnchor).isActive = true
+            }
+            let title = UI.label(rule.name, size: 13, weight: .semibold, color: UI.titleInk)
+            let subText = rule.exampleOutput.isEmpty
+                ? rule.cleanTrigger
+                : "\(rule.cleanTrigger) → \(rule.exampleOutput)"
+            let sub = UI.wrapping(subText, size: 12, color: UI.mutedInk, width: SettingsWindow.inner - 140)
+            let left = UI.vstack([title, sub], spacing: 3)
+
+            let toggle = UI.toggle(rule.enabled) { _ in
+                AIAssistant.SceneRuleStore.toggle(id: rule.id)
+            }
+            let del = UI.button("删除") {
+                AIAssistant.SceneRuleStore.delete(id: rule.id)
+            }
+            del.controlSize = .small
+
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            let row = UI.hstack([left, spacer, toggle, del], spacing: 10)
+            row.alignment = .centerY
+            row.edgeInsets = NSEdgeInsets(top: 11, left: 16, bottom: 11, right: 16)
+            habitsList.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: habitsList.widthAnchor).isActive = true
+        }
+    }
+
+    // MARK: - 中卡 2：缺工具日志（与移动端统一记录 Agent 无法执行的外部能力需求）
+
+    private func buildMissingToolsCard() {
+        exportMissingButton = UI.button("复制报告") { [weak self] in
+            let md = AIAssistant.MissingToolLogStore.exportMarkdown()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(md, forType: .string)
+            self?.exportMissingButton.title = "已复制"
+            self?.exportResetWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.exportMissingButton.title = "复制报告" }
+            self?.exportResetWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+        }
+        exportMissingButton.controlSize = .small
+
+        clearMissingButton = UI.button("清空") {
+            AIAssistant.MissingToolLogStore.clear()
+        }
+        clearMissingButton.controlSize = .small
+
+        let gap = NSView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let header = UI.hstack([
+            UI.label("缺工具日志", size: 13.5, weight: .semibold, color: UI.titleInk),
+            missingMeta,
+            gap,
+            exportMissingButton,
+            clearMissingButton,
+        ], spacing: 8)
+        header.alignment = .centerY
+        header.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 12, right: 16)
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        let content = UI.vstack([header, divider, missingList], spacing: 0)
+        missingCard.add(content)
+        header.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        divider.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        missingList.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+    }
+
+    private func reloadMissingTools() {
+        missingList.arrangedSubviews.forEach {
+            missingList.removeArrangedSubview($0)
+            $0.removeFromSuperview()
+        }
+        let items = AIAssistant.MissingToolLogStore.load()
+        let summaries = NBAIMissingToolFormatter.summarize(items)
+        exportMissingButton.isHidden = items.isEmpty
+        clearMissingButton.isHidden = items.isEmpty
+        missingMeta.stringValue = items.isEmpty ? "暂无" : "\(items.count) 条"
+
+        if items.isEmpty {
+            let empty = UI.wrapping(
+                "向 AI 提出需要实时汇率、设闹钟、查天气、读屏等当前未接入工具的需求时，AI 会拒绝编造并自动记在这里。",
+                size: 12, color: UI.mutedInk, width: SettingsWindow.inner - 36
+            )
+            let box = UI.pad(empty, NSEdgeInsets(top: 12, left: 16, bottom: 14, right: 16))
+            missingList.addArrangedSubview(box)
+            box.widthAnchor.constraint(equalTo: missingList.widthAnchor).isActive = true
+            return
+        }
+
+        // 顶部一行展示高频缺失能力排行
+        let topText = summaries.prefix(5).map { "\($0.toolTitle) ×\($0.count)" }.joined(separator: "   ")
+        let topLabel = UI.wrapping("频次排行：\(topText)", size: 12, color: Self.accentBlue, width: SettingsWindow.inner - 36)
+        let topBox = UI.pad(topLabel, NSEdgeInsets(top: 10, left: 16, bottom: 8, right: 16))
+        missingList.addArrangedSubview(topBox)
+        topBox.widthAnchor.constraint(equalTo: missingList.widthAnchor).isActive = true
+
+        let df = DateFormatter()
+        df.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        df.dateFormat = "MM-dd HH:mm"
+
+        for item in items.prefix(6) {
+            let sep = NSBox()
+            sep.boxType = .separator
+            sep.translatesAutoresizingMaskIntoConstraints = false
+            missingList.addArrangedSubview(sep)
+            sep.widthAnchor.constraint(equalTo: missingList.widthAnchor).isActive = true
+
+            let line1 = UI.label("\(df.string(from: item.date))  ·  \(item.toolTitle)（\(item.toolName)）",
+                                 size: 11.5, weight: .medium, color: UI.mutedInk)
+            let line2 = UI.wrapping("「\(item.userInstruction)」— \(item.reason)",
+                                    size: 12.5, color: UI.titleInk, width: SettingsWindow.inner - 36)
+            let row = UI.vstack([line1, line2], spacing: 3)
+            let box = UI.pad(row, NSEdgeInsets(top: 9, left: 16, bottom: 9, right: 16))
+            missingList.addArrangedSubview(box)
+            box.widthAnchor.constraint(equalTo: missingList.widthAnchor).isActive = true
+        }
     }
 
     // MARK: - 下卡：与 Agent 一起更新

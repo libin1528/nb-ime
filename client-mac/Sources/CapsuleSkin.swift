@@ -1,10 +1,10 @@
 import Cocoa
 
 enum CapsuleSkin: String, CaseIterable {
-    case antigravity, ghost, intelligence, glass, minimal
+    case staff, antigravity, ghost, intelligence, glass, minimal
 
     init(storedValue: String?) {
-        self = storedValue.flatMap(Self.init(rawValue:)) ?? .intelligence
+        self = storedValue.flatMap(Self.init(rawValue:)) ?? .staff
     }
 
     /// 常驻桌面伴侣形态：平时留在固定角落轻呼吸互动，可拖动与右键唤出菜单，说话时原地吐出气泡。
@@ -12,6 +12,7 @@ enum CapsuleSkin: String, CaseIterable {
 
     var title: String {
         switch self {
+        case .staff: return "光影琴谱"
         case .antigravity: return "Antigravity"
         case .ghost: return "小幽灵"
         case .intelligence: return "AI 流光"
@@ -22,6 +23,7 @@ enum CapsuleSkin: String, CaseIterable {
 
     var detail: String {
         switch self {
+        case .staff: return "与移动端同源的克制琴谱胶囊：语音暖金、AI 雪青，声波如弦随声而动"
         case .antigravity: return "收音时，多彩光晕随音量从中央向两侧扩散"
         case .ghost: return "常驻桌角的极简小幽灵，纯图形表达收音、思考与完成，可拖动与右键菜单"
         case .intelligence: return "连续环绕光学流光与柔晕，层次清晰醒目"
@@ -34,6 +36,7 @@ enum CapsuleSkin: String, CaseIterable {
         switch self {
         case .minimal: return 28
         case .antigravity, .glass: return 40
+        case .staff: return 42
         case .intelligence: return 44
         case .ghost: return 76
         }
@@ -42,7 +45,7 @@ enum CapsuleSkin: String, CaseIterable {
     var lineHeight: CGFloat {
         switch self {
         case .minimal: return 18
-        case .antigravity, .ghost: return 22
+        case .antigravity, .ghost, .staff: return 22
         case .glass: return 23
         case .intelligence: return 25
         }
@@ -54,6 +57,7 @@ enum CapsuleSkin: String, CaseIterable {
         case .glass: return 360
         case .ghost: return 364
         case .antigravity: return 372
+        case .staff: return 380
         case .intelligence: return 396
         }
     }
@@ -62,7 +66,7 @@ enum CapsuleSkin: String, CaseIterable {
         switch self {
         case .minimal: return 8
         case .ghost: return 14
-        case .antigravity, .glass, .intelligence: return rowHeight / 2
+        case .staff, .antigravity, .glass, .intelligence: return rowHeight / 2
         }
     }
 
@@ -70,7 +74,7 @@ enum CapsuleSkin: String, CaseIterable {
         switch self {
         case .minimal: return 12
         case .antigravity, .ghost: return 16
-        case .glass: return 18
+        case .staff, .glass: return 18
         case .intelligence: return 20
         }
     }
@@ -79,7 +83,7 @@ enum CapsuleSkin: String, CaseIterable {
         switch self {
         case .minimal: return 11
         case .antigravity, .ghost: return 14
-        case .glass: return 15
+        case .staff, .glass: return 15
         case .intelligence: return 16
         }
     }
@@ -89,7 +93,7 @@ enum CapsuleSkin: String, CaseIterable {
         switch self {
         case .minimal: return 6
         case .antigravity, .ghost: return 10
-        case .glass, .intelligence: return 8
+        case .staff, .glass, .intelligence: return 8
         }
     }
 
@@ -98,6 +102,7 @@ enum CapsuleSkin: String, CaseIterable {
         switch self {
         case .minimal: return 10
         case .ghost: return 11
+        case .staff: return 11
         case .antigravity, .glass, .intelligence: return 8
         }
     }
@@ -105,6 +110,7 @@ enum CapsuleSkin: String, CaseIterable {
     var badgeSize: CGFloat {
         switch self {
         case .minimal: return 14
+        case .staff: return 22
         case .glass, .antigravity: return 24
         case .intelligence: return 28
         case .ghost: return 36
@@ -120,7 +126,7 @@ enum CapsuleSkin: String, CaseIterable {
         switch self {
         case .minimal: return 10
         case .antigravity, .ghost: return 14
-        case .glass, .intelligence: return 16
+        case .staff, .glass, .intelligence: return 16
         }
     }
 
@@ -131,6 +137,7 @@ enum CapsuleSkin: String, CaseIterable {
         case .ghost: return 92
         case .glass: return 112
         case .intelligence: return 116
+        case .staff: return 128
         }
     }
 
@@ -138,7 +145,7 @@ enum CapsuleSkin: String, CaseIterable {
         switch self {
         case .minimal: return .systemFont(ofSize: 12, weight: .regular)
         case .antigravity, .ghost: return .systemFont(ofSize: 14.5, weight: .medium)
-        case .glass: return .systemFont(ofSize: 15, weight: .medium)
+        case .staff, .glass: return .systemFont(ofSize: 15, weight: .medium)
         case .intelligence: return .systemFont(ofSize: 15.5, weight: .medium)
         }
     }
@@ -146,14 +153,14 @@ enum CapsuleSkin: String, CaseIterable {
     var messageFont: NSFont {
         switch self {
         case .minimal: return .systemFont(ofSize: 11.5, weight: .medium)
-        case .antigravity, .ghost, .glass, .intelligence: return .systemFont(ofSize: 13, weight: .medium)
+        case .staff, .antigravity, .ghost, .glass, .intelligence: return .systemFont(ofSize: 13, weight: .medium)
         }
     }
 
     var smallFont: NSFont {
         switch self {
         case .minimal: return .systemFont(ofSize: 10.5)
-        case .antigravity, .ghost, .glass, .intelligence: return .systemFont(ofSize: 12)
+        case .staff, .antigravity, .ghost, .glass, .intelligence: return .systemFont(ofSize: 12)
         }
     }
 
@@ -161,7 +168,7 @@ enum CapsuleSkin: String, CaseIterable {
         switch self {
         case .minimal: return .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         case .antigravity, .ghost: return .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        case .glass: return .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        case .staff, .glass: return .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         case .intelligence: return .monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
         }
     }
@@ -228,6 +235,11 @@ enum CapsuleSkin: String, CaseIterable {
     }
 
     func background(dark: Bool, reduceTransparency: Bool) -> NSColor {
+        if self == .staff {
+            let opaque = reduceTransparency || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            return dark ? Self.srgb(0x13151B, alpha: opaque ? 1 : 0.72)
+                        : Self.srgb(0xFFFFFF, alpha: opaque ? 1 : 0.76)
+        }
         if self == .antigravity {
             // 乳白底保留桌面色调，文字和光晕由上层独立绘制。
             let opaque = reduceTransparency || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
@@ -267,7 +279,7 @@ final class CapsuleSurface: NSView {
     let content = CapsuleView()
     private let glass = NSGlassEffectView()
     private let frost = NSVisualEffectView()
-    var skin = CapsuleSkin.intelligence { didSet { applySkin() } }
+    var skin = CapsuleSkin.staff { didSet { applySkin() } }
     /// 设置页预览窗口内设为 true（混合同窗口背景）；实际桌面浮窗保持 false（混合桌面后方窗口）。
     var blurWithinWindow = false {
         didSet { frost.blendingMode = blurWithinWindow ? .withinWindow : .behindWindow }
@@ -301,7 +313,7 @@ final class CapsuleSurface: NSView {
         guard skin.hasPanelShadow else { clearCardShadow(); return }
         shadow = NSShadow()
         layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = skin == .antigravity ? 0.10 : 0.14
+        layer?.shadowOpacity = (skin == .antigravity || skin == .staff) ? 0.11 : 0.14
         layer?.shadowRadius = skin == .intelligence ? 14 : 12
         layer?.shadowOffset = CGSize(width: 0, height: -4)
     }
@@ -315,7 +327,7 @@ final class CapsuleSurface: NSView {
         frost.frame = bounds
         frost.layer?.cornerRadius = skin.radius
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        frost.alphaValue = reduce ? 0 : (skin == .antigravity ? 1 : 0.78)
+        frost.alphaValue = reduce ? 0 : ((skin == .antigravity || skin == .staff) ? 1 : 0.78)
     }
 
     private func applySkin() {
@@ -331,9 +343,9 @@ final class CapsuleSurface: NSView {
             addSubview(glass)
             glass.contentView = content
         } else {
-            if skin == .glass || skin == .antigravity {
-                frost.material = skin == .antigravity ? .popover : .hudWindow
-                frost.layer?.cornerCurve = skin == .antigravity ? .circular : .continuous
+            if skin == .glass || skin == .antigravity || skin == .staff {
+                frost.material = (skin == .antigravity || skin == .staff) ? .popover : .hudWindow
+                frost.layer?.cornerCurve = (skin == .antigravity || skin == .staff) ? .circular : .continuous
                 frost.blendingMode = blurWithinWindow ? .withinWindow : .behindWindow
                 layoutFrost()
                 addSubview(frost)

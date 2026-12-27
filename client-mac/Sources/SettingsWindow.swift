@@ -503,7 +503,7 @@ final class GeneralPane: Pane {
         }
         clearButton.controlSize = .small
         let hotkeyGroup = GroupView([
-            row(.key, "按住说话", "支持修饰键、F 键和鼠标侧键；三连短按重贴上一句",
+            row(.key, "按住说话 / AI", "单击长按说话，双击长按唤 AI（有选区直接长按）；三连短按重贴上一句",
                    UI.hstack([caps[0], changeButtons[0]], spacing: 8)),
             row(.second, "备用快捷键", "可选，效果与主快捷键一致",
                    UI.hstack([caps[1], changeButtons[1], clearButton], spacing: 6)),
@@ -558,11 +558,11 @@ final class GeneralPane: Pane {
         }
         let providerAccessory = UI.hstack([polishDot, polishStatus, provider], spacing: 6)
         let extras = GroupView([
-            row(.engine, "润色引擎", "本地 Q4 离线处理；Flash 经 ITX 调用 DeepSeek", providerAccessory),
+            row(.engine, "润色引擎", "本地 Q4 离线处理；Flash 走「服务 › 模型接口」或 ITX 内置 V4 Flash", providerAccessory),
             row(.context, "参考上一句", "仅本地 Q4，可核验的「文本编辑」已存文稿或 ChatGPT 网页会话。短句仍直出。",
                    UI.toggle(s.referencePreviousSentence) { Settings.current.referencePreviousSentence = $0 }),
             row(.cleanup, "去口误力度", "清理重复、改口与语气词", clean),
-            row(.editing, "语音编辑选区", "松开预览，短按或回车确认，长按继续改。ITX 本地 Q4 换词时参考邻近文字。",
+            row(.editing, "语音编辑选区", "松开预览，短按或回车确认，长按继续改。默认走 Flash / 自定义接口，异常自动降级本地 Q4。",
                 UI.toggle(s.voiceEditing) { Settings.current.voiceEditing = $0 }),
             row(.login, "登录时启动", nil, loginSwitch),
         ])
@@ -839,6 +839,9 @@ final class ServicePane: Pane {
     private let badge = NSImageView()
     private let titleLabel = UI.label("", size: 13.5, weight: .semibold, color: UI.titleInk)
     private let sub = UI.label("", size: 12, color: UI.mutedInk)
+    private let llmDot = NSView()
+    private let llmStatus = UI.label("", size: 12, color: UI.mutedInk)
+    private var llmTestButton: NSButton?
     private var gatewayRows: [NSView] = []
     private var sshRows: [NSView] = []
     private var legacyRows: [NSView] = []
@@ -913,8 +916,50 @@ final class ServicePane: Pane {
             UI.row("连接方式", "语音 V2 使用 Opus 压缩与断线续传；异常时可随时切回 SSH", mode),
             gatewayRow, keyRow, sshRow, hostRow, portRow,
         ])
-        add(UI.disclosure("连接设置", content: connection), full: false, after: 24)
-        add(connection, after: 22)
+        add(UI.disclosure("连接设置", content: connection), full: false, after: 18)
+        add(connection, after: 18)
+
+        // 通用模型接口（参考移动端：留空 API Key 走 ITX 内置 Flash v4，填写后直连专属 OpenAI 兼容模型）
+        llmDot.wantsLayer = true
+        llmDot.layer?.cornerRadius = 3.5
+        llmDot.widthAnchor.constraint(equalToConstant: 7).isActive = true
+        llmDot.heightAnchor.constraint(equalToConstant: 7).isActive = true
+        let testLLM = UI.button("测试接口") { [weak self] in self?.testCustomLLM() }
+        testLLM.controlSize = .small
+        llmTestButton = testLLM
+        let llmStatusGap = NSView()
+        llmStatusGap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let llmHeaderRow = UI.hstack([llmDot, llmStatus, llmStatusGap, testLLM], spacing: 8)
+        llmHeaderRow.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+
+        let baseURLField = optionalField(s.llmBaseURL, placeholder: CustomLLM.defaultBaseURL) { [weak self] value in
+            Settings.current.llmBaseURL = value
+            self?.refreshLLMStatus()
+        }
+        let modelField = optionalField(s.llmModel, placeholder: CustomLLM.defaultModel) { [weak self] value in
+            Settings.current.llmModel = value
+            self?.refreshLLMStatus()
+        }
+        let keyControl = apiKeyControl { [weak self] value in
+            CustomLLM.saveAPIKey(value)
+            self?.refreshLLMStatus()
+        }
+        let llmHint = UI.wrapping(
+            "听写云端润色与选区改写统一共用此接口。留空 API Key 时自动使用 ITX 内置 DeepSeek V4 Flash；填写后直连你配置的专属模型，密钥仅保存在系统钥匙串。",
+            size: 11.5, color: UI.subtleInk, width: SettingsWindow.inner - 32
+        )
+        let llmHintRow = UI.hstack([llmHint], spacing: 0)
+        llmHintRow.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 12, right: 16)
+
+        let llmGroup = GroupView([
+            llmHeaderRow,
+            UI.row("Base URL", "OpenAI 兼容接口地址，留空默认 DeepSeek 官方", baseURLField),
+            UI.row("模型名", "留空默认 deepseek-flash（支持任意兼容模型）", modelField),
+            UI.row("API Key", "仅存 macOS 钥匙串，不写入配置文件", keyControl),
+            llmHintRow,
+        ])
+        add(UI.disclosure("模型接口", content: llmGroup), full: false, after: 18)
+        add(llmGroup, after: 20)
 
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.widthAnchor.constraint(equalToConstant: 34).isActive = true
@@ -939,12 +984,108 @@ final class ServicePane: Pane {
         add(aboutRow, after: 0)
 
         refresh()
+        refreshLLMStatus()
         NotificationCenter.default.addObserver(forName: .connectionChanged, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
+        NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in self?.refreshLLMStatus() }
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
         host?.testConnection { [weak self] _ in self?.refresh() }
+        refreshLLMStatus()
+    }
+
+    private func optionalField(_ value: String, placeholder: String, onSave: @escaping (String) -> Void) -> NSTextField {
+        let t = NSTextField(string: value)
+        t.placeholderString = placeholder
+        t.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        t.alignment = .right
+        t.bezelStyle = .roundedBezel
+        t.controlSize = .regular
+        t.widthAnchor.constraint(equalToConstant: 214).isActive = true
+        t.cell?.sendsActionOnEndEditing = true
+        t.onAction { c in
+            onSave((c as! NSTextField).stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return t
+    }
+
+    private func apiKeyControl(onSave: @escaping (String) -> Void) -> NSView {
+        let initial = CustomLLM.loadAPIKey()
+        let secure = NSSecureTextField(string: initial)
+        let plain = NSTextField(string: initial)
+        for tf in [secure, plain] {
+            tf.placeholderString = "留空则用内置 Flash v4"
+            tf.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            tf.alignment = .right
+            tf.bezelStyle = .roundedBezel
+            tf.controlSize = .regular
+            tf.widthAnchor.constraint(equalToConstant: 186).isActive = true
+            tf.cell?.sendsActionOnEndEditing = true
+        }
+        plain.isHidden = true
+        secure.onAction { c in
+            let v = (c as! NSTextField).stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            plain.stringValue = v
+            onSave(v)
+        }
+        plain.onAction { c in
+            let v = (c as! NSTextField).stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            secure.stringValue = v
+            onSave(v)
+        }
+        let eye = NSButton(title: "", target: nil, action: nil)
+        eye.bezelStyle = .inline
+        eye.isBordered = false
+        eye.contentTintColor = UI.mutedInk
+        eye.toolTip = "显示或隐藏 API Key"
+        func updateEye() {
+            let showing = !plain.isHidden
+            eye.image = NSImage(systemSymbolName: showing ? "eye.slash" : "eye", accessibilityDescription: nil)
+        }
+        eye.onAction { _ in
+            if plain.isHidden {
+                plain.stringValue = secure.stringValue
+                secure.isHidden = true
+                plain.isHidden = false
+            } else {
+                secure.stringValue = plain.stringValue
+                plain.isHidden = true
+                secure.isHidden = false
+            }
+            updateEye()
+        }
+        updateEye()
+        return UI.hstack([secure, plain, eye], spacing: 6)
+    }
+
+    private func refreshLLMStatus() {
+        let s = Settings.current
+        if CustomLLM.hasAPIKey {
+            let validURL = CustomLLM.chatCompletionsURL(baseURL: s.activeLLMBaseURL) != nil
+            llmDot.layer?.backgroundColor = (validURL ? UI.green : UI.orange).cgColor
+            llmStatus.stringValue = validURL
+                ? "当前生效：自定义接口（\(s.activeLLMModel)）"
+                : "自定义 Base URL 无效（需 https:// 开头）"
+        } else if s.polishProvider == .local {
+            llmDot.layer?.backgroundColor = NSColor.tertiaryLabelColor.cgColor
+            llmStatus.stringValue = "当前引擎：仅本机 Q4（切到 Flash 或填 Key 后启用云端）"
+        } else {
+            llmDot.layer?.backgroundColor = UI.green.cgColor
+            llmStatus.stringValue = "当前生效：ITX 内置 Flash v4（免配 Key）"
+        }
+    }
+
+    private func testCustomLLM() {
+        llmTestButton?.isEnabled = false
+        llmStatus.stringValue = "正在测试模型接口…"
+        llmDot.layer?.backgroundColor = NSColor.tertiaryLabelColor.cgColor
+        CustomLLM.testConnection { [weak self] ok, detail in
+            guard let self else { return }
+            self.llmTestButton?.isEnabled = true
+            self.llmDot.layer?.backgroundColor = (ok ? UI.green : UI.orange).cgColor
+            self.llmStatus.stringValue = detail
+        }
     }
 
     private func field(_ v: String, _ f: @escaping (String) -> Void) -> NSTextField {

@@ -227,7 +227,7 @@ struct NativeTextDelivery: NativeTextDestination {
         return !Set(classes).isDisjoint(with: ["ProseMirror", "tiptap", "chat-input", "composer-input"])
     }
 
-    private static func isClawChatFieldEditor(_ element: AXUIElement, window: AXUIElement) -> Bool {
+    static func isClawChatFieldEditor(_ element: AXUIElement, window: AXUIElement) -> Bool {
         // Flutter 的对话框与搜索框都用直接挂在窗口下的 NSTextField 暴露焦点，
         // 前者在 Dart 中支持多行。整段走 insertText；单行格式化若去掉换行，只能记为待核对。
         let role = EditWatcher.role(element)

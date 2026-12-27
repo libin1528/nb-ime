@@ -149,7 +149,7 @@ final class Capsule {
     // 系统非矩形窗口阴影会附加深色轮廓。给预览同款投影留出透明空间，
     // 只在鼠标穿透时使用，避免扩大切换麦克风提示的命中范围。
     private func syncShadow() {
-        let custom = surface.skin == .antigravity && !view.hasSwitchButton && !hasEditChoices
+        let custom = (surface.skin == .antigravity || surface.skin == .staff) && !view.hasSwitchButton && !hasEditChoices
         panel.hasShadow = surface.skin.hasPanelShadow && !custom
         guard custom != (panel.contentView === shadowHost) else { return }
         if custom {
@@ -242,8 +242,9 @@ final class Capsule {
 
     // MARK: 对外
 
-    func showListening(editing: Bool = false) {
+    func showListening(editing: Bool = false, aiMode: Bool = false) {
         view.isEditingSelection = editing
+        view.isAIMode = aiMode || editing
         clearAction()
         hideWork?.cancel()
         cancelGhostFlight(clearDock: false)
@@ -297,8 +298,9 @@ final class Capsule {
         resize(animated: ghostFlight == nil)
     }
 
-    func showThinking(editing: Bool = false) {
+    func showThinking(editing: Bool = false, aiMode: Bool = false) {
         view.isEditingSelection = editing
+        view.isAIMode = aiMode || editing
         clearAction()
         view.ghostState.wake()
         view.mode = .thinking
@@ -760,10 +762,12 @@ final class Capsule {
         let t = Timer(timeInterval: 1.0 / fps, repeats: true) { [weak self] _ in
             guard let self else { return }
             if let choices = self.view.editChoices {
-                // 等旧的入场和尺寸动画结束并校准，随后停止逐帧更新，候选由按钮响应交互。
+                // 等旧的入场和尺寸动画结束并校准；收音与处理态保持 60fps 驱动底部雪青 AI 琴谱，静止等待确认时停表省电。
                 let target = self.frame(for: self.targetSize)
                 if self.panel.frame != target { self.panel.setFrame(target, display: true) }
-                if ProcessInfo.processInfo.systemUptime - choices.opened > 0.4 {
+                if choices.animatesStaff {
+                    choices.tickStaff(target: self.view.target, dt: 1.0 / fps, reduceMotion: self.reduceMotion)
+                } else if ProcessInfo.processInfo.systemUptime - choices.opened > 0.4 {
                     self.timer?.invalidate()
                     self.timer = nil
                     self.timerFPS = 0
@@ -792,11 +796,45 @@ private class CapsuleButton: NSButton {
 }
 
 // 选项可能是很长的整段替换文字。保留全文和换行，滚动列表时始终可取消。
+// 视觉完全归入雪青色 AI 家族：矢量四芒星 + 实时雪青物理琴谱 + 完整保留改写交互逻辑。
 fileprivate final class EditChoices: NSView {
     let opened = ProcessInfo.processInfo.systemUptime
+    let state: Capsule.EditState
+    var animatesStaff: Bool { staffView != nil && (state == .listening || state == .processing) }
     var pick: ((Int?) -> Void)?
     override var isFlipped: Bool { true }
     private final class List: NSView { override var isFlipped: Bool { true } }
+
+    /// 雪青色矢量四芒星图标视图（与 AI 胶囊及移动端 100% 同源）
+    private final class StarBadgeView: NSView {
+        override var isFlipped: Bool { true }
+        override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+        override func draw(_ dirtyRect: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let r = CGRect(x: bounds.midX - 7, y: bounds.midY - 7, width: 14, height: 14)
+            VoiceStaff.drawFourPointStar(in: ctx, rect: r, color: VoiceStaff.accentColor(ai: true, dark: dark))
+        }
+    }
+
+    /// 内嵌雪青色物理琴谱条（收音振波 / 松手扫光）
+    private final class MiniStaffView: NSView {
+        var staff = VoiceStaff()
+        var isListening = true
+        var isProcessing = false
+        override var isFlipped: Bool { true }
+        override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+        func tick(target: Float, dt: TimeInterval, reduceMotion: Bool) {
+            staff.tick(target: target, dt: dt, listening: isListening, thinking: isProcessing, reduceMotion: reduceMotion)
+            needsDisplay = true
+        }
+        override func draw(_ dirtyRect: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            staff.draw(in: ctx, rect: bounds, ai: true, dark: dark, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        }
+    }
+
     private final class Row: CapsuleButton {
         override var isFlipped: Bool { true }
         var number = 0
@@ -831,14 +869,14 @@ fileprivate final class EditChoices: NSView {
         override func mouseExited(with event: NSEvent) { hover = false }
         override func draw(_ dirty: NSRect) {
             if hover || isHighlighted {
-                SelectionPreview.accent.withAlphaComponent(0.1).setFill()
-                NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+                SelectionPreview.accent.withAlphaComponent(0.11).setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
             }
             let numberBox = NSRect(x: 8, y: 8, width: 18, height: 18)
-            UI.groupBG.setFill()
+            SelectionPreview.accent.withAlphaComponent(0.10).setFill()
             NSBezierPath(roundedRect: numberBox, xRadius: 5, yRadius: 5).fill()
             let digit = NSAttributedString(string: String(number), attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: UI.mutedInk
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold), .foregroundColor: SelectionPreview.accent
             ])
             digit.draw(at: NSPoint(x: floor(numberBox.midX - digit.size().width / 2), y: 10))
             text.draw(with: NSRect(x: 35, y: 8, width: bounds.width - 44, height: bounds.height - 16),
@@ -847,12 +885,18 @@ fileprivate final class EditChoices: NSView {
     }
 
     private(set) var detailField: NSTextField?
+    private var staffView: MiniStaffView?
+
+    func tickStaff(target: Float, dt: TimeInterval, reduceMotion: Bool) {
+        staffView?.tick(target: target, dt: dt, reduceMotion: reduceMotion)
+    }
 
     init(prompt: String, labels: [String], width: CGFloat, document: NSAttributedString?, state: Capsule.EditState) {
+        self.state = state
         super.init(frame: .zero)
         let inset: CGFloat = 18
         if let document {
-            let body = UI.wrapping("", size: 16, color: UI.titleInk, width: width - inset * 2)
+            let body = UI.wrapping("", size: 15.5, color: UI.titleInk, width: width - inset * 2)
             body.attributedStringValue = document
             let height = ceil(body.intrinsicContentSize.height) + 3
             body.frame = NSRect(x: 0, y: 0, width: body.preferredMaxLayoutWidth, height: height)
@@ -864,22 +908,39 @@ fileprivate final class EditChoices: NSView {
             scroll.documentView = body
             scroll.contentView.scroll(to: NSPoint(x: 0, y: body.isFlipped ? 0 : max(0, height - 230)))
             addSubview(scroll)
-            var footerY = scroll.frame.maxY + 6
+            var footerY = scroll.frame.maxY + 8
 
             if state == .review, !prompt.isEmpty {
                 let note = UI.wrapping(prompt, width: body.frame.width)
                 note.frame = NSRect(x: inset, y: footerY, width: body.frame.width, height: ceil(note.intrinsicContentSize.height))
                 addSubview(note)
-                footerY = note.frame.maxY + 5
+                footerY = note.frame.maxY + 6
             }
 
-            // 底栏是键盘操作提示，不提供鼠标写回入口。
-            let symbol = state == .review ? "checkmark.circle.fill" : state == .listening ? "waveform" : "ellipsis"
-            let mark = NSImageView(frame: NSRect(x: inset, y: footerY + 4, width: 18, height: 18))
-            mark.image = NSImage(systemSymbolName: symbol, accessibilityDescription: state == .listening ? "正在听" : nil)
-            mark.contentTintColor = SelectionPreview.accent
-            addSubview(mark)
-            let detail = UI.label(prompt, size: 13, weight: .medium, color: state == .processing ? UI.mutedInk : SelectionPreview.accent)
+            // 极淡分隔发丝，将正文与底部 AI 状态条柔和分层
+            let sep = NSBox(frame: NSRect(x: inset, y: footerY, width: body.frame.width, height: 1))
+            sep.boxType = .separator
+            sep.alphaValue = 0.5
+            addSubview(sep)
+            footerY += 7
+
+            // 左侧统一雪青矢量四芒星
+            let star = StarBadgeView(frame: NSRect(x: inset, y: footerY + 4, width: 18, height: 18))
+            addSubview(star)
+
+            var detailX = inset + 24
+            if state == .listening || state == .processing {
+                let miniStaff = MiniStaffView(frame: NSRect(x: detailX, y: footerY + 1, width: 86, height: 24))
+                miniStaff.isListening = (state == .listening)
+                miniStaff.isProcessing = (state == .processing)
+                miniStaff.tick(target: 0.2, dt: 1.0 / 60, reduceMotion: false)
+                addSubview(miniStaff)
+                staffView = miniStaff
+                detailX += 94
+            }
+
+            let detail = UI.label(prompt, size: 12.5, weight: .medium,
+                                  color: state == .processing ? UI.mutedInk : SelectionPreview.accent)
             detail.lineBreakMode = .byTruncatingHead
             if state == .review {
                 let hint = NSMutableAttributedString(string: "短按或回车确认", attributes: [
@@ -892,12 +953,14 @@ fileprivate final class EditChoices: NSView {
                 detail.setAccessibilityHelp("短按听写键或按回车确认，长按继续修改，D 切换对照，Esc 取消")
             }
             detail.sizeToFit()
-            detail.frame = NSRect(x: inset + 23, y: footerY + floor((26 - detail.frame.height) / 2),
-                                  width: body.frame.width - 23, height: detail.frame.height)
+            detail.frame = NSRect(x: detailX, y: footerY + floor((26 - detail.frame.height) / 2),
+                                  width: max(40, width - inset - detailX), height: detail.frame.height)
             if state == .listening { detailField = detail }
             addSubview(detail)
-            setFrameSize(NSSize(width: width, height: footerY + 36))
+            setFrameSize(NSSize(width: width, height: footerY + 34))
         } else {
+            let star = StarBadgeView(frame: NSRect(x: inset, y: 12, width: 18, height: 18))
+            addSubview(star)
             let closeX = width - 38
             let cancel = CapsuleButton(title: "取消", target: nil, action: nil)
             cancel.refusesFirstResponder = true
@@ -910,9 +973,9 @@ fileprivate final class EditChoices: NSView {
             cancel.toolTip = "取消（Esc）"
             cancel.onAction { [weak self] _ in self?.pick?(nil) }
             addSubview(cancel)
-            let title = UI.wrapping(prompt, size: 13, color: UI.mutedInk, width: closeX - inset - 6)
-            title.font = .systemFont(ofSize: 13, weight: .medium)
-            title.frame = NSRect(x: inset, y: 14, width: title.preferredMaxLayoutWidth, height: ceil(title.intrinsicContentSize.height))
+            let title = UI.wrapping(prompt, size: 13, color: SelectionPreview.accent, width: closeX - (inset + 24) - 6)
+            title.font = .systemFont(ofSize: 13, weight: .semibold)
+            title.frame = NSRect(x: inset + 24, y: 13, width: title.preferredMaxLayoutWidth, height: ceil(title.intrinsicContentSize.height))
             addSubview(title)
             let list = List()
             let rowWidth = width - 24
@@ -927,14 +990,14 @@ fileprivate final class EditChoices: NSView {
                 y = row.frame.maxY + 2
             }
             list.frame = NSRect(x: 0, y: 0, width: rowWidth, height: y - 2)
-            let scroll = NSScrollView(frame: NSRect(x: 12, y: title.frame.maxY + 7, width: rowWidth, height: min(320, list.frame.height)))
+            let scroll = NSScrollView(frame: NSRect(x: 12, y: title.frame.maxY + 8, width: rowWidth, height: min(320, list.frame.height)))
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = true
             scroll.autohidesScrollers = true
             scroll.scrollerStyle = .overlay
             scroll.documentView = list
             addSubview(scroll)
-            let hint = UI.label("按数字键或长按说序号", size: 12, color: UI.mutedInk)
+            let hint = UI.label("按数字键或长按说序号 · Esc 取消", size: 12, color: UI.mutedInk)
             hint.sizeToFit()
             hint.setFrameOrigin(NSPoint(x: inset, y: scroll.frame.maxY + 6))
             addSubview(hint)
@@ -963,6 +1026,7 @@ final class CapsuleView: NSView {
     // 「没听到声音」只在按下以后一直没出过人声时提示；说过话以后句间停顿不算
     var target: Float = 0 { didSet { if target > 0 { heard = true } } }
     private var halo = AntigravityHalo()
+    private var staff = VoiceStaff()
     private var level: Float = 0
     private var hist = [Float](repeating: 0, count: 80)
     private var frame_ = 0
@@ -975,7 +1039,7 @@ final class CapsuleView: NSView {
     private var modeChangedAt: TimeInterval = 0
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    var skin = CapsuleSkin.intelligence {
+    var skin = CapsuleSkin.staff {
         didSet {
             if oldValue != skin { halo = mode == .thinking ? .resting : AntigravityHalo() }
             previewHeight = 0
@@ -983,9 +1047,21 @@ final class CapsuleView: NSView {
         }
     }
     var isEditingSelection = false {
-        didSet { listeningLabel = isEditingSelection ? "说指令" : "正在听" }
+        didSet { updateLabels() }
     }
-    var thinkingLabel: String { isEditingSelection ? "编辑中" : "识别中" }
+    var isAIMode = false {
+        didSet { updateLabels(); needsDisplay = true }
+    }
+    private func updateLabels() {
+        if isEditingSelection {
+            listeningLabel = "说指令"
+        } else if isAIMode {
+            listeningLabel = "AI"
+        } else {
+            listeningLabel = "正在听"
+        }
+    }
+    var thinkingLabel: String { isEditingSelection ? "编辑中" : (isAIMode ? "AI 思考" : "识别中") }
     private var fromListening = false
     private(set) var delivered = false
 
@@ -1014,12 +1090,12 @@ final class CapsuleView: NSView {
     private var google: CapsuleSkin.GooglePalette { CapsuleSkin.googlePalette(dark: darkAppearance) }
     private var textInk: NSColor {
         if skin == .glass { return skin.glassInk(dark: darkAppearance) }
-        if skin == .antigravity || skin == .ghost { return google.ink }
+        if skin == .staff || skin == .antigravity || skin == .ghost { return google.ink }
         return .labelColor
     }
     private var secondaryInk: NSColor {
         if skin == .glass { return skin.glassSecondaryInk(dark: darkAppearance) }
-        if skin == .antigravity || skin == .ghost { return google.secondaryInk }
+        if skin == .staff || skin == .antigravity || skin == .ghost { return google.secondaryInk }
         return .secondaryLabelColor
     }
 
@@ -1186,6 +1262,7 @@ final class CapsuleView: NSView {
         heard = false
         frozen = nil
         halo = self.mode == .thinking ? .resting : AntigravityHalo()
+        staff.reset()
         level = 0
         target = 0
         hist = hist.map { _ in 0 }
@@ -1231,7 +1308,9 @@ final class CapsuleView: NSView {
         // 快攻慢放非对称平滑：开口瞬间跟手抬起，音节回落柔和带阻尼。
         let coeff: Float = target > level ? 0.56 : 0.18
         level += (target - level) * coeff
-        if skin == .antigravity && mode == .listening {
+        if skin == .staff && (mode == .listening || mode == .thinking) {
+            staff.tick(target: target, dt: dt, listening: mode == .listening, thinking: mode == .thinking, reduceMotion: reduceMotion)
+        } else if skin == .antigravity && mode == .listening {
             halo.tick(target: target, dt: dt)
         } else if skin == .antigravity && mode == .thinking {
             halo.settle(dt: dt, reduceMotion: reduceMotion)
@@ -1295,10 +1374,14 @@ final class CapsuleView: NSView {
             return 0
         case .listening:
             if quiet { return width(Self.quietText, skin.messageFont) + 10 + tW }
-            if skin == .antigravity || isEditingSelection { return width(listeningLabel, skin.messageFont) + 16 + tW }
+            if skin == .staff { return skin.waveWidth + 10 + tW }
+            if skin == .antigravity || isEditingSelection || isAIMode { return width(listeningLabel, skin.messageFont) + 16 + tW }
             let gap: CGFloat = skin == .minimal ? 8 : 10
             return skin.waveWidth + gap + tW
         case .thinking:
+            if skin == .staff {
+                return skin.waveWidth + 10 + tW
+            }
             if skin == .antigravity {
                 return width(thinkingLabel, skin.messageFont) + 16 + tW
             }
@@ -1358,8 +1441,32 @@ final class CapsuleView: NSView {
             || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
 
         if editChoices != nil {
-            UI.cardBG.setFill()
-            NSBezierPath(roundedRect: b, xRadius: skin.radius, yRadius: skin.radius).fill()
+            // 与雪青 AI 胶囊完全同源的磨砂空气感表面 + 极淡雪青微晕与发丝边
+            let r = min(20, skin.radius)
+            let panelShape = NSBezierPath(roundedRect: b, xRadius: r, yRadius: r)
+            let bg: NSColor = reduceTransparency
+                ? (darkAppearance ? NSColor(hex: 0x161820) : NSColor.white)
+                : (darkAppearance ? NSColor(hex: 0x151720, alpha: 0.88) : NSColor(white: 1.0, alpha: 0.90))
+            bg.setFill()
+            panelShape.fill()
+
+            ctx.saveGState()
+            panelShape.addClip()
+            VoiceStaff.accentColor(ai: true, dark: darkAppearance)
+                .withAlphaComponent(darkAppearance ? 0.065 : 0.035)
+                .setFill()
+            b.fill()
+            ctx.restoreGState()
+
+            let px = 1 / (window?.backingScaleFactor ?? 2)
+            let inset = px / 2
+            let rim = NSBezierPath(roundedRect: b.insetBy(dx: inset, dy: inset),
+                                   xRadius: max(0, r - inset), yRadius: max(0, r - inset))
+            VoiceStaff.accentColor(ai: true, dark: darkAppearance)
+                .withAlphaComponent(darkAppearance ? 0.24 : 0.16)
+                .setStroke()
+            rim.lineWidth = px
+            rim.stroke()
             return
         }
 
@@ -1373,6 +1480,8 @@ final class CapsuleView: NSView {
         shape.fill()
 
         switch skin {
+        case .staff:
+            drawStaffChrome(ctx, b)
         case .glass:
             drawGlassChrome(ctx, b, reduceTransparency: reduceTransparency)
         case .antigravity:
@@ -1394,7 +1503,7 @@ final class CapsuleView: NSView {
 
         if isExpanded {
             drawPreview(ctx, b)
-            if skin == .antigravity {
+            if skin == .antigravity || skin == .staff {
                 google.divider.setFill()
                 let px = 1 / (window?.backingScaleFactor ?? 2)
                 let y = b.height - skin.rowHeight - 2
@@ -1420,7 +1529,13 @@ final class CapsuleView: NSView {
 
             if quiet {
                 drawText(Self.quietText, skin.messageFont, ink, x: x, cy: cy)
-            } else if skin == .antigravity || isEditingSelection {
+            } else if skin == .staff {
+                let avail = b.width - x - 10 - timerWidth() - skin.trailingInset
+                if avail > 16 {
+                    let staffRect = CGRect(x: x, y: cy - 14, width: avail, height: 28)
+                    staff.draw(in: ctx, rect: staffRect, ai: isAIMode, dark: darkAppearance, reduceMotion: reduceMotion)
+                }
+            } else if skin == .antigravity || isEditingSelection || isAIMode {
                 // Antigravity 移除波形图，由全幅拱形光晕独担音量动态反馈；展开时状态字降为次要灰阶，视线聚焦文字。
                 let labelFont = isExpanded ? skin.smallFont : skin.messageFont
                 let labelColor = isExpanded ? secondaryInk : ink
@@ -1431,7 +1546,19 @@ final class CapsuleView: NSView {
 
         case .thinking:
             if skin == .intelligence { drawShimmer(ctx, b, now) }
-            if skin == .antigravity {
+            if skin == .staff {
+                drawProcessingBadge(ctx, badge, now)
+                if delivered {
+                    drawText(isEditingSelection ? "已编辑" : "已输入", isExpanded ? skin.smallFont : skin.messageFont,
+                             isExpanded ? secondaryInk : ink, x: x, cy: cy)
+                } else {
+                    let avail = b.width - x - 10 - timerWidth() - skin.trailingInset
+                    if avail > 16 {
+                        let staffRect = CGRect(x: x, y: cy - 14, width: avail, height: 28)
+                        staff.draw(in: ctx, rect: staffRect, ai: isAIMode, dark: darkAppearance, reduceMotion: reduceMotion)
+                    }
+                }
+            } else if skin == .antigravity {
                 drawProcessingBadge(ctx, badge, now)
                 drawText(delivered ? (isEditingSelection ? "已编辑" : "已输入") : thinkingLabel, isExpanded ? skin.smallFont : skin.messageFont,
                          isExpanded ? secondaryInk : ink, x: x, cy: cy)
@@ -1465,7 +1592,16 @@ final class CapsuleView: NSView {
             drawAttributed(pairedText("连不上识别服务", "正在重试"), x: x, cy: cy)
 
         case .note(let sym, let t):
-            drawSymbol(sym, in: badge, tint: ink)
+            if sym == "nb.ai.star" {
+                let starRect = CGRect(x: badge.midX - 7, y: badge.midY - 7, width: 14, height: 14)
+                VoiceStaff.drawFourPointStar(in: ctx, rect: starRect, color: VoiceStaff.accentColor(ai: true, dark: darkAppearance))
+            } else if sym == "nb.warn.star" {
+                let starRect = CGRect(x: badge.midX - 7, y: badge.midY - 7, width: 14, height: 14)
+                let warnTint = darkAppearance ? NSColor(hex: 0xF5AD61) : NSColor(hex: 0xE07829)
+                VoiceStaff.drawFourPointStar(in: ctx, rect: starRect, color: warnTint)
+            } else {
+                drawSymbol(sym, in: badge, tint: ink)
+            }
             drawText(t, skin.messageFont, ink, x: x, cy: cy)
         }
 
@@ -1596,6 +1732,44 @@ final class CapsuleView: NSView {
         ctx.restoreGState()
     }
 
+    /// 光影琴谱（默认皮肤）胶囊表面：极简克制的无重框柔光边界，AI 模式下透出几乎不可察的一丝雪青微晕。
+    private func drawStaffChrome(_ ctx: CGContext, _ b: NSRect) {
+        ctx.saveGState()
+        ctx.addPath(CGPath(roundedRect: b, cornerWidth: skin.radius, cornerHeight: skin.radius, transform: nil))
+        ctx.clip()
+
+        if isAIMode && (mode == .listening || mode == .thinking) {
+            let tint = VoiceStaff.accentColor(ai: true, dark: darkAppearance)
+                .withAlphaComponent(darkAppearance ? 0.09 : 0.05)
+            tint.setFill()
+            b.fill()
+        }
+
+        // 顶部柔和微光反边，增加玻璃空气感
+        let light = NSColor(white: 1, alpha: darkAppearance ? 0.10 : 0.45)
+        let colors = [light.cgColor, light.withAlphaComponent(0).cgColor] as CFArray
+        if let sheen = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+            ctx.drawLinearGradient(sheen, start: .zero, end: CGPoint(x: 0, y: 7), options: [])
+        }
+        ctx.restoreGState()
+
+        // 极细 0.5pt 发丝边界（AI 模式下为极淡雪青发丝）
+        let px = 1 / (window?.backingScaleFactor ?? 2)
+        let inset = px / 2
+        let rim = NSBezierPath(roundedRect: b.insetBy(dx: inset, dy: inset),
+                               xRadius: max(0, skin.radius - inset),
+                               yRadius: max(0, skin.radius - inset))
+        let rimColor: NSColor
+        if isAIMode && (mode == .listening || mode == .thinking) {
+            rimColor = VoiceStaff.accentColor(ai: true, dark: darkAppearance).withAlphaComponent(darkAppearance ? 0.24 : 0.18)
+        } else {
+            rimColor = darkAppearance ? NSColor(white: 1, alpha: 0.10) : NSColor(hex: 0x0F172A, alpha: 0.06)
+        }
+        rimColor.setStroke()
+        rim.lineWidth = px
+        rim.stroke()
+    }
+
     /// 让系统窗口阴影界定卡片，收音和识别共用同一片光晕。
     private func drawAntigravityChrome(_ ctx: CGContext, _ b: NSRect) {
         ctx.saveGState()
@@ -1615,7 +1789,14 @@ final class CapsuleView: NSView {
     }
 
     private func drawListeningBadge(_ ctx: CGContext, _ badge: NSRect) {
-        if skin == .antigravity {
+        if isAIMode {
+            let starRect = CGRect(x: badge.midX - 7, y: badge.midY - 7, width: 14, height: 14)
+            VoiceStaff.drawFourPointStar(in: ctx, rect: starRect, color: VoiceStaff.accentColor(ai: true, dark: darkAppearance))
+            return
+        }
+        if skin == .staff {
+            drawSymbol("mic.fill", in: badge, tint: VoiceStaff.accentColor(ai: false, dark: darkAppearance))
+        } else if skin == .antigravity {
             drawSymbol("mic.fill", in: badge, tint: darkAppearance ? NSColor(hex: 0xB9DCFF) : NSColor(hex: 0x124EAB))
         } else if skin == .minimal {
             drawMinimalSignalDot(ctx, badge)
@@ -1628,6 +1809,11 @@ final class CapsuleView: NSView {
     private func drawProcessingBadge(_ ctx: CGContext, _ badge: NSRect, _ now: Date) {
         if delivered {
             drawSymbol("checkmark", in: badge, tint: textInk)
+            return
+        }
+        if skin == .staff {
+            // 光影琴谱处理态：AI 保持静谧雪青四芒星，普通听写保持简洁暖金麦克风，视觉连贯由扫光琴弦承载思考态
+            drawListeningBadge(ctx, badge)
             return
         }
         let elapsed = ProcessInfo.processInfo.systemUptime - modeChangedAt

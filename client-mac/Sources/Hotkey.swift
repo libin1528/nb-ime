@@ -27,6 +27,8 @@ final class Hotkey {
     private var downTime: UInt64?
     private var eventTime: UInt64 = 0
     private(set) var canConfirmEdit = false
+    /// 本次按住是否由「双击长按」（短按一下紧接着按住同一热键）触发
+    private(set) var isDoubleTapHold = false
     var onRepeatPrepare: (() -> Void)?
     var onRepeat: (() -> Void)?
     var tapThreshold: () -> TimeInterval = { 0.3 }
@@ -339,13 +341,14 @@ final class Hotkey {
         Log.w("热键\(down ? "按下" : "松开") \(Self.keyName(code))\(note)")
         if before, !held.isEmpty {
             let began = !repeatBlocked && repeatTap.down(code)
+            isDoubleTapHold = !repeatBlocked && repeatTap.isDoubleTapDown
             onDown?()
             if began { onRepeatPrepare?() }
         } else if !before, held.isEmpty {
             let repeated = repeatTap.up(code, threshold: tapThreshold())
             // 漏收后补的松开、重叠按键和组合键都不是用户确认。再以物理时间防主线程积压。
             canConfirmEdit = singleKey && downTime.map { eventTime >= $0 && eventTime - $0 < 300_000_000 } == true
-            defer { canConfirmEdit = false; downTime = nil }
+            defer { canConfirmEdit = false; isDoubleTapHold = false; downTime = nil }
             onUp?()
             if repeated { onRepeat?() }
         }
