@@ -5,8 +5,8 @@
 <h1 align="center">NB Voice Input</h1>
 
 <p align="center">
-  押して話し、離すと入力。あなたの話し方やよく呼ぶ名前、最近の仕事を覚えるパーソナルメモリ搭載の macOS 音声入力。<br>
-  <b>辞書の手動メンテは不要——AI エージェントがメモリを継続更新し、Mac でも RustDesk 経由の Windows でもそのまま使えます。</b>
+  <b>押して話し、離すと入力。ダブルタップや ✦ AI でその場ですぐ実行。</b><br>
+  プライバシー重視の <b>macOS &amp; iPhone</b> ネイティブ音声入力 &amp; 軽量 AI エージェント——両 OS 共通の「光影琴譜（Light &amp; Voice Staff）」デザイン、パーソナルメモリ、自然言語の入力習慣、ジェスチャー編集をひとつに。
 </p>
 
 <p align="center">
@@ -14,89 +14,75 @@
 </p>
 
 <p align="center">
-  <img alt="v0.4.0" src="https://img.shields.io/badge/version-0.4.0-111111?style=flat-square">
   <img alt="macOS 26+" src="https://img.shields.io/badge/macOS-26%2B-111111?style=flat-square&logo=apple&logoColor=white">
-  <img alt="Swift / AppKit" src="https://img.shields.io/badge/Swift-AppKit-111111?style=flat-square&logo=swift&logoColor=white">
+  <img alt="iOS 17+" src="https://img.shields.io/badge/iOS-17%2B-111111?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Swift" src="https://img.shields.io/badge/Swift-AppKit%20%26%20SwiftUI-111111?style=flat-square&logo=swift&logoColor=white">
   <img alt="依存なし" src="https://img.shields.io/badge/dependencies-none-111111?style=flat-square">
   <img alt="MIT ライセンス" src="https://img.shields.io/badge/license-MIT-111111?style=flat-square">
 </p>
 
 <p align="center">
-  <a href="#メモリを持つ音声入力">パーソナルメモリ</a> ·
-  <a href="#rustdesk-で-windows-に音声入力">リモートデスクトップ</a> ·
-  <a href="#スキンとインターフェース">スキン・UI</a> ·
+  <a href="#1--ai-モード出力優先の軽量エージェント">✦ AI モード</a> ·
+  <a href="#2-パーソナルメモリと自然言語の入力習慣">メモリ・習慣</a> ·
+  <a href="#3-プライバシー重視と統一モデル構成">モデル構成</a> ·
+  <a href="#4-iphone-版と-macos-の統一デザイン">iPhone &amp; macOS</a> ·
   <a href="#ai-エージェントに渡す">AI と使う</a> ·
-  <a href="#アーキテクチャ">構成</a> ·
-  <a href="#詳細メモと実測">技術メモ</a>
+  <a href="#アーキテクチャ">構成</a>
 </p>
 
 <br>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-en-dark.png">
-    <img src="design/readme/skins-showcase-en.png" width="880" alt="4種類のネイティブ macOS カプセルスキン：Antigravity、AI Glow、Frosted Glass、Minimal Flat">
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/ios-showcase-en-dark.png">
+    <img src="design/readme/ios-showcase-en.png" width="880" alt="NB Voice Input iPhone 版：音声ダッシュボード、ジェスチャー編集と ✦ AI モード、適応テーマ">
   </picture>
 </p>
 
-## メモリを持つ音声入力
-
-> これまでの音声入力は「単語」を覚えました。**0.4.0 は「あなたの話し方・仲間・最近の仕事」を覚えます。**
-
-音声入力の精度を上げるために、増え続ける辞書や置換ルールを手動で管理する必要はもうありません。**0.4.0 では思い切った引き算を行い**、設定画面から複雑な辞書管理 UI をすべて取り除き、ローカルのプレーンテキスト 1 ファイル [`memory.md`](docs/tune-with-agent.md) へ集約しました。
-
-| 観点 | 従来の辞書・置換表 | 0.4.0 パーソナルメモリ |
-|---|---|---|
-| **記録内容** | 孤立した単語と固定置換ルール | **よく呼ぶ人名と役割**・**話し方と場面のトーン**・**進行中の仕事と曖昧さ解消** |
-| **効き方** | 一律置換のため誤爆やエコーの原因になりやすい | 役割と文脈からスロット単位で判断（登録済みの人名だけを同スロット近音補正し、日常語は傷つけない） |
-| **更新方法** | 手動で追加・重複整理・古い語の削除 | ボタン一つで AI エージェントにプロンプトを渡し、使用履歴から `memory.md` を継続更新（再起動不要で即反映） |
-| **画面構成** | 入力欄・辞書テーブル・重複整理・提案リスト | 静かな **「メモリ（记忆）」** タブに 2 枚のカードだけ：現在のメモリ表示／編集と、エージェント更新 |
-
-- **両エンジンでプレフィックスキャッシュ対応**：ローカルの **Qwen3.5-4B** でも **DeepSeek Flash** でも、`memory.md` を固定 `system` プレフィックスへ配置して Prompt Cache を効かせ、遅延をほとんど増やしません。
-- **厳格な忠実度ガードレール**：メモリは文脈理解と曖昧さ解消のみに使い、話していない内容の創作・数字や否定語の改変は引き続き機械的にブロックします。
-
----
-
-## RustDesk で Windows に音声入力
-
-**マイクは Mac のまま。** RustDesk のクリップボード同期を有効にし、リモート先の入力欄にカーソルを置きます。いつものキーを押して話し、離すと入力できます。通常の音声入力には、Windows 側への NB のインストールもマイクの転送も不要です。
-
-**直したい箇所を選んで話す。** [Windows 用の選択範囲ヘルパー](windows-selection/README.md)を設定し、Windows で「我们明天下午三点开会。」（明日の会議は午後3時です）を選択します。キーを長押しして Mac に原文と「你想怎么改？」が表示されたら、「把三点改成五点」（3時を5時に変更）と話します。キーを離すと Mac に修正案が表示され、Windows の原文はそのまま残ります。
-
 <p align="center">
-  <img src="design/readme/rustdesk-voice-edit.png" width="418" alt="Mac のプレビュー画面。変更後の時刻を青で表示し、短押しまたは Return で確定、長押しで再編集できます。">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-en-dark.png">
+    <img src="design/readme/skins-showcase-en.png" width="880" alt="ネイティブ macOS スキン：光影琴譜、Little Ghost、Antigravity、AI Glow、Frosted Glass、Minimal Flat">
+  </picture>
 </p>
 
-さらに時間を変更するなら、**もう一度長押し**して、5時を6時に変更するよう伝えます。**キーを短く押すか、Return で確定**すると、Windows の選択範囲が置き換わります。ウィンドウ、選択範囲、本文が変わっていれば書き込みを中止します。
+---
 
-リモート編集には Windows 11 への SSH 接続と、編集可能な選択範囲を取得できる入力欄が必要です。現在は1行の修正案に対応しています。「正在听」と表示されている間は通常の音声入力です。
+## 1. ✦ AI モード：出力優先の軽量エージェント
+
+音声リライト機能が **✦ AI** へと進化しました。複雑なチャット画面ではなく、**カーソル位置へ完成テキストを届けること**に集中した軽量エージェントを、**macOS と iPhone で統一設計**しています。
+
+- **文脈に応じて自動で動作を切替** —
+  - **入力欄が空／未選択のとき**：iPhone では `✦ AI` を長押し、Mac ではホットキーを**ダブルタップ長押し**（0.45 秒以内）して質問・下書き・指示を話すと、結果をそのまま入力欄へ出力します。
+  - **入力中／選択テキストがあるとき**：現在の文章を文脈として推敲・要約・翻訳・複数候補生成（Mac は `D` で差分比較、`1–5` で候補選択、`←` で戻る、長押しで再編集）を行います。
+- **修正と同時にメモリ・習慣を学習** — 「妻の名前を直して覚えておいて」「家計メモは今後この形式で」と一度話すだけで、**現在の文章を修正しつつ**、パーソナルメモリや再利用可能な**入力習慣（シーンルール）**の提案を並列生成します。
+- **ハルシネーションを防ぐ誠実なツール境界** — 明示的な `available_tools` マニフェストに基づき、リアルタイム為替やアラーム設定など未搭載のツールが必要な依頼は推測で答えず正直に断り、頻度集計付きの**未搭載ツールログ**（`missing_tools.json`）へ記録します。
 
 ---
 
-## なぜ自作したのか
+## 2. パーソナルメモリと自然言語の入力習慣
 
-> これからの個人向けツールは、ワンクリックで入れる完成品ではなく、AI に渡せるリポジトリかもしれない。
+増え続ける辞書や置換表の代わりに、ローカルのプレーンテキスト 1 ファイル **`memory.md`** と自然言語の**入力習慣**を採用しています。
 
-- **プライバシー重視のセルフホスト** — 音声は SSH トンネル経由で LAN 内の GPU マシンへ送り、ローカル認識（`CapsWriter-Offline` + `Qwen3-ASR-1.7B`）と Q4 整形を実行。DeepSeek Flash 選択時もテキストのみ送信し、音声は外に出ません。
-- **入力までの待ち時間を短縮** — 適応テール短縮、先頭無音トリミング、128 窓 LRU エンコーダキャッシュ（長文で 100–345ms 短縮）、決定的な `temperature = 0.0`（一致率 100%）、きれいな短文の直出し高速パスを搭載。
-- **メモリ駆動のミニマル設計** — 手動の辞書管理をローカルの `memory.md` に置き換え、よく呼ぶ名前・話し方・最近の仕事を AI エージェントが継続更新。編集後は再起動なしで即反映されます。
-- **外部依存ゼロの純 Swift / AppKit** — メニューバー常駐、同心角丸・ベースライン揃え・臨界減衰モーションまで細部を磨き上げています。
+- **よく呼ぶ人名・話し方・最近の仕事を文脈理解** — 固定置換で日常語を壊すことなく、役割と文脈から高精度に曖昧さ解消。Prompt Cache により遅延増も最小限です。
+- **自然言語の入力習慣（0 ms 事前フィルタ）** — フォーム入力は不要。声で希望フォーマットを伝えるだけでルール化でき、通常の音声入力は 0 ms のローカルキーワード判定を通過するため、該当シーンだけ自動整形されます。
+- **Mac ↔ iPhone 双方向同期** — [`tools/ios_sync_server.py`](tools/ios_sync_server.py) 経由で両端末のメモリと学習フィードバックを同期します。
 
 ---
 
-## 選択した文章を音声で編集する
+## 3. プライバシー重視と統一モデル構成
 
-文章を選択して音声入力キーを長押しし、**「你想怎么改？」** と表示されたら、置き換える文章を話すか、「精简这段话」（短くまとめて）などと指示します。キーを離してプレビューを確認し、短押しまたは Return で確定します。長押しでさらに修正できます。何も話さずに離すと原文や直前の修正案が残ります。
+- **セルフホスト音声認識 &amp; Voice V2** — SSH トンネルや **Voice V2（WSS + Opus レジューム対応）**で LAN 内の GPU マシン（`CapsWriter-Offline` + `Qwen3-ASR-1.7B`）へ送信可能。GPU なしでも macOS 26 内蔵オフライン認識が使えます。
+- **整形と ✦ AI の統一クラウド設定** — 内蔵 **DeepSeek V4 Flash**（`deepseek-flash`）や任意の **OpenAI 互換 API** を 1 か所で設定し、ローカル **Qwen3.5-4B (Q4)** と自由に組み合わせ可能。音声自体はローカル／自前サーバーに留まります。
+- **両 OS 共通の決定論的ガードレール** — ホットワード反響リトライ、0 ms 文字置換パーサー（[`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift)）、機械的忠実度検証、128 窓 LRU エンコーダキャッシュ、決定的 `temperature = 0.0` デコードを搭載。
 
-「换个更文艺的词，给三个我挑」（もっと詩的な言葉を三つ提案して）と頼むこともできます。番号で候補を選び、プレビューを見てから確定します。D で原文と比較、← で一つ前の案に戻り、Esc でキャンセルできます。60 秒経つと原文を変更せずにプレビューを閉じます。
+---
 
-明示的な文字列の置換は Mac で処理します。モデルが必要な場合は、音声入力で Flash を選んでいても、選択範囲と音声指示を自前の Q4 サーバーに送ります。Mac 上のエディタで選択範囲が 24 文字以内の場合、語句の選択に役立つよう、同じ文の前後各 20 文字までを一緒に送ることがあります。
+## 4. iPhone 版と macOS の統一デザイン
 
-選択範囲は最大 1,500 文字、編集欄全体は UTF-16 で最大 32,768 コード単位です。フォーカス、選択範囲、原文が変わると編集を中止します。リモートデスクトップなどで **「正在听」** のままなら通常の音声入力です。「通用」の「语音编辑选区」をオフにすると、選択範囲に直接入力できます。
-
-## スキンとインターフェース
-
-常駐デスクトップコンパニオンの **Little Ghost（小幽灵）**（待機中は半透明で好きな隅にドラッグ固定・右クリックでメニュー表示、話すと入力カーソルの上へ弧を描いて移動し、入力完了時にテキスト先頭から末尾へ駆け抜けて緑の `✓` リップルを弾かせたあと元の位置へ帰還）に加え、**Antigravity**（音量に合わせてアーチ状の光が中央から左右に広がる）、**AI Glow**（Liquid Glass + 連続周回エッジ光）、**Frosted Glass**（実 `NSVisualEffectView` すりガラス + フレネル光沢縁）、**Minimal Flat**（1px 精密輪郭 + ライブ赤ドット）の 5 スキンを、サイドバー型のミニマルな設定画面でリアルタイムに切り替えられます。
+- **共通デフォルトスキン「光影琴譜（Light &amp; Voice Staff）」** — 120 Hz の 3 弦物理ウェーブフォーム。通常入力はサンセットゴールド、`✦ AI` と選択編集ではライラックブルー（雪青）＋四芒星へと切り替わり、モードを一目で判別できます。
+- **Mac の単一ホットキー操作 &amp; RustDesk リモート編集** — シングル長押しで音声入力（選択時は AI 編集）、ダブルタップ長押しで直接 `✦ AI`、3 回短押しで直前結果を再入力。常駐コンパニオン **Little Ghost（小幽灵）** や [Windows 選択範囲ヘルパー](windows-selection/README.md) 経由の RustDesk 編集も引き続き対応。
+- **iPhone ネイティブ体験の磨き込み** — 0 ms ホットスタンバイ録音、余白と視認性を高めた 46 pt キー、枠なしの極薄 AI フィードバックバー、声を出せない場面でも同じ高さで切り替えられる内蔵 **Rime 26 キー／9 キー／英語キーボード**、そして 9 種以上のカスタマイズ可能なジェスチャー魔法を搭載。
 
 <p align="center">
   <picture>
@@ -112,68 +98,65 @@
   </picture>
 </p>
 
-- **メニューバーがそのまま状態表示** — 録音中は赤、認識中は点滅、オフラインはグレー。最新履歴のクリックで再入力、過去項目はコピー。
-- **3 回短押しで即再入力** — 1 秒以内にホットキーを 3 回短押しすると、入力フォーカスを確認したうえで直前の結果を再入力。
-- **発話中の自動ダッキング** — 押下中に他アプリの再生音量を滑らかに下げ、離すと自然に戻します。
-
 > [!NOTE]
-> 実行時のデフォルト UI 文言や `docs/` の記録は中国語です（RustDesk の例は中国語の実際の画面です）。最新の AI コーディングツールならそのまま読んでローカライズできます。
+> 実行時のデフォルト UI 文言や `docs/` の記録は中国語です。最新の AI コーディングエージェントにリポジトリを渡せば、日本語を含む任意の言語へきれいにローカライズできます。
 
 ---
 
 ## AI エージェントに渡す
 
-そのまま clone しても私の環境（macOS 26 + LAN の Windows GPU マシン）向けなので動きません。Claude Code、Codex、Cursor などにリポジトリごと渡して自分の環境用を作らせてください：
+Claude Code、Codex、Cursor などにリポジトリごと渡して自分の環境用を作らせてください：
 
 ```text
-https://github.com/libin1528/nb-ime は個人環境向けに作られた macOS ネイティブ音声入力です
-（キーを押して話し、離すと入力）。まず clone して README.md と docs/setup-with-agent.md を読み、
-必要な確認を一度にまとめて質問してください。GPU マシンがない場合は macOS 26 標準のオフライン音声認識を選び、
-ビルド・設定・検証まで自動で進めて、権限許可やホットキー確認など手動が必要な部分だけ私に渡してください。
+https://github.com/libin1528/nb-ime は macOS & iPhone 対応のネイティブ音声入力 & 軽量 AI エージェントです。
+まず clone して README.md と docs/setup-with-agent.md を読み、必要な確認を一度にまとめて質問してください。
+GPU マシンがない場合は macOS 26 標準のオフライン音声認識を選び、ビルド・設定・検証まで自動で進めて、
+権限許可など手動が必要な部分だけ私に渡してください。
 ```
-
-> GPU マシン不要：macOS 26 内蔵のオフライン音声認識は日本語・英語・中国語などに対応しています。組み込み方は [`docs/setup-with-agent.md`](docs/setup-with-agent.md) にまとめてあります。
-
-### 読む順番（人間・AI 共通）
 
 | 入口 | 内容 |
 |---|---|
-| [`docs/setup-with-agent.md`](docs/setup-with-agent.md) | AI 向け構築ガイド：質問項目、構成選択、検証手順、ハマりどころ |
-| [`docs/`](docs/) | 各イテレーションの設計判断、A/B 実測データ、原因記録 |
-| [`client-mac/Sources/`](client-mac/Sources/) | 機能ごとに分かれた Swift / AppKit クライアント（依存ゼロ） |
-| [`server/`](server/) | セルフホスト認識・エンコーダキャッシュ・整形サーバー手順 |
+| [`docs/setup-with-agent.md`](docs/setup-with-agent.md) | AI 向け構築ガイド：構成選択、検証手順、ハマりどころ |
+| [`client-mac/Sources/`](client-mac/Sources/) | 機能ごとの純 Swift / AppKit macOS クライアント（依存ゼロ） |
+| [`client-ios/`](client-ios/) | ネイティブ iOS アプリ &amp; キーボード拡張（純 Foundation AI コア共有） |
+| [`server/`](server/) | セルフホスト認識・Voice V2 ゲートウェイ・エンコーダキャッシュ |
 
 ---
 
 ## アーキテクチャ
 
-Mac クライアントが録音・プレビュー・後処理ガード・フォーカス確認付きペーストを担当し、SSH トンネル経由で LAN 内 GPU マシンの認識・整形サーバーと通信します。
+Mac と iPhone クライアントが録音・光影琴譜 UI・ガードレール・軽量 AI エージェントプロトコルを担い、SSH トンネル／Voice V2 経由で自前の認識・整形サーバーやクラウドモデルと連携します。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="design/readme/arch-ja-dark.png">
-    <img src="design/readme/arch-ja.png" width="840" alt="Mac クライアントが SSH トンネル経由で LAN 内 GPU マシンの CapsWriter-Offline (Qwen3-ASR) と llama.cpp (Qwen3.5-4B) に接続">
+    <img src="design/readme/arch-ja.png" width="840" alt="クライアントが SSH トンネル経由で LAN 内 GPU マシンの CapsWriter-Offline (Qwen3-ASR) と llama.cpp (Qwen3.5-4B) に接続">
   </picture>
 </p>
 
 ---
 
-## 詳細メモと実測
+## 詳細メモとビルド
 
 <details>
 <summary><b>コードマップ・実測の知見・ビルド手順</b></summary>
 
 <br>
 
-詳細なモジュール一覧、実測ベンチマーク（`Qwen3-ASR temperature=0.0`、`AVAudioEngine` / `CGEventTap` / Windows `llama.cpp --no-mmap` の落とし穴）、およびデバッグ CLI は英語版 [README.md](README.md#deep-dives) または中国語版 [README.zh.md](README.zh.md#工程细节与踩坑记录) にまとめています。
+詳細なモジュール一覧（`NBAICore.swift`、`VoiceStaff.swift`、`NBAISystem.swift`、`NBVoiceGateway.swift` など）と実測ベンチマークは英語版 [README.md](README.md#deep-dives) または中国語版 [README.zh.md](README.zh.md#工程细节与踩坑记录) をご覧ください。
 
-**ソースからビルド（macOS 26 + Xcode Command Line Tools）**
+**macOS ビルド（macOS 26 + Xcode Command Line Tools）**
 
 ```bash
 cd client-mac && ./build.sh
 ```
 
-`~/Applications/NB 输入法.app` へインストールして起動します。再ビルド時にアクセシビリティ権限を維持したい場合は、`client-mac/sign-identity.local` にキーチェーンの開発証明書名を 1 行書いてください。
+**iPhone ビルド（iOS 17+ &amp; Xcode）**
+
+```bash
+python3 client-ios/generate_project.py
+open client-ios/NBIME.xcodeproj
+```
 
 </details>
 

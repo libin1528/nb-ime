@@ -5,8 +5,8 @@
 <h1 align="center">NB Voice Input</h1>
 
 <p align="center">
-  <b>Hold to speak. Release to write.</b><br>
-  A privacy-first native voice IME for <b>macOS &amp; iPhone</b> — powered by a personal memory that learns how you speak, composable local/cloud models, and gesture-driven mobile editing.
+  <b>Hold to speak. Release to write. Double-tap or tap ✦ AI to act.</b><br>
+  A privacy-first native voice IME &amp; lightweight AI Agent for <b>macOS &amp; iPhone</b> — unified by the <i>Light &amp; Voice Staff</i> visual language, living personal memory, natural-language input habits, and gesture-driven mobile editing.
 </p>
 
 <p align="center">
@@ -22,10 +22,11 @@
 </p>
 
 <p align="center">
-  <a href="#1-personal-memory-not-word-lists">Personal Memory</a> ·
-  <a href="#2-privacy-first--composable-models">Privacy &amp; Models</a> ·
-  <a href="#3-iphone-edition--gesture-spells">iPhone &amp; Spells</a> ·
-  <a href="#4-native-macos-craft--remote-windows">macOS &amp; Remote</a> ·
+  <a href="#1--ai-mode-output-first-lightweight-agent">✦ AI Mode</a> ·
+  <a href="#2-personal-memory--natural-language-habits">Memory &amp; Habits</a> ·
+  <a href="#3-privacy-first--unified-models">Privacy &amp; Models</a> ·
+  <a href="#4-iphone-edition-voice-staff--spells">iPhone Edition</a> ·
+  <a href="#5-native-macos-craft--remote-windows">macOS &amp; Remote</a> ·
   <a href="#build-yours-with-an-ai-agent">Use with AI</a> ·
   <a href="#architecture">Architecture</a>
 </p>
@@ -35,68 +36,81 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="design/readme/ios-showcase-en-dark.png">
-    <img src="design/readme/ios-showcase-en.png" width="880" alt="NB Voice Input for iPhone: Voice Dashboard & Playground, Gesture Spells & Push-to-Edit, and Azeroth Arcane adaptive theme">
+    <img src="design/readme/ios-showcase-en.png" width="880" alt="NB Voice Input for iPhone: Voice Dashboard & Playground, Gesture Spells & AI Mode, and adaptive themes">
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="design/readme/skins-showcase-en-dark.png">
-    <img src="design/readme/skins-showcase-en.png" width="880" alt="Native macOS skins: Antigravity, AI Glow, Frosted Glass, and Minimal Flat">
+    <img src="design/readme/skins-showcase-en.png" width="880" alt="Native macOS skins alongside Light & Voice Staff and Little Ghost">
   </picture>
 </p>
 
 ---
 
-## 1. Personal Memory, Not Word Lists
+## 1. ✦ AI Mode: Output-First Lightweight Agent
 
-Most voice IMEs ask you to babysit endless hotword tables and brittle find-and-replace rules. **NB replaces all of them with one living, plain-text file on your machine: `memory.md`.**
+Voice editing has evolved into **✦ AI** — not a cluttered chat window, but a lightweight, output-first Agent built to put finished text directly at your cursor across both **macOS** and **iPhone**.
+
+- **One Gesture, Context-Aware Action** —
+  - **Empty input / no selection**: Hold `✦ AI` on iPhone or **double-tap-hold** your hotkey on Mac to ask questions, draft copy, or run commands — the result drops straight into your input box with a minimal borderless feedback strip.
+  - **Existing input / selected text**: Hold `✦ AI` (iPhone) or single-tap-hold on selected text (Mac) to rewrite, tighten, translate, or request multiple candidates (`1–5` choices, `D` diff toggle, `←` step back, long-press refine).
+- **Parallel Fix + Memory & Habit Extraction** — Tell AI *"fix my wife's name and remember it"* or *"format expense entries like this from now on"*. In a single pass, it corrects your current text **and** proposes a memory entry, hotword, or reusable formatting habit (with voice homophone spelling hints so characters are never misheard).
+- **Honest Tool Boundaries (Zero Hallucination)** — Guided by an explicit `available_tools` manifest, AI refuses tasks that require live tools it doesn't have yet (such as real-time exchange rates, setting alarms, or web lookups) instead of guessing — and automatically logs each unmet request into a frequency-ranked **Missing Tools Log** (`missing_tools.json`) to prioritize future capabilities.
+- **Cross-Platform Unified Core** — Both macOS and iPhone run the same system prompt, composite JSON protocol (`candidates` + `proposal` + `missing_tool`), and visual language: warm **sunset gold** for dictation, shifting to **lilac-blue + four-point star** for AI mode and selection rewrites.
+
+---
+
+## 2. Personal Memory & Natural-Language Habits
+
+Most voice IMEs ask you to babysit endless hotword tables and brittle find-and-replace rules. **NB replaces them with one living, plain-text `memory.md` plus natural-language Input Habits.**
 
 - **Remembers people, tone, and active work** — Instead of blind string substitution, the model understands who you collaborate with and what you are building, disambiguating names in context without corrupting ordinary words.
-- **Mac ↔ iPhone two-way learning loop** — Every confirmed *edit → send* cycle on iPhone queues a lightweight learning signal, surfaces one-tap suggestions in the **Memory** tab, and syncs back to your Mac via [`tools/ios_sync_server.py`](tools/ios_sync_server.py) so both devices evolve together.
-- **Agent-maintained, zero maintenance** — Copy your local usage prompt to your AI agent whenever you like; it refines `memory.md` and hot-reloads on the very next utterance.
-- **Zero latency tax** — `memory.md` sits in the fixed `system` prefix to hit prompt caching on both local Q4 and cloud Flash engines.
+- **Natural-Language Input Habits (Scene Rules)** — Skip complex rule forms: hold to speak how you want a category formatted (e.g., expense logging, meeting takeaways, bilingual replies). A **0 ms local keyword pre-filter** checks every dictation — normal sentences pay zero extra latency, while matching scenes auto-format to your habit.
+- **Mac ↔ iPhone Two-Way Learning Loop** — Confirmed edits and AI proposals surface in the **Memory** tab and sync back to your Mac via [`tools/ios_sync_server.py`](tools/ios_sync_server.py) so both devices evolve together.
+- **Zero Latency Tax** — `memory.md` sits in the fixed `system` prefix to hit prompt caching on both local Q4 and cloud Flash engines.
 
-| | Traditional word lists | NB Personal Memory |
+| | Traditional word lists | NB Memory & Input Habits |
 |---|---|---|
-| **Knowledge model** | Isolated tokens & global string rules | People & roles, speaking habits, active project context |
-| **Maintenance** | Manual entry, dedupe, pruning | Confirmed-edit auto-suggestions + one-click AI agent review |
+| **Knowledge model** | Isolated tokens & global string rules | People & roles, speaking habits, active project context, scene formatting rules |
+| **Maintenance** | Manual entry, dedupe, pruning | Parallel AI extraction + hold-to-speak natural-language editing |
 | **Safety** | Blind global replacement risks false positives | Slot-level allowlist + mechanical fidelity guardrails |
 
 ---
 
-## 2. Privacy-First & Composable Models
+## 3. Privacy-First & Unified Models
 
-**Your voice stays yours — and you choose every layer of the stack.**
+**Your voice stays yours — and every cloud & local layer is cleanly unified.**
 
-- **Self-hosted speech recognition** — Paired iPhones and Macs can stream audio over SSH to your own GPU box (`CapsWriter-Offline` + `Qwen3-ASR-1.7B`), or run completely offline with macOS 26's built-in on-device speech recognition.
-- **Freely composable polishing** — Mix and match local **Qwen3.5-4B (Q4)** and cloud **DeepSeek Flash** with a single tap on either Mac or iPhone. Flash receives text and relevant context. Audio stays on your own infrastructure. Clean short sentences can skip the model.
-- **Shared deterministic guardrails** — Both macOS and iPhone run the same 11 pure-Foundation Swift guardrails: hotword-echo retry, literal 0 ms voice-edit parsing ([`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift)), and mechanical post-polish verification that rejects hallucinated insertions, dropped negations, or altered numbers.
-- **Built for sub-second feel** — Adaptive VAD tail trimming, leading-silence crop, a 128-window LRU mel encoder cache (saving 100–345 ms on longer utterances), and deterministic `temperature = 0.0` decoding.
+- **Self-hosted speech recognition** — Paired iPhones and Macs stream audio over encrypted SSH / **Voice V2 (WSS + Opus with resume)** to your own GPU box (`CapsWriter-Offline` + `Qwen3-ASR-1.7B`), or run completely offline with macOS 26's built-in on-device speech recognition.
+- **Unified Cloud Model Interface** — Dictation polishing and `✦ AI` share a single cloud configuration: built-in **DeepSeek V4 Flash** (`deepseek-flash`) or any **OpenAI-compatible API**, freely paired with local **Qwen3.5-4B (Q4)**. Audio stays on your own infrastructure; clean short sentences can skip the model.
+- **Shared Deterministic Guardrails** — macOS and iPhone share the same pure-Foundation Swift guardrails: hotword-echo retry, literal 0 ms voice-edit parsing ([`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift)), and mechanical post-polish verification that rejects hallucinated insertions, dropped negations, or altered numbers.
+- **Built for Sub-Second Feel** — Adaptive VAD tail trimming, leading-silence crop, a 128-window LRU mel encoder cache (saving 100–345 ms on longer utterances), and deterministic `temperature = 0.0` decoding.
 
 ---
 
-## 3. iPhone Edition & Gesture Spells
+## 4. iPhone Edition: Voice Staff & Spells
 
-A zero-app-switching native iOS keyboard extension ([`client-ios/`](client-ios/)) built to feel as fast and playful as desktop dictation.
+A zero-app-switching native iOS keyboard extension ([`client-ios/`](client-ios/)) refined for mobile ergonomics, airiness, and speed.
 
+- **Light & Voice Staff Default Skin** — A calm 120 Hz 3-string physics voice staff with zero idle halo clutter, spacious 46 pt keys, sunset-gold strings for dictation, and lilac-blue strings for `✦ AI` — plus a borderless top-bar AI feedback strip with zero layout shift.
 - **0 ms In-Keyboard Direct Capture** — A warm-standby audio bridge pre-warms the mic when the keyboard opens and keeps a 120 ms ring pre-roll buffer. Press anywhere on the canvas and speak immediately without jumping to a host app.
-- **Touch-Coupled Iridescent Halo** — No floating mic button. The Antigravity spectral aura blooms directly beneath your thumb and drops to 0 FPS when idle.
-- **Selection-Free Full-Box Voice Edit** — Hold **Edit** and say *"make it more concise"* or *"change 3 pm to 5 pm"* — no fiddly mobile text selection needed. Literal edits execute locally in 0 ms; stylistic rewrites route to the LLM with one-swipe undo.
-- **9 Customizable Gesture Spells** — Draw directly on the idle canvas with trend-tinted luminous trails that shift color as your stroke forms:
+- **Built-in Rime Companion Typing Keyboard** — Switch effortlessly to an integrated 26-key Pinyin, T9, or English keyboard at the exact same canvas height whenever talking out loud isn't convenient.
+- **Customizable Gesture Spells** — Draw directly on the idle canvas with trend-tinted luminous trails:
   - **Swipes**: `←` Clear All · `→` Undo / Restore · `↑` Send · `↓` Paste Text
-  - **Shapes**: `↵` Mirror-L Soft Newline · `∟` Forward-L Copy All · `○` Circle · `△` Up Triangle · `▽` Down Triangle
-  - Every cast unleashes a directional stardust wave — and an endearing **"wand fizzle"** puff of smoke and sparks when a spell misses or has no target. Rebind any gesture in **Settings → Gestures & Spells**.
-- **Skin Center & *Azeroth Arcane*** — Switch between the minimalist iridescent canvas and a World of Warcraft-inspired **Azeroth Arcane** theme with forged bevel keycaps, GPU `CAEmitterLayer` rising magic particles, and automatic Light (*Stormwind Parchment*) / Dark (*Dalaran Starlight*) adaptation.
+  - **Shapes**: `↵` Mirror-L Soft Newline · `∟` Forward-L Copy All · `○` Circle · `△` Up Triangle · `▽` Down Triangle (plus customizable text snippets & actions in **Settings → Gestures & Spells**).
+- **Theme Center** — Switch between **Light & Voice Staff**, **Azeroth Arcane** (forged bevel keycaps + GPU `CAEmitterLayer` magic particles), and **Rose Dragon**, all adapting automatically to Light and Dark Mode.
 
 ---
 
-## 4. Native macOS Craft & Remote Windows
+## 5. Native macOS Craft & Remote Windows
 
-Pure Swift & AppKit with zero third-party dependencies, tuned down to concentric corner radii, optical baselines, and critically damped motion.
+Pure Swift & AppKit with zero third-party dependencies, tuned down to concentric corner radii, optical baselines, and 120 Hz physics motion.
 
-- **Five Native Skins & Little Ghost** — Including **Little Ghost**, a persistent desktop companion that rests translucent in any corner, flies above your caret on key-down, expresses every state purely through motion, dashes across words as they land, and pops a mint-green `✓` ripple before gliding home.
-- **Select-to-Edit by Voice** — Select text in any Mac app, hold your shortcut, and speak the change. Preview diffs inline, press `D` to compare, `←` to step back, or hold again to refine before confirming.
+- **One Hotkey, Two Modes** — Single-tap-hold to dictate (or AI-edit selected text); **double-tap-hold** within 0.45 s to open `✦ AI` mode directly anywhere; triple short-tap to repeat your last result.
+- **Light & Voice Staff, Little Ghost & Classic Skins** — Defaults to the unified **Light & Voice Staff** floating capsule (sunset gold for voice, lilac-blue + four-point star for AI & selection edits), alongside **Little Ghost** (a persistent caret-chasing desktop companion), **Antigravity**, **AI Glow**, **Frosted Glass**, and **Minimal Flat**.
+- **Inline Selection Preview & Multi-Choice AI** — Select text in any Mac app, hold your shortcut, and speak the change. Preview diffs inline in the unified lilac-blue frosted panel, press `D` to compare, `1–5` to pick a candidate, `←` to step back, or hold again to refine before confirming.
 - **Remote Windows over RustDesk** — Keep your microphone on Mac while dictating into a remote Windows 11 field. Pair the optional [Windows selection helper](windows-selection/README.md) to preview and confirm voice edits on remote selections too.
 
 <p align="center">
@@ -126,26 +140,27 @@ Clone and hand this repo to Claude Code, Codex, or Cursor:
 
 ```text
 https://github.com/libin1528/nb-ime is a native macOS & iPhone voice input method
-with personal memory, composable local/cloud models, and mobile gesture spells.
-Clone it, read README.md and docs/setup-with-agent.md first, ask me everything you
-need in one go, then pick the simplest path for my machine (use macOS 26's built-in
-offline speech recognition if I don't have a GPU box). Build, configure, and verify
-each step yourself — only hand me manual steps like granting permissions.
+and lightweight AI agent with personal memory, natural-language input habits,
+unified local/cloud models, and mobile gesture spells. Clone it, read README.md
+and docs/setup-with-agent.md first, ask me everything you need in one go, then pick
+the simplest path for my machine (use macOS 26's built-in offline speech recognition
+if I don't have a GPU box). Build, configure, and verify each step yourself — only
+hand me manual steps like granting permissions.
 ```
 
 | Start here | What you'll find |
 |---|---|
 | [`docs/setup-with-agent.md`](docs/setup-with-agent.md) | Agent setup playbook: backend choices, verification steps, pitfalls |
 | [`client-mac/Sources/`](client-mac/Sources/) | Feature-per-file Swift / AppKit macOS client (zero dependencies) |
-| [`client-ios/`](client-ios/) | Native iOS app & keyboard extension sharing 11 pure-Foundation guardrails |
+| [`client-ios/`](client-ios/) | Native iOS app & keyboard extension sharing pure-Foundation AI & guardrail cores |
 | [`tools/ios_sync_server.py`](tools/ios_sync_server.py) | Zero-dependency LAN two-way sync bridge for `memory.md` & edit feedback |
-| [`server/`](server/) | Self-hosted ASR, 128-window encoder cache, and local LLM polishing scripts |
+| [`server/`](server/) | Self-hosted ASR, Voice V2 WSS+Opus gateway, 128-window encoder cache & LLM proxy |
 
 ---
 
 ## Architecture
 
-Mac and iPhone clients handle audio capture, floating/keyboard UX, deterministic guardrails, and personal memory, connecting over LAN / SSH tunnel to optional self-hosted ASR and LLM polishing services.
+Mac and iPhone clients handle audio capture, Light & Voice Staff HUD / keyboard UX, deterministic guardrails, personal memory, and the lightweight AI Agent protocol — connecting over LAN / SSH tunnel (or Voice V2 WSS) to optional self-hosted ASR and local/cloud LLM endpoints.
 
 <p align="center">
   <picture>
@@ -165,11 +180,12 @@ Mac and iPhone clients handle audio capture, floating/keyboard UX, deterministic
 
 | Area | Files | Highlights |
 |---|---|---|
-| iPhone keyboard & spells | [`KeyboardViewController.swift`](client-ios/NBKeyboard/KeyboardViewController.swift) · [`GestureSpell.swift`](client-ios/Shared/GestureSpell.swift) · [`KeyboardSkin.swift`](client-ios/Shared/KeyboardSkin.swift) · [`NBLearningStore.swift`](client-ios/Shared/NBLearningStore.swift) | 0 ms warm-standby `WKWebView` audio capture, 9 geometric gesture spells + "wand fizzle", GPU `CAEmitterLayer` *Azeroth Arcane* skin, and confirmed-edit learning queue |
-| macOS HUD & skins | [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) · [`AppearancePane.swift`](client-mac/Sources/AppearancePane.swift) | Five native skins including 60 FPS Bézier caret-chasing **Little Ghost**, `NSGlassEffectView`, layered `NSVisualEffectView`, voice-reactive halo, and 1px hairline |
-| Global hotkeys & audio | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) · [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | `CGEventTap` keyboard & mouse triggers, plug/unplug mic recovery, adaptive tail trimming, 150 ms pre-roll crop, and +12 dB soft-limiting AGC |
+| Unified AI Agent core | [`NBAICore.swift`](client-mac/Sources/NBAICore.swift) · [`AIAssistant.swift`](client-mac/Sources/AIAssistant.swift) · [`NBAISystem.swift`](client-ios/Shared/NBAISystem.swift) · [`CustomLLM.swift`](client-mac/Sources/CustomLLM.swift) | Cross-platform output-first AI prompt & composite JSON protocol (`candidates` + `proposal` + `missing_tool`), homophone spelling hints, 0 ms scene-rule matcher, anti-hallucination missing-tool logger, and unified OpenAI-compatible / DeepSeek V4 Flash routing |
+| iPhone keyboard, AI & typing | [`KeyboardViewController.swift`](client-ios/Keyboard/KeyboardViewController.swift) · [`NBAIPanelView.swift`](client-ios/Keyboard/NBAIPanelView.swift) · [`NBHabitStrategyView.swift`](client-ios/App/NBHabitStrategyView.swift) · [`NBTypingKeyboardView.swift`](client-ios/Keyboard/NBTypingKeyboardView.swift) · [`GestureSpell.swift`](client-ios/Shared/GestureSpell.swift) | 0 ms warm-standby `WKWebView` audio capture, Light & Voice Staff canvas, borderless AI feedback strip, hold-to-speak habit editor, integrated Rime 26-key/T9 typing keyboard, and 9+ geometric gesture spells |
+| macOS HUD, skins & selection | [`VoiceStaff.swift`](client-mac/Sources/VoiceStaff.swift) · [`CapsuleSkin.swift`](client-mac/Sources/CapsuleSkin.swift) · [`Capsule.swift`](client-mac/Sources/Capsule.swift) · [`SelectionPreview.swift`](client-mac/Sources/SelectionPreview.swift) · [`SelectionSession.swift`](client-mac/Sources/SelectionSession.swift) · [`GhostCompanion.swift`](client-mac/Sources/GhostCompanion.swift) | 120 Hz 3-string physics **Light & Voice Staff** default skin (gold voice / lilac-blue AI), unified lilac-blue selection diff & multi-choice overlay, 60 FPS Bézier **Little Ghost**, and `NSGlassEffectView` |
+| Global hotkeys & audio | [`Hotkey.swift`](client-mac/Sources/Hotkey.swift) · [`ShortTapRepeat.swift`](client-mac/Sources/ShortTapRepeat.swift) · [`Audio.swift`](client-mac/Sources/Audio.swift) · [`AdaptiveTail.swift`](client-mac/Sources/AdaptiveTail.swift) · [`AudioPreprocess.swift`](client-mac/Sources/AudioPreprocess.swift) | Single-tap-hold dictation, double-tap-hold direct AI mode, triple short-tap repeat, `CGEventTap` keyboard/mouse triggers, plug/unplug mic recovery, and +12 dB soft-limiting AGC |
 | Memory & guardrails | [`MemoryStore.swift`](client-mac/Sources/MemoryStore.swift) · [`VoiceEditCommand.swift`](client-mac/Sources/VoiceEditCommand.swift) · [`Polish.swift`](client-mac/Sources/Polish.swift) · [`PolishFidelity.swift`](client-mac/Sources/PolishFidelity.swift) · [`HotwordEcho.swift`](client-mac/Sources/HotwordEcho.swift) | Hot-reloading `memory.md`, cross-platform literal voice-edit parser, prefix-cached polishing, slot-level allowlist, and mechanical fidelity checks |
-| Streaming & delivery | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`encoder_cache.py`](server/encoder_cache.py) · [`NativeTextDelivery.swift`](client-mac/Sources/NativeTextDelivery.swift) | Single-upload preview/final audio sharing, 128-window LRU mel cache, and clipboard-preserving focus-verified text delivery |
+| Streaming, Voice V2 & delivery | [`AppController.swift`](client-mac/Sources/AppController.swift) · [`NBVoiceGateway.swift`](client-ios/Shared/NBVoiceGateway.swift) · [`gateway.py`](server/voice_v2/gateway.py) · [`encoder_cache.py`](server/encoder_cache.py) · [`NativeTextDelivery.swift`](client-mac/Sources/NativeTextDelivery.swift) | Voice V2 WSS + Opus transport with resume, single-upload preview/final sharing, 128-window LRU mel cache, and clipboard-preserving focus-verified text delivery |
 
 </details>
 
@@ -207,11 +223,11 @@ python3 client-ios/generate_project.py
 open client-ios/NBIME.xcodeproj
 ```
 
-Select your Apple Development Team, configure the shared App Group for both targets and install to a connected iPhone. [Pair the phone for SSH](client-ios/REMOTE.md) to use dictation, polishing and editing away from the office. For two-way memory sync, switch to direct mode on a trusted LAN and start `python3 tools/ios_sync_server.py --port 16119` on your Mac.
+Select your Apple Development Team, configure the shared App Group for both targets and install to a connected iPhone. [Pair the phone for SSH](client-ios/REMOTE.md) to use dictation, polishing and AI mode away from the office. For two-way memory sync, switch to direct mode on a trusted LAN and start `python3 tools/ios_sync_server.py --port 16119` on your Mac.
 
-**Server (optional LAN GPU box)** — see [`server/README.md`](server/README.md) for `CapsWriter-Offline`, `Qwen3-ASR`, and `llama-server` setup.
+**Server (optional LAN GPU box)** — see [`server/README.md`](server/README.md) for `CapsWriter-Offline`, `Qwen3-ASR`, Voice V2 gateway, and `llama-server` setup.
 
-**Local data** — Stored locally under `~/Library/Application Support/NBIME/` (`memory.md`, `config.json`, `history.json`, `recordings/`, `edits/edits.jsonl`) and `~/Library/Logs/NBIME.log`.
+**Local data** — Stored locally under `~/Library/Application Support/NBIME/` (`memory.md`, `config.json`, `missing_tools.json`, `history.json`, `recordings/`, `edits/edits.jsonl`) and `~/Library/Logs/NBIME.log`.
 
 ```bash
 NBIME --mic-test --rounds 20                   # Mic frame & sleep/wake recovery test
