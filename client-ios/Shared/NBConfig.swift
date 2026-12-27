@@ -24,6 +24,9 @@ enum NBSharedStore {
     static var historyURL: URL { containerURL.appendingPathComponent("history.json") }
     static var editFeedbackURL: URL { containerURL.appendingPathComponent("edit_feedback.json") }
     static var ignoredSuggestionsURL: URL { containerURL.appendingPathComponent("ignored_suggestions.json") }
+    static var sceneRulesURL: URL { containerURL.appendingPathComponent("scene_rules.json") }
+    static var missingToolsURL: URL { containerURL.appendingPathComponent("missing_tools.json") }
+    static var aiSecretURL: URL { containerURL.appendingPathComponent("ai_secret.bin") }
 
     static func ensureDirectory() {
         try? FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
@@ -37,21 +40,21 @@ enum NBPolishProvider: String, CaseIterable, Codable {
     var title: String {
         switch self {
         case .local: return "本地 Q4"
-        case .flash: return "云端 Flash"
+        case .flash: return "云端模型"
         }
     }
 
     var shortTag: String {
         switch self {
         case .local: return "Q4"
-        case .flash: return "Flash"
+        case .flash: return "云端"
         }
     }
 
     var summary: String {
         switch self {
         case .local: return "显卡机本地 Q4 离线润色（录音与文本由自建服务处理）"
-        case .flash: return "经 ITX 调用云端 DeepSeek Flash（仅发文本，录音留本地）"
+        case .flash: return "润色与 AI 助手统一绑定云端模型配置（默认内置 DeepSeek V4 Flash）"
         }
     }
 }
@@ -523,6 +526,31 @@ enum NBGestureAction: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+/// AI 助手调用通道（支持直连 OpenAI 兼容 API 与 ITX 服务端 DeepSeek V3 转发双通道）
+enum NBAIProviderMode: String, CaseIterable, Codable, Identifiable {
+    case auto
+    case direct
+    case serverProxy
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "自动"
+        case .direct: return "自定义 API"
+        case .serverProxy: return "内置 Flash"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .auto: return "默认开箱即用项目内置 DeepSeek V4 Flash；填写自定义 API Key 后自动切到你的模型"
+        case .direct: return "直连任意 OpenAI 兼容模型接口（DeepSeek / OpenAI / Gemini 等）"
+        case .serverProxy: return "始终使用项目内置的 DeepSeek V4 Flash 接口（免配 Key）"
+        }
+    }
+}
+
 /// 与桌面端 config.json 保持一致的配置字段。
 struct NBConfig: Codable, Equatable {
     var serverHost: String = "192.168.2.147"
@@ -580,6 +608,16 @@ struct NBConfig: Codable, Equatable {
     var typingHapticStrength: NBHapticStrength? = nil
     /// 剪贴板主动提醒胶囊
     var typingClipboardPrompt: Bool? = nil
+    /// AI 助手调用通道（默认自动：有直连 Key 优先直连，否则走 ITX DeepSeek V3 转发）
+    var aiProviderMode: NBAIProviderMode? = nil
+    /// 直连模式下的 OpenAI 兼容 Base URL（默认 DeepSeek 官方接口）
+    var aiBaseURL: String? = nil
+    /// 直连模式下的模型名（默认 deepseek-flash / DeepSeek V4 Flash，支持任意 OpenAI 兼容模型）
+    var aiModel: String? = nil
+    /// 是否将剪贴板内容作为 AI 参考上下文
+    var aiIncludeClipboard: Bool? = nil
+    /// 普通听写时是否自动检测并应用已保存的场景输入规则
+    var aiSceneRulesEnabled: Bool? = nil
 
     var activeTypingLayout: NBTypingLayout {
         get { lastTypingLayout ?? .qwertyZh }
@@ -649,6 +687,43 @@ struct NBConfig: Codable, Equatable {
     var activeTypingClipboardPrompt: Bool {
         get { typingClipboardPrompt ?? true }
         set { typingClipboardPrompt = newValue }
+    }
+
+    var activeAIProviderMode: NBAIProviderMode {
+        get { aiProviderMode ?? .auto }
+        set { aiProviderMode = newValue }
+    }
+
+    var activeAIBaseURL: String {
+        get {
+            let raw = (aiBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? "https://api.deepseek.com/v1" : raw
+        }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            aiBaseURL = trimmed.isEmpty ? nil : trimmed
+        }
+    }
+
+    var activeAIModel: String {
+        get {
+            let raw = (aiModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? "deepseek-flash" : raw
+        }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            aiModel = trimmed.isEmpty ? nil : trimmed
+        }
+    }
+
+    var activeAIIncludeClipboard: Bool {
+        get { aiIncludeClipboard ?? true }
+        set { aiIncludeClipboard = newValue }
+    }
+
+    var activeAISceneRulesEnabled: Bool {
+        get { aiSceneRulesEnabled ?? true }
+        set { aiSceneRulesEnabled = newValue }
     }
 
     var activeSkin: NBKeyboardSkin {
@@ -727,6 +802,23 @@ struct NBConfig: Codable, Equatable {
             return URL(string: host.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + path)
         }
         return URL(string: "http://\(host):\(port)\(path)")
+    }
+
+    /// 服务端 DeepSeek V4 Flash AI 转发地址（复用已放行的 /nb/v2/flash 与 /nb/polish/flash 通道，V2 公网与 SSH/局域网开箱即通）
+    func aiProxyURL(status: Bool = false) -> URL? {
+        let path = status ? "/nb/polish/flash/status" : "/nb/polish/flash"
+        if usesGateway {
+            return gatewayURL(status ? "flash/status" : "flash")
+        }
+        if usesSSH {
+            return NBRemote.shared.url(6018, path: path)
+        }
+        let host = serverHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { return nil }
+        if host.hasPrefix("http://") || host.hasPrefix("https://") {
+            return URL(string: host.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + path)
+        }
+        return URL(string: "http://\(host):\(transcribePort)\(path)")
     }
 
     var syncProfileURL: URL? {
@@ -853,6 +945,21 @@ enum NBHotwordsStore {
     static func contextString() -> String {
         hotwords().joined(separator: "，")
     }
+
+    /// 将 AI 确认沉淀的人名/专名自动补充进热词表（去重），从 ASR 识别源头提高命中率。
+    static func addIfMissing(_ words: [String]) {
+        let existing = Set(hotwords().map { $0.lowercased() })
+        let additions = words
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count >= 2 && $0.count <= 16 && !existing.contains($0.lowercased()) }
+        guard !additions.isEmpty else { return }
+        var raw = loadRaw()
+        if !raw.isEmpty && !raw.hasSuffix("\n") { raw += "\n" }
+        for w in additions {
+            raw += w + "\n"
+        }
+        saveRaw(raw)
+    }
 }
 
 // MARK: - 个人记忆存储（复用桌面端 MemoryStore 规则与人名抽取）
@@ -894,19 +1001,43 @@ enum NBMemoryStore {
         return String(joined.prefix(maxChars)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 从「人名 / 角色」小节提取登记的标准名称，供 PolishFidelity 放行同槽位近音纠错。
+    /// 从「人名 / 角色」小节提取登记的标准名称，供 PolishFidelity 放行同槽位近音纠错（纯后台护栏，不展示在 UI）。
     static func entityNames(from memory: String) -> [String] {
         var inPeople = false
         var seen = Set<String>()
         var out: [String] = []
+        let quotedRegex = try? NSRegularExpression(pattern: #"「([^」]{1,12})」"#)
+        // 切掉「不要写成 / 易误识别为 / 容易听错成 / 不是」等反例片段，避免把错字放进白名单
+        let negativeTailRegex = try? NSRegularExpression(
+            pattern: #"[，,（(\s]*(?:不要写成|别写成|不要写|易误识别为|容易误识别为|容易听错成|容易写成|常听错为|不是)[\s\S]*$"#
+        )
         for rawLine in memory.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#") {
                 inPeople = line.contains("人名") || line.contains("人物") || line.contains("角色")
                 continue
             }
+            let positivePart: String
+            if let neg = negativeTailRegex {
+                positivePart = neg.stringByReplacingMatches(
+                    in: line,
+                    range: NSRange(location: 0, length: (line as NSString).length),
+                    withTemplate: ""
+                )
+            } else {
+                positivePart = line
+            }
+            if let regex = quotedRegex {
+                let ns = positivePart as NSString
+                for m in regex.matches(in: positivePart, range: NSRange(location: 0, length: ns.length)) {
+                    let token = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if token.count >= 1, seen.insert(token.lowercased()).inserted {
+                        out.append(token)
+                    }
+                }
+            }
             guard inPeople else { continue }
-            var body = line
+            var body = positivePart
             if body.hasPrefix("- ") || body.hasPrefix("* ") { body.removeFirst(2) }
             if let colon = body.firstIndex(where: { $0 == "：" || $0 == ":" }) {
                 body = String(body[..<colon])
@@ -919,6 +1050,24 @@ enum NBMemoryStore {
             }
         }
         return out
+    }
+
+    /// 将 AI 提炼的记忆条目追加保存，并确保落在受保真护栏识别的标题下。
+    static func appendEntry(_ rawEntry: String) {
+        let trimmed = rawEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let normalized = (trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ")) ? trimmed : "- \(trimmed)"
+        var current = loadRaw()
+        if current.contains(normalized) { return }
+        if !current.contains("# 常用人名与习惯") && !current.contains("人名") {
+            if !current.isEmpty && !current.hasSuffix("\n") { current += "\n" }
+            if !current.isEmpty { current += "\n" }
+            current += "# 常用人名与习惯\n"
+        } else if !current.isEmpty && !current.hasSuffix("\n") {
+            current += "\n"
+        }
+        current += normalized + "\n"
+        saveRaw(current)
     }
 }
 

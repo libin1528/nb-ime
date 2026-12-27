@@ -65,6 +65,7 @@ final class NBMurlocView: UIView {
     private var pendingFloor: DispatchWorkItem?
     private var awake = false
     private var cheering = false
+    private var idleLoopsRemaining = 1
     private var swipe: Range<Int>?
     private var active: Bool { awake && window != nil }
     private var reduced: Bool { UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled }
@@ -190,6 +191,7 @@ final class NBMurlocView: UIView {
     @objc private func refresh() {
         invalidate()
         cheering = false
+        idleLoopsRemaining = 1
         guard active else {
             pendingFloor?.cancel()
             pendingFloor = nil
@@ -214,6 +216,7 @@ final class NBMurlocView: UIView {
               let frames = MurlocArt.swipeFrames(for: gesture) else { return }
         invalidate()
         cheering = false
+        idleLoopsRemaining = 1
         swipe = frames
         if reduced {
             // A single directional pose, with no bounce or looping.
@@ -234,6 +237,7 @@ final class NBMurlocView: UIView {
         let finishing = mood == .thinking && newMood == .resting
         mood = newMood
         cheering = completed && mood == .resting
+        idleLoopsRemaining = 1
         // A fast recognition result may arrive halfway through the blink. Finish the
         // frames already in flight. Text delivery never waits for the animation.
         if finishing && active && !reduced { return }
@@ -323,7 +327,10 @@ final class NBMurlocView: UIView {
             pose = frame
             guard !reduced, let next = nextFrame() else { return }
             if frame == 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + .random(in: 1.8...4.6)) { [weak self] in
+                // 待机静置播放 1 轮后进入省电静帧，避免持续在后台 20 FPS 解码 JPEG
+                guard idleLoopsRemaining > 0 else { return }
+                idleLoopsRemaining -= 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + .random(in: 1.8...4.2)) { [weak self] in
                     guard let self, ticket == self.generation, self.active else { return }
                     self.display(next)
                 }
@@ -344,8 +351,10 @@ final class NBMurlocView: UIView {
                 self.pose = frame
                 guard !self.reduced, let next = self.nextFrame() else { return }
                 if frame == 0 {
-                    // Don't keep a decoded buffer during the long idle pause.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + .random(in: 1.8...4.6)) { [weak self] in
+                    // Don't keep a decoded buffer during the long idle pause, and stop after 1 idle cycle for battery.
+                    guard self.idleLoopsRemaining > 0 else { return }
+                    self.idleLoopsRemaining -= 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .random(in: 1.8...4.2)) { [weak self] in
                         guard let self, ticket == self.generation, self.active else { return }
                         self.display(next)
                     }

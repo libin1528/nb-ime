@@ -6,6 +6,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     private var session: URLSession!
     private var task: URLSessionWebSocketTask?
     private var pingTimer: Timer?
+    private var idleSleepTimer: Timer?
     private var monitor: NWPathMonitor?
     private var generation = 0
     private var retryAttempt = 0
@@ -13,9 +14,13 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     private var turn: NBVoiceTurn?
     private var opening = false
     private var retryScheduled = false
+    private var idleSleeping = false
     private var offlineSince: Date?
     var recovering: Bool { offlineSince != nil }
+    var isIdleSleeping: Bool { idleSleeping }
     private var pathUnavailable = false
+    private static let idleDisconnectInterval: TimeInterval = 45.0
+    private static let maxIdleRetryAttempts = 3
     private var pingSequence = 0
     private var pingPending = false
     private var pingCallbacks: [(Double?) -> Void] = []
@@ -40,6 +45,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         watch = nil
         // An unfinished legacy socket may still hold PCM for a cancelled utterance.
         if interruptedLegacy && !stopped { retry(delay: 0.1, resetTunnel: false) }
+        else if connected { scheduleIdleSleep() }
     }
     private var stopped = false
 
@@ -89,7 +95,9 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
             // A path update alone says nothing about the existing socket.
             if self.connected {
                 if prior != nil { self.ping() }
-            } else { self.wake() }
+            } else if !self.idleSleeping || self.turn != nil {
+                self.wake()
+            }
         }
         monitor.start(queue: .main)
         open()
@@ -97,10 +105,35 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
 
     private func wake() {
         guard !stopped, !pathUnavailable, !opening, task == nil else { return }
+        idleSleeping = false
+        cancelIdleSleep()
         generation += 1 // supersede idle backoff
         retryScheduled = false
         retryAttempt = 0
         open()
+    }
+
+    private func scheduleIdleSleep() {
+        cancelIdleSleep()
+        guard !stopped, connected, turn == nil else { return }
+        idleSleepTimer = Timer.scheduledTimer(withTimeInterval: Self.idleDisconnectInterval, repeats: false) { [weak self] _ in
+            self?.enterIdleSleep()
+        }
+    }
+
+    private func cancelIdleSleep() {
+        idleSleepTimer?.invalidate()
+        idleSleepTimer = nil
+    }
+
+    /// 键盘展开但长时间未说话：主动断开 WebSocket / SSH 隧道省电，不触发报错，下次按住说话时自动无缝续连。
+    private func enterIdleSleep() {
+        cancelIdleSleep()
+        guard !stopped, turn == nil else { return }
+        idleSleeping = true
+        retryScheduled = false
+        retryAttempt = 0
+        closeSocket(resetTunnel: true)
     }
 
     private func open() {
@@ -131,6 +164,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
 
     private func closeSocket(resetTunnel: Bool = true) {
         opening = false
+        cancelIdleSleep()
         resultProbe?.cancel()
         resultProbe = nil
         watch?.cancel()
@@ -149,9 +183,11 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
 
     func stop() {
         stopped = true
+        idleSleeping = false
         offlineSince = nil
         retryScheduled = false
         retryAttempt = 0
+        cancelIdleSleep()
         monitor?.cancel()
         monitor = nil
         pathUnavailable = false
@@ -164,6 +200,16 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
 
     private func retry(delay: Double? = nil, resetTunnel: Bool = true) {
         guard !stopped, !retryScheduled else { return }
+        // 空闲态连续失败达到上限后暂停空转重试，避免弱网/断网下持续唤醒基带与反复 SSH 握手；
+        // 下次网络路径变化或用户开口说话时会自动 wake() 重连。
+        if turn == nil && retryAttempt >= Self.maxIdleRetryAttempts {
+            closeSocket(resetTunnel: true)
+            if offlineSince == nil {
+                offlineSince = Date()
+            }
+            onUnavailable?()
+            return
+        }
         retryScheduled = true
         closeSocket(resetTunnel: resetTunnel && retryAttempt > 0)
         if offlineSince == nil {
@@ -237,9 +283,14 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     ) {
         do {
             if turn == nil {
+                cancelIdleSleep()
                 turn = try NBVoiceTurn(id: taskId, start: timeStart, context: context,
                                        language: language, gateway: config?.usesGateway == true)
-                if !connected { wake(); onRecovering?() }
+                if !connected {
+                    let wasSleeping = idleSleeping
+                    wake()
+                    if !wasSleeping { onRecovering?() }
+                }
             }
             guard let turn, turn.id == taskId else { return }
             try turn.append(samples, final: isFinal) { [weak self, weak turn] error in
@@ -341,6 +392,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
                                 self.resultProbe = nil
                                 self.turn = nil
                                 self.resetWatchdog()
+                                self.scheduleIdleSleep()
                                 if turn.usesGateway, let done = try? turn.control("cancel") {
                                     ws.send(done) { _ in }
                                 }
@@ -368,15 +420,14 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         guard webSocketTask === task else { return }
+        idleSleeping = false
         offlineSince = nil
+        retryAttempt = 0
         connected = true
         pump()
         onOpen?()
-        ping()
-        // 空闲保活拉长到 45 秒，减少 4G/5G 蜂窝基带频繁唤醒
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 45, repeats: true) { [weak self] _ in
-            self?.ping()
-        }
+        // 空闲 45 秒无说话自动断开休眠，不再用周期心跳反复唤醒 4G/5G 蜂窝基带
+        scheduleIdleSleep()
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {

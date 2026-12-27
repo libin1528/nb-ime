@@ -2629,6 +2629,12 @@ final class NBVoiceParticleRibbonView: UIView {
             if oldValue != skinStyle { setNeedsDisplay() }
         }
     }
+    /// 按住 AI 键说话/整理时切换为雪青色琴谱，与 AI 按钮色调呼应；普通语音保持原配色不变
+    var isAITone: Bool = false {
+        didSet {
+            if oldValue != isAITone { setNeedsDisplay() }
+        }
+    }
 
     private var mode: NBTypingKeyboardView.VoiceRibbonMode = .hidden
     private var displayLink: CADisplayLink?
@@ -2679,6 +2685,7 @@ final class NBVoiceParticleRibbonView: UIView {
     }
 
     private static let cancelRedGlow = makeRadialGlow(0xFF3B30)
+    private static let aiPadGlow = makeRadialGlow(0x8A7CE8)
     private static let palettePadGlows: [NBVoicePalette: CGGradient] = {
         var map: [NBVoicePalette: CGGradient] = [:]
         for pal in NBVoicePalette.allCases {
@@ -2686,6 +2693,52 @@ final class NBVoiceParticleRibbonView: UIView {
             map[pal] = makeRadialGlow(hex)
         }
         return map
+    }()
+
+    private static func makeCachedLineGradient(hexes: [UInt32]) -> CGGradient? {
+        guard !hexes.isEmpty else { return nil }
+        var colors: [CGColor] = [uiColor(hexes[0], alpha: 0).cgColor]
+        var locs: [CGFloat] = [0.0]
+        let count = hexes.count
+        for (idx, hex) in hexes.enumerated() {
+            let pos: CGFloat = count == 1 ? 0.5 : (0.16 + 0.68 * CGFloat(idx) / CGFloat(count - 1))
+            colors.append(uiColor(hex, alpha: 1.0).cgColor)
+            locs.append(pos)
+        }
+        colors.append(uiColor(hexes[count - 1], alpha: 0).cgColor)
+        locs.append(1.0)
+        return CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locs)
+    }
+
+    private static let lightLineGradients: [NBVoicePalette: CGGradient] = {
+        var map: [NBVoicePalette: CGGradient] = [:]
+        for pal in NBVoicePalette.allCases {
+            if let g = makeCachedLineGradient(hexes: pal.stringLightHexes) { map[pal] = g }
+        }
+        return map
+    }()
+
+    private static let darkLineGradients: [NBVoicePalette: CGGradient] = {
+        var map: [NBVoicePalette: CGGradient] = [:]
+        for pal in NBVoicePalette.allCases {
+            if let g = makeCachedLineGradient(hexes: pal.stringDarkHexes) { map[pal] = g }
+        }
+        return map
+    }()
+
+    /// AI 模式专属雪青色琴谱（与底栏「✦ AI」按钮柔紫雪青色一一对应）
+    private static let aiLightLineGradient: CGGradient? = makeCachedLineGradient(hexes: [0x9A8FE8, 0x6B5CE0, 0xABA1EE])
+    private static let aiDarkLineGradient: CGGradient? = makeCachedLineGradient(hexes: [0xC5BDFF, 0x9C8EFF, 0xD8D0FF])
+
+    private static let cancelLineGradient: CGGradient? = {
+        let red = UIColor.systemRed.withAlphaComponent(0.78)
+        let colors: [CGColor] = [
+            red.withAlphaComponent(0).cgColor,
+            red.cgColor,
+            red.cgColor,
+            red.withAlphaComponent(0).cgColor,
+        ]
+        return CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0.0, 0.22, 0.78, 1.0])
     }()
 
     private static func uiColor(_ hex: UInt32, alpha: CGFloat) -> UIColor {
@@ -2701,6 +2754,8 @@ final class NBVoiceParticleRibbonView: UIView {
         isOpaque = false
         backgroundColor = .clear
         contentMode = .redraw
+        // 最高 2x 光栅化（3x 屏幕像素量直接下降 55%），柔和发光琴弦肉眼几乎无差异
+        contentScaleFactor = min(UIScreen.main.scale, 2.0)
 
         cancelLabel.translatesAutoresizingMaskIntoConstraints = false
         cancelLabel.text = "松手取消"
@@ -2773,7 +2828,8 @@ final class NBVoiceParticleRibbonView: UIView {
     private func startAnimation() {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        // 锁定 60 FPS 以内，避免触发 ProMotion 120Hz CPU 软渲染飙高功耗
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -2897,7 +2953,8 @@ final class NBVoiceParticleRibbonView: UIView {
         let auroraAlpha = 1.0 - cancelMix
 
         // 1. 极轻同源垫光：只在琴谱正后方轻柔托底，绝不抢戏
-        if auroraAlpha > 0.01, let padGlow = Self.palettePadGlows[skinStyle.palette] {
+        let activePadGlow: CGGradient? = isAITone ? Self.aiPadGlow : Self.palettePadGlows[skinStyle.palette]
+        if auroraAlpha > 0.01, let padGlow = activePadGlow {
             let drift: CGFloat = (mode == .processing)
                 ? sin(elapsed * 2.4) * (halfW * 0.22)
                 : sin(elapsed * 1.1) * (halfW * 0.04)
@@ -2923,49 +2980,32 @@ final class NBVoiceParticleRibbonView: UIView {
             )
         }
 
-        // 3. 前景层：声音琴谱主角（随 skinStyle.palette 与 staffStyle 动态渲染）
+        // 3. 前景层：声音琴谱主角（普通语音沿用皮肤配色；AI 模式切换为雪青色琴谱）
         ctx.setBlendMode(.normal)
         let left = Double(rect.minX + 16)
         let right = Double(rect.maxX - 16)
         let origin = Double(midX)
         let sweepAt = CGFloat(sweepUs % Self.sweepPeriodUs) / CGFloat(Self.sweepPeriodUs)
-        let paletteHexes = dark ? skinStyle.palette.stringDarkHexes : skinStyle.palette.stringLightHexes
-
-        func makeLineGradient(alpha: CGFloat) -> CGGradient? {
-            if cancelMix > 0.5 {
-                let red = UIColor.systemRed.withAlphaComponent(alpha * 0.78)
-                let colors: [CGColor] = [
-                    red.withAlphaComponent(0).cgColor,
-                    red.cgColor,
-                    red.cgColor,
-                    red.withAlphaComponent(0).cgColor,
-                ]
-                return CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0.0, 0.22, 0.78, 1.0])
-            }
-            guard !paletteHexes.isEmpty else { return nil }
-            var colors: [CGColor] = [Self.uiColor(paletteHexes[0], alpha: 0).cgColor]
-            var locs: [CGFloat] = [0.0]
-            let count = paletteHexes.count
-            for (idx, hex) in paletteHexes.enumerated() {
-                let pos: CGFloat = count == 1 ? 0.5 : (0.16 + 0.68 * CGFloat(idx) / CGFloat(count - 1))
-                colors.append(Self.uiColor(hex, alpha: alpha).cgColor)
-                locs.append(pos)
-            }
-            colors.append(Self.uiColor(paletteHexes[count - 1], alpha: 0).cgColor)
-            locs.append(1.0)
-            return CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locs)
+        let cachedLineGradient: CGGradient?
+        if cancelMix > 0.5 {
+            cachedLineGradient = Self.cancelLineGradient
+        } else if isAITone {
+            cachedLineGradient = dark ? Self.aiDarkLineGradient : Self.aiLightLineGradient
+        } else {
+            cachedLineGradient = dark ? Self.darkLineGradients[skinStyle.palette] : Self.lightLineGradients[skinStyle.palette]
         }
+        let sampleStep = 5.0
 
         func drawString(alpha: CGFloat, lineWidth: CGFloat, scale: Double, phase: Double, yOffset: CGFloat = 0) {
             guard alpha > 0.004, right > left else { return }
             let path = CGMutablePath()
             let startY = midY + yOffset - stringLift(x: left, left: left, right: right, origin: origin, scale: scale, phase: phase, maxSwing: maxSwing)
             path.move(to: CGPoint(x: left, y: Double(startY)))
-            var x = left + 3.0
+            var x = left + sampleStep
             while x < right {
                 let y = midY + yOffset - stringLift(x: x, left: left, right: right, origin: origin, scale: scale, phase: phase, maxSwing: maxSwing)
                 path.addLine(to: CGPoint(x: x, y: Double(y)))
-                x += 3.0
+                x += sampleStep
             }
             let endY = midY + yOffset - stringLift(x: right, left: left, right: right, origin: origin, scale: scale, phase: phase, maxSwing: maxSwing)
             path.addLine(to: CGPoint(x: right, y: Double(endY)))
@@ -2973,7 +3013,7 @@ final class NBVoiceParticleRibbonView: UIView {
             let sweeping = stringSweep > 0.5
             let fade = CGFloat(abs(stringSweep * 2.0 - 1.0))
             let finalAlpha = alpha * fade
-            guard finalAlpha > 0.004, let grad = makeLineGradient(alpha: finalAlpha) else { return }
+            guard finalAlpha > 0.004, let grad = cachedLineGradient else { return }
 
             let halfSpan = sweeping ? Self.sweepHalfWidth : CGFloat((right - left) * 0.5)
             let center: CGFloat = sweeping
@@ -2981,6 +3021,7 @@ final class NBVoiceParticleRibbonView: UIView {
                 : midX
 
             ctx.saveGState()
+            ctx.setAlpha(min(1.0, finalAlpha))
             ctx.addPath(path)
             ctx.setLineWidth(lineWidth)
             ctx.setLineCap(.round)
@@ -3022,7 +3063,7 @@ final class NBVoiceParticleRibbonView: UIView {
             // 双轨极光声带：上下镜像声带包络 + 双轨清透光弦
             let fade = CGFloat(abs(stringSweep * 2.0 - 1.0))
             let fillAlpha = vis * fade * (dark ? 0.18 : 0.13) * (1.0 - cancelMix * 0.5)
-            if fillAlpha > 0.005, let fillGrad = makeLineGradient(alpha: fillAlpha) {
+            if fillAlpha > 0.005, let fillGrad = cachedLineGradient {
                 let envPath = CGMutablePath()
                 var x = left
                 var first = true
@@ -3030,16 +3071,17 @@ final class NBVoiceParticleRibbonView: UIView {
                     let amp = abs(stringLift(x: x, left: left, right: right, origin: origin, scale: 0.95, phase: 0.0, maxSwing: maxSwing)) + 1.5
                     let pt = CGPoint(x: x, y: Double(midY - amp))
                     if first { envPath.move(to: pt); first = false } else { envPath.addLine(to: pt) }
-                    x += 3.0
+                    x += sampleStep
                 }
                 x = right
                 while x >= left {
                     let amp = abs(stringLift(x: x, left: left, right: right, origin: origin, scale: 0.95, phase: 0.0, maxSwing: maxSwing)) + 1.5
                     envPath.addLine(to: CGPoint(x: x, y: Double(midY + amp)))
-                    x -= 3.0
+                    x -= sampleStep
                 }
                 envPath.closeSubpath()
                 ctx.saveGState()
+                ctx.setAlpha(min(1.0, fillAlpha))
                 ctx.addPath(envPath)
                 ctx.clip()
                 ctx.drawLinearGradient(

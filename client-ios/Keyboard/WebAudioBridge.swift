@@ -2,10 +2,11 @@ import Foundation
 import UIKit
 import WebKit
 
-/// 隐藏 WKWebView 麦克风采集桥（v0.5 · 热待机保活 + 120ms 环形预录缓冲）：
-/// - 键盘打开即预热 MediaStream + AudioContext，按下说话仅切换内存开关（< 2ms 启动，彻底消除 400ms 冷启动等待）
-/// - 内置 120ms 环形缓冲（仅 ~8 KB），按下瞬间自动回溯起音，实现和桌面端一样的「按下即说」
-/// - 离开键盘或空闲超时（未说话 10 秒 / 说完后 15 秒）自动彻底释放麦克风硬件，保障隐私与省电
+/// 隐藏 WKWebView 麦克风采集桥（v0.6 · 省电热待机 + 防后台竞态 + 120ms 环形预录缓冲）：
+/// - 键盘打开即预热 MediaStream + AudioContext，按下说话仅切换内存开关（0ms 启动）
+/// - 关闭通话级回声消除（避免触发高功耗 VPIO 硬件 DSP），降低音频回调频率，缩短空闲热待机
+/// - 内置代际取消令牌，彻底杜绝收起键盘后 getUserMedia 异步返回在后台“幽灵开麦”
+/// - 离开键盘或空闲超时（未说话 4 秒 / 说完后 5 秒）自动彻底释放麦克风硬件，保障隐私与省电
 final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
     var onReady: (() -> Void)?
     var onWarmChanged: ((Bool) -> Void)?
@@ -18,6 +19,8 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
     private(set) var isReady = false
     private(set) var isWarm = false
     private(set) var isCapturing = false
+    private var isHostVisible = false
+    private var needsReloadOnAppear = false
     private var pendingWarm = false
     private var pendingStart = false
     private var heartbeatTimer: Timer?
@@ -50,13 +53,34 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         loadCapturePage()
     }
 
+    /// 同步键盘可见态：隐藏期间若 WebContent 被系统回收，不主动复活；待下次弹出键盘时按需重载。
+    func setHostVisible(_ visible: Bool) {
+        isHostVisible = visible
+        if visible {
+            if needsReloadOnAppear {
+                needsReloadOnAppear = false
+                loadCapturePage()
+            }
+        } else {
+            releaseAudio()
+        }
+    }
+
     private func loadCapturePage() {
+        isReady = false
         webView.loadHTMLString(Self.captureHTML, baseURL: URL(string: "https://keyboard-dictation.invalid/")!)
     }
 
-    /// 键盘出现时静默预热音频流，按下说话时 0ms 即刻收音；若 10 秒内未开口则自动释放硬件省电。
+    /// 键盘出现时静默预热音频流，按下说话时 0ms 即刻收音；若 4 秒内未开口则自动释放硬件省电。
     func warmUp() {
+        guard isHostVisible else { return }
         cancelIdleRelease()
+        if needsReloadOnAppear {
+            needsReloadOnAppear = false
+            pendingWarm = true
+            loadCapturePage()
+            return
+        }
         if !isReady {
             pendingWarm = true
             return
@@ -64,7 +88,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         startHeartbeat()
         webView.evaluateJavaScript("window.nbWarmUp && window.nbWarmUp(); 0", completionHandler: nil)
         if !isCapturing {
-            scheduleIdleRelease(after: 10.0)
+            scheduleIdleRelease(after: 4.0)
         }
     }
 
@@ -72,6 +96,12 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
     func startCapture() {
         cancelIdleRelease()
         guard !isCapturing else { return }
+        if needsReloadOnAppear {
+            needsReloadOnAppear = false
+            pendingStart = true
+            loadCapturePage()
+            return
+        }
         if !isReady {
             pendingStart = true
             return
@@ -86,13 +116,17 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         }
     }
 
-    /// 结束本次采集（刷新尾音后保持热待机，15 秒无操作自动释放硬件）。
+    /// 结束本次采集（刷新尾音后保持短时热待机，5 秒无操作自动释放硬件）。
     func stopCapture() {
         pendingStart = false
         guard isCapturing else { return }
         isCapturing = false
         webView.evaluateJavaScript("window.nbStopCapture && window.nbStopCapture(); 0", completionHandler: nil)
-        scheduleIdleRelease(after: 15.0)
+        if isHostVisible {
+            scheduleIdleRelease(after: 5.0)
+        } else {
+            releaseAudio()
+        }
     }
 
     /// 离开键盘或空闲超时：彻底关闭麦克风轨道与 AudioContext，熄灭系统橙色指示灯。
@@ -108,6 +142,8 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
     }
 
     func teardown() {
+        isHostVisible = false
+        needsReloadOnAppear = false
         releaseAudio()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "nbAudio")
@@ -116,7 +152,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
 
     private func startHeartbeat() {
         guard heartbeatTimer == nil else { return }
-        // 每 3 秒发一次保活心跳（JS 侧 8 秒超时自毁），减少跨进程唤醒耗电
+        // 每 3 秒发一次保活心跳（JS 侧 6 秒超时自毁），减少跨进程唤醒耗电
         heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             self?.webView.evaluateJavaScript("window.nbHeartbeat && window.nbHeartbeat(); 0", completionHandler: nil)
         }
@@ -127,7 +163,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         heartbeatTimer = nil
     }
 
-    private func scheduleIdleRelease(after seconds: TimeInterval = 15.0) {
+    private func scheduleIdleRelease(after seconds: TimeInterval = 5.0) {
         cancelIdleRelease()
         idleReleaseTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             guard let self, !self.isCapturing else { return }
@@ -164,7 +200,14 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
             onError?("音频进程被回收，请重试")
         }
         onWarmChanged?(false)
-        loadCapturePage()
+        // 仅键盘可见时重载；键盘隐藏/收起后系统回收 WebContent 属于正常省电，绝不偷偷拉活
+        if isHostVisible {
+            loadCapturePage()
+        } else {
+            pendingWarm = false
+            pendingStart = false
+            needsReloadOnAppear = true
+        }
     }
 
     // MARK: - 消息处理
@@ -177,6 +220,11 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         case "ready":
             isReady = true
             onReady?()
+            guard isHostVisible else {
+                pendingStart = false
+                pendingWarm = false
+                return
+            }
             if pendingStart {
                 pendingStart = false
                 startCapture()
@@ -185,10 +233,14 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
                 warmUp()
             }
         case "warm":
+            guard isHostVisible else {
+                releaseAudio()
+                return
+            }
             isWarm = true
             onWarmChanged?(true)
             if !isCapturing && idleReleaseTimer == nil {
-                scheduleIdleRelease(after: 10.0)
+                scheduleIdleRelease(after: 4.0)
             }
         case "released":
             isWarm = false
@@ -235,6 +287,8 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
 
       let stream = null, ctx = null, source = null, processor = null, sink = null, watchdog = null;
       let warming = null;
+      let warmingGen = 0;
+      let sessionGen = 0;
       let isRecording = false;
       let pending = [];
       let ring = new Float32Array(PREROLL_SAMPLES);
@@ -302,6 +356,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
       }
 
       function teardownPipeline(emitReleased) {
+        sessionGen += 1;
         isRecording = false;
         pending = [];
         ringFilled = 0;
@@ -320,33 +375,56 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
 
       async function ensureWarm() {
         if (stream && ctx && ctx.state === 'running') return;
-        if (warming) return warming;
+        if (warming && warmingGen === sessionGen) return warming;
 
+        const gen = ++sessionGen;
+        warmingGen = gen;
         warming = (async () => {
+          let localStream = null;
+          let localCtx = null;
           try {
             const audioSession = navigator.audioSession;
             if (audioSession) {
               previousSessionType = audioSession.type || 'auto';
               try { audioSession.type = 'play-and-record'; } catch (e) {}
             }
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            // 关闭通话级回声消除/WebRTC DSP，避免强制启用高功耗 VoiceProcessingIO；
+            // 增益与降噪交给 Swift 侧 SoftAGC 与服务端 ASR 处理。
+            localStream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
               video: false
             });
+            // 关键竞态保护：若在等待授权期间键盘已收起（nbRelease 已递增 sessionGen），立刻释放硬件绝不在后台偷跑
+            if (gen !== sessionGen) {
+              try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+              try { if (navigator.audioSession) navigator.audioSession.type = previousSessionType; } catch (e) {}
+              return;
+            }
+
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            localCtx = new AudioCtx({ latencyHint: 'balanced' });
+            await localCtx.resume();
+            if (gen !== sessionGen) {
+              try { localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+              try { localCtx.close().catch(() => {}); } catch (e) {}
+              try { if (navigator.audioSession) navigator.audioSession.type = previousSessionType; } catch (e) {}
+              return;
+            }
+
+            stream = localStream;
+            ctx = localCtx;
             const track = stream.getAudioTracks()[0];
             if (track) {
               track.onended = () => {
+                if (gen !== sessionGen) return;
                 const wasRec = isRecording;
                 teardownPipeline(true);
                 if (wasRec) post({ type: 'interrupted', message: '麦克风被系统中断' });
               };
             }
 
-            const AudioCtx = window.AudioContext || window.webkitAudioContext;
-            ctx = new AudioCtx({ latencyHint: 'interactive' });
-            await ctx.resume();
-
-            processor = ctx.createScriptProcessor(1024, 1, 1);
+            // 2048 采样（~42ms @ 48kHz）相比 1024 唤醒频率减半，且远小于 100ms 上送分片，无感降耗
+            processor = ctx.createScriptProcessor(2048, 1, 1);
             sink = ctx.createGain();
             sink.gain.value = 0;
             processor.connect(sink);
@@ -382,17 +460,19 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
             lastHeartbeat = performance.now();
             clearInterval(watchdog);
             watchdog = setInterval(() => {
-              if (performance.now() - lastHeartbeat > 8000) {
+              if (performance.now() - lastHeartbeat > 6000) {
                 teardownPipeline(true);
               }
             }, 3000);
 
             post({ type: 'warm' });
           } catch (err) {
-            teardownPipeline(false);
+            try { if (localStream) localStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+            try { if (localCtx) localCtx.close().catch(() => {}); } catch (e) {}
+            if (gen === sessionGen) teardownPipeline(false);
             throw err;
           } finally {
-            warming = null;
+            if (warmingGen === gen) warming = null;
           }
         })();
 
@@ -408,7 +488,8 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
       window.nbStartCapture = async function() {
         try {
           await ensureWarm();
-          if (ctx && ctx.state === 'suspended') await ctx.resume();
+          if (!stream || !ctx) return;
+          if (ctx.state === 'suspended') await ctx.resume();
           pending = [];
           isRecording = true;
           // 立刻把按下前 120ms 环形预录的起音送出，实现真正 0ms 开口不吞字

@@ -31,7 +31,7 @@ struct NBIMEApp: App {
 
 // MARK: - 极简大厂设计系统（严守 4pt 网格与 Apple 原生视觉层级）
 
-private enum NBTheme {
+enum NBTheme {
     static let canvas = Color(UIColor { t in
         t.userInterfaceStyle == .dark
             ? UIColor(red: 0.043, green: 0.047, blue: 0.060, alpha: 1) // #0B0C0F
@@ -91,9 +91,9 @@ private enum NBTheme {
     )
 }
 
-private struct NBCard<Content: View>: View {
-    var padding: CGFloat = 18
-    var radius: CGFloat = 20
+struct NBCard<Content: View>: View {
+    var padding: CGFloat = 20
+    var radius: CGFloat = 22
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -103,7 +103,7 @@ private struct NBCard<Content: View>: View {
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(NBTheme.surface)
-                    .shadow(color: Color.black.opacity(0.035), radius: 12, x: 0, y: 4)
+                    .shadow(color: Color.black.opacity(0.03), radius: 14, x: 0, y: 5)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -160,7 +160,7 @@ private struct NBBrandMark: View {
     }
 }
 
-private struct NBSectionHeader: View {
+struct NBSectionHeader: View {
     let title: String
     var trailing: String? = nil
     var action: (() -> Void)? = nil
@@ -170,11 +170,12 @@ private struct NBSectionHeader: View {
             Text(title)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
+                .padding(.leading, 4)
             Spacer()
             if let trailing, let action {
                 Button(trailing, action: action)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(NBTheme.primaryInk)
             }
         }
     }
@@ -216,6 +217,14 @@ final class NBAppModel: ObservableObject {
     }
     @Published var hotwordsText: String = NBHotwordsStore.loadRaw()
     @Published var memoryText: String = NBMemoryStore.loadRaw()
+    @Published var sceneRules: [NBSceneRule] = NBSceneRuleStore.load()
+    @Published var missingToolLogs: [NBMissingToolLogItem] = NBMissingToolLogStore.load()
+    @Published var openMissingToolsDeepLink: Bool = false
+    @Published var aiAPIKey: String = NBAISecretStore.loadAPIKey()
+    @Published var aiTestOK: Bool? = nil
+    @Published var aiTestDetail: String = ""
+    @Published var isTestingAI: Bool = false
+    @Published var openAISettingsDeepLink: Bool = false
     @Published var history: [NBHistoryItem] = NBHistoryStore.load()
     @Published var suggestions: [NBMemorySuggestion] = []
 
@@ -251,6 +260,9 @@ final class NBAppModel: ObservableObject {
         history = NBHistoryStore.load()
         hotwordsText = NBHotwordsStore.loadRaw()
         memoryText = NBMemoryStore.loadRaw()
+        sceneRules = NBSceneRuleStore.load()
+        missingToolLogs = NBMissingToolLogStore.load()
+        aiAPIKey = NBAISecretStore.loadAPIKey()
         config = NBConfig.load()
         refreshSuggestions()
     }
@@ -473,6 +485,55 @@ final class NBAppModel: ObservableObject {
 
     func saveMemory() { NBMemoryStore.saveRaw(memoryText) }
 
+    func saveAIAPIKey() {
+        NBAISecretStore.saveAPIKey(aiAPIKey)
+    }
+
+    func testAIConnection() {
+        saveAIAPIKey()
+        isTestingAI = true
+        aiTestOK = nil
+        aiTestDetail = "正在检测…"
+        NBAIClient.shared.testConnection(config: config) { [weak self] ok, detail, ms in
+            guard let self else { return }
+            self.isTestingAI = false
+            self.aiTestOK = ok
+            if let ms {
+                self.aiTestDetail = "\(detail) · \(ms)ms"
+            } else {
+                self.aiTestDetail = detail
+            }
+        }
+    }
+
+    func saveSceneRule(_ rule: NBSceneRule) {
+        if sceneRules.contains(where: { $0.id == rule.id }) {
+            NBSceneRuleStore.update(rule)
+        } else {
+            var next = NBSceneRuleStore.load()
+            next.insert(rule, at: 0)
+            NBSceneRuleStore.save(next)
+        }
+        sceneRules = NBSceneRuleStore.load()
+    }
+
+    func toggleSceneRule(_ rule: NBSceneRule) {
+        var updated = rule
+        updated.enabled.toggle()
+        NBSceneRuleStore.update(updated)
+        sceneRules = NBSceneRuleStore.load()
+    }
+
+    func deleteSceneRule(id: UUID) {
+        NBSceneRuleStore.delete(id: id)
+        sceneRules = NBSceneRuleStore.load()
+    }
+
+    func clearMissingToolLogs() {
+        NBMissingToolLogStore.clear()
+        missingToolLogs = []
+    }
+
     func clearHistory() {
         NBHistoryStore.clear()
         history = []
@@ -511,6 +572,12 @@ struct NBRootView: View {
             guard url.scheme?.lowercased() == "nbime" else { return }
             let target = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
             switch target {
+            case "missing-tools":
+                selectedTab = .workspace
+                model.openMissingToolsDeepLink = true
+            case "ai-settings", "ai":
+                selectedTab = .settings
+                model.openAISettingsDeepLink = true
             case "settings", "config":
                 selectedTab = .settings
             case "memory", "hotwords":
@@ -830,10 +897,10 @@ private struct WorkspaceTab: View {
 
                         ZStack(alignment: .topLeading) {
                             if model.sandboxText.isEmpty {
-                                Text("点这里唤起 NB 键盘，按住画布说话，或按住右下角「改稿」直接修改整段文字…")
+                                Text("点这里试说，或按住右下角「✦ AI」改写与提问…")
                                     .font(.body)
                                     .foregroundStyle(.tertiary)
-                                    .lineSpacing(4)
+                                    .lineSpacing(5)
                                     .padding(.horizontal, 18)
                                     .padding(.top, 8)
                                     .allowsHitTesting(false)
@@ -876,57 +943,91 @@ private struct WorkspaceTab: View {
                     .padding(.top, 4)
                     .id("sandboxCard")
 
-                    // 4. 听写日志弱化为安静的二级页面入口
-                    NavigationLink {
-                        NBHistoryDetailView(model: model)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 30, height: 30)
-                                .background(Circle().fill(NBTheme.surfaceSubtle))
+                    // 4. 听写日志与缺失工具日志收拢为安静整洁的原生分组卡
+                    NBCard(padding: 0, radius: 22) {
+                        VStack(spacing: 0) {
+                            NavigationLink {
+                                NBHistoryDetailView(model: model)
+                            } label: {
+                                HStack(spacing: 14) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(NBTheme.primaryInk)
+                                        .frame(width: 34, height: 34)
+                                        .background(Circle().fill(NBTheme.surfaceSubtle))
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("听写日志")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(NBTheme.primaryInk)
-                                if let latest = model.history.first {
-                                    Text(latest.final)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                } else {
-                                    Text("查看每轮语音输入正文与耗时")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("听写记录")
+                                            .font(.body.weight(.medium))
+                                            .foregroundStyle(NBTheme.primaryInk)
+                                        if let latest = model.history.first {
+                                            Text(latest.final)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+
+                                    Spacer(minLength: 8)
+
+                                    if !model.history.isEmpty {
+                                        Text("\(model.history.count)")
+                                            .font(.subheadline.monospacedDigit())
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
                                 }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 15)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
 
-                            Spacer(minLength: 8)
+                            Divider().opacity(0.24).padding(.leading, 66)
 
-                            if !model.history.isEmpty {
-                                Text("\(model.history.count)")
-                                    .font(.caption.monospacedDigit().weight(.medium))
-                                    .foregroundStyle(.tertiary)
+                            NavigationLink {
+                                NBMissingToolsLogView(model: model)
+                            } label: {
+                                HStack(spacing: 14) {
+                                    Image(systemName: "wrench.and.screwdriver")
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(NBTheme.primaryInk)
+                                        .frame(width: 34, height: 34)
+                                        .background(Circle().fill(NBTheme.surfaceSubtle))
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("AI 未处理日志")
+                                            .font(.body.weight(.medium))
+                                            .foregroundStyle(NBTheme.primaryInk)
+                                        if let latest = model.missingToolLogs.first {
+                                            Text(latest.isUnsupportedTask ? "最近：无法处理的任务" : "最近缺「\(latest.toolTitle)」")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+
+                                    Spacer(minLength: 8)
+
+                                    if !model.missingToolLogs.isEmpty {
+                                        Text("\(model.missingToolLogs.count)")
+                                            .font(.subheadline.monospacedDigit())
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 15)
+                                .contentShape(Rectangle())
                             }
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.tertiary)
+                            .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 13)
-                        .background(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(NBTheme.surface)
-                                .shadow(color: Color.black.opacity(0.025), radius: 8, x: 0, y: 2)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .strokeBorder(NBTheme.hairline, lineWidth: 0.5)
-                        )
                     }
-                    .buttonStyle(.plain)
+
                     // 聚焦时预留底部滚动行程，确保试说卡片 100% 丝滑顶到键盘上方
                     Color.clear
                         .frame(height: sandboxFocused ? 200 : 8)
@@ -954,6 +1055,9 @@ private struct WorkspaceTab: View {
             .sheet(isPresented: $showDiagnostics) {
                 DiagnosticsSheet(model: model)
                     .presentationDetents([.medium])
+            }
+            .navigationDestination(isPresented: $model.openMissingToolsDeepLink) {
+                NBMissingToolsLogView(model: model)
             }
         }
     }
@@ -1059,6 +1163,137 @@ private struct NBIntelligenceGlowBorder: View {
         angle = 0
         withAnimation(.linear(duration: 4.5).repeatForever(autoreverses: false)) {
             angle = 360
+        }
+    }
+}
+
+/// 二级页面：Agent 缺失工具需求日志（频次排行 + 触发明细 + 一键导出 Markdown 清单）
+private struct NBMissingToolsLogView: View {
+    @ObservedObject var model: NBAppModel
+    @State private var copiedExport = false
+
+    private var summaries: [NBMissingToolSummary] {
+        NBMissingToolLogStore.summarize(model.missingToolLogs)
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if model.missingToolLogs.isEmpty {
+                    NBCard(padding: 28, radius: 20) {
+                        VStack(spacing: 10) {
+                            Image(systemName: "wrench.and.screwdriver")
+                                .font(.title3)
+                                .foregroundStyle(.tertiary)
+                            Text("暂无未处理记录")
+                                .font(.subheadline.weight(.medium))
+                            Text("当向 AI 提出需要实时汇率、设闹钟、查天气等未接入工具，或当前无法处理的任务类型时，AI 会拒绝编造并自动记到这里。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        NBSectionHeader(title: "类型频次排行")
+                        NBCard(padding: 0, radius: 20) {
+                            VStack(spacing: 0) {
+                                ForEach(Array(summaries.enumerated()), id: \.element.id) { idx, item in
+                                    if idx > 0 {
+                                        Divider().opacity(0.28).padding(.leading, 16)
+                                    }
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.toolTitle)
+                                                .font(.subheadline.weight(.semibold))
+                                            Text(item.toolName)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Text("\(item.count) 次")
+                                            .font(.caption.monospacedDigit().weight(.semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4)
+                                            .background(Capsule().fill(NBTheme.surfaceSubtle))
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        NBSectionHeader(title: "触发明细")
+                        NBCard(padding: 0, radius: 20) {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(model.missingToolLogs.enumerated()), id: \.element.id) { idx, item in
+                                    if idx > 0 {
+                                        Divider().opacity(0.28).padding(.leading, 16)
+                                    }
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        HStack(spacing: 8) {
+                                            Text(Self.timeFormatter.string(from: item.date))
+                                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                                .foregroundStyle(.tertiary)
+                                            Text(item.toolTitle)
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(Color(red: 0.44, green: 0.36, blue: 0.96))
+                                            Spacer()
+                                            Text(item.toolName)
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                        Text("「\(item.userInstruction)」")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                        Text(item.reason)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 28)
+        }
+        .background(NBTheme.canvas.ignoresSafeArea())
+        .navigationTitle("AI 未处理日志")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !model.missingToolLogs.isEmpty {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(copiedExport ? "已复制" : "导出") {
+                        UIPasteboard.general.string = NBMissingToolLogStore.exportMarkdown(model.missingToolLogs)
+                        copiedExport = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copiedExport = false }
+                    }
+                    .font(.subheadline)
+                    Button("清空") {
+                        model.clearMissingToolLogs()
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onAppear {
+            model.missingToolLogs = NBMissingToolLogStore.load()
         }
     }
 }
@@ -1290,10 +1525,11 @@ private struct LogEntryRow: View {
 private struct MemoryTab: View {
     @ObservedObject var model: NBAppModel
     @State private var isEditing = false
+    @State private var editingRule: NBSceneRule?
+    @State private var showingNewRule = false
 
     private var sanitizedText: String { NBMemoryStore.sanitize(model.memoryText) }
     private var charCount: Int { sanitizedText.count }
-    private var memoryNames: [String] { NBMemoryStore.entityNames(from: sanitizedText) }
 
     private static let syncFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -1377,6 +1613,109 @@ private struct MemoryTab: View {
                         }
                     }
 
+                    // 输入习惯（自然语言展示，点进去可按住说话让 AI 直接调整策略）
+                    VStack(alignment: .leading, spacing: 12) {
+                        NBSectionHeader(title: "输入习惯", trailing: "新增") {
+                            showingNewRule = true
+                        }
+                        if model.sceneRules.isEmpty {
+                            Button {
+                                showingNewRule = true
+                            } label: {
+                                NBCard(padding: 20, radius: 22) {
+                                    HStack(spacing: 14) {
+                                        Image(systemName: "sparkles")
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundStyle(Color(red: 0.44, green: 0.36, blue: 0.96))
+                                            .frame(width: 40, height: 40)
+                                            .background(Circle().fill(Color(red: 0.44, green: 0.36, blue: 0.96).opacity(0.11)))
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text("教输入法记住你的格式")
+                                                .font(.body.weight(.semibold))
+                                                .foregroundStyle(NBTheme.primaryInk)
+                                            Text("按住说一句话，AI 自动生成策略")
+                                                .font(.footnote)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            NBCard(padding: 0, radius: 22) {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(model.sceneRules.enumerated()), id: \.element.id) { idx, rule in
+                                        if idx > 0 {
+                                            Divider().opacity(0.24).padding(.leading, 18)
+                                        }
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            HStack(alignment: .center, spacing: 10) {
+                                                Button {
+                                                    editingRule = rule
+                                                } label: {
+                                                    HStack(spacing: 8) {
+                                                        Image(systemName: "sparkles")
+                                                            .font(.system(size: 13, weight: .semibold))
+                                                            .foregroundStyle(rule.enabled ? Color(red: 0.44, green: 0.36, blue: 0.96) : .secondary)
+                                                        Text(rule.name)
+                                                            .font(.body.weight(.semibold))
+                                                            .foregroundStyle(NBTheme.primaryInk)
+                                                    }
+                                                }
+                                                .buttonStyle(.plain)
+
+                                                Spacer()
+
+                                                Toggle("", isOn: Binding(
+                                                    get: { rule.enabled },
+                                                    set: { _ in model.toggleSceneRule(rule) }
+                                                ))
+                                                .labelsHidden()
+                                                .tint(Color(red: 0.44, green: 0.36, blue: 0.96))
+                                            }
+
+                                            Button {
+                                                editingRule = rule
+                                            } label: {
+                                                VStack(alignment: .leading, spacing: 8) {
+                                                    if !rule.cleanTrigger.isEmpty {
+                                                        Text("\(rule.cleanTrigger) →")
+                                                            .font(.subheadline)
+                                                            .foregroundStyle(.secondary)
+                                                            .lineLimit(1)
+                                                    }
+                                                    let preview = rule.exampleOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                                    if !preview.isEmpty {
+                                                        Text(preview)
+                                                            .font(.subheadline.weight(.medium))
+                                                            .foregroundStyle(NBTheme.primaryInk)
+                                                            .lineLimit(2)
+                                                            .padding(.horizontal, 12)
+                                                            .padding(.vertical, 9)
+                                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                                            .background(
+                                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                                    .fill(NBTheme.surfaceSubtle)
+                                                            )
+                                                    }
+                                                }
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(.horizontal, 18)
+                                        .padding(.vertical, 16)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 上卡：当前记忆（透明只读展示 / 点击编辑热生效）
                     NBCard(padding: 18, radius: 20) {
                         VStack(alignment: .leading, spacing: 14) {
@@ -1418,24 +1757,6 @@ private struct MemoryTab: View {
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
-
-                            if !memoryNames.isEmpty {
-                                Divider().opacity(0.3)
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("受保护人名")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                    NBFlowLayout(spacing: 6) {
-                                        ForEach(memoryNames, id: \.self) { name in
-                                            Text(name)
-                                                .font(.caption.weight(.medium))
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 4)
-                                                .background(Capsule().fill(NBTheme.surfaceSubtle))
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
 
@@ -1474,6 +1795,31 @@ private struct MemoryTab: View {
             .scrollDismissesKeyboard(.interactively)
             .background(NBTheme.canvas.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .sheet(item: $editingRule) { rule in
+                NBHabitStrategySheet(
+                    rule: rule,
+                    config: model.config,
+                    onSave: { updated in
+                        model.saveSceneRule(updated)
+                        editingRule = nil
+                    },
+                    onDelete: {
+                        model.deleteSceneRule(id: rule.id)
+                        editingRule = nil
+                    }
+                )
+            }
+            .sheet(isPresented: $showingNewRule) {
+                NBHabitStrategySheet(
+                    rule: nil,
+                    config: model.config,
+                    onSave: { created in
+                        model.saveSceneRule(created)
+                        showingNewRule = false
+                    },
+                    onDelete: nil
+                )
+            }
         }
     }
 
@@ -1485,31 +1831,54 @@ private struct MemoryTab: View {
     }
 }
 
-// MARK: - 3. 设置页
+// MARK: - 3. 设置页（原生移动空气感 + 减法去噪 + 大触控区）
 
 private struct SettingsTab: View {
     @ObservedObject var model: NBAppModel
 
+    private var aiSummaryDetail: String {
+        switch NBAIClient.resolveRoute(config: model.config) {
+        case .direct(_, _, let modelName):
+            return modelName == "deepseek-flash" ? "V4 Flash" : modelName
+        case .serverProxy:
+            return "内置 V4 Flash"
+        case .unconfigured:
+            return "未配置"
+        }
+    }
+
+    private var cloudCardSubtitle: String {
+        switch NBAIClient.resolveRoute(config: model.config) {
+        case .direct(_, _, let modelName):
+            return modelName
+        case .serverProxy:
+            return "内置 V4 Flash"
+        case .unconfigured:
+            return "待配置"
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 24) {
                     Text("设置")
-                        .font(.system(size: 28, weight: .bold))
-                        .tracking(-0.5)
-                        .padding(.top, 8)
+                        .font(.system(size: 30, weight: .bold))
+                        .tracking(-0.6)
+                        .padding(.top, 10)
 
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("润色引擎")
+                            Text("润色模式")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.secondary)
+                                .padding(.leading, 4)
                             Spacer()
-                            HStack(spacing: 5) {
+                            HStack(spacing: 6) {
                                 Circle()
                                     .fill(model.polishOK == true ? NBTheme.mint : (model.polishOK == false ? NBTheme.amber : .gray))
                                     .frame(width: 7, height: 7)
-                                Text(model.polishOK == true ? "就绪" : (model.polishOK == false ? "未连接" : "检测中…"))
+                                Text(model.polishOK == true ? "就绪" : (model.polishOK == false ? "未连接" : "检测中"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -1517,8 +1886,8 @@ private struct SettingsTab: View {
 
                         HStack(spacing: 12) {
                             ProviderCard(
-                                title: "本地 Q4",
-                                subtitle: "显卡机离线推理\n自建服务处理",
+                                title: "本地离线",
+                                subtitle: "显卡机推理",
                                 icon: "cpu",
                                 selected: model.config.polishProvider == .local
                             ) {
@@ -1527,8 +1896,8 @@ private struct SettingsTab: View {
                             }
 
                             ProviderCard(
-                                title: "云端 Flash",
-                                subtitle: "经 ITX 调 DeepSeek\n更聪明 · 仅发文本",
+                                title: "云端智能",
+                                subtitle: cloudCardSubtitle,
                                 icon: "sparkles",
                                 selected: model.config.polishProvider == .flash
                             ) {
@@ -1538,70 +1907,86 @@ private struct SettingsTab: View {
                         }
                     }
 
-                    // 精简分组导航卡：将手势、润色与输入体验、服务端连接统一收进二级页，设置首页一屏清透
-                    NBCard(padding: 0, radius: 20) {
+                    // 第一组：常用体验
+                    NBCard(padding: 0, radius: 22) {
                         VStack(spacing: 0) {
                             NavigationLink {
-                                NBGestureSettingsView(model: model)
+                                NBAISettingsView(model: model)
                             } label: {
                                 SettingsNavRow(
-                                    icon: "hand.draw",
-                                    title: "手势与法术",
-                                    detail: "\(model.config.enabledGestureCount)/\(NBGestureKind.allCases.count)"
+                                    icon: "sparkles",
+                                    title: "云端模型",
+                                    detail: aiSummaryDetail
                                 )
                             }
                             .buttonStyle(.plain)
 
-                            Divider().opacity(0.28).padding(.leading, 56)
+                            Divider().opacity(0.24).padding(.leading, 66)
 
                             NavigationLink {
                                 NBSkinCenterView(model: model)
                             } label: {
                                 SettingsNavRow(
                                     icon: "paintpalette",
-                                    title: "皮肤中心",
+                                    title: "键盘外观",
                                     detail: model.config.activeSkin == .default
-                                        ? (model.config.activeDefaultSkinStyle.matchedPreset?.title ?? "自定义光影")
+                                        ? (model.config.activeDefaultSkinStyle.matchedPreset?.title ?? "自定义")
                                         : model.config.activeSkin.shortName
                                 )
                             }
                             .buttonStyle(.plain)
 
-                            Divider().opacity(0.28).padding(.leading, 56)
+                            Divider().opacity(0.24).padding(.leading, 66)
+
+                            NavigationLink {
+                                NBGestureSettingsView(model: model)
+                            } label: {
+                                SettingsNavRow(
+                                    icon: "hand.draw",
+                                    title: "快捷手势",
+                                    detail: "\(model.config.enabledGestureCount) 项"
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider().opacity(0.24).padding(.leading, 66)
 
                             NavigationLink {
                                 NBTypingKeyboardSettingsView(model: model)
                             } label: {
                                 SettingsNavRow(
                                     icon: "keyboard",
-                                    title: "补充键盘",
+                                    title: "打字键盘",
                                     detail: model.config.activeTypingLayout.shortLabel
                                 )
                             }
                             .buttonStyle(.plain)
+                        }
+                    }
 
-                            Divider().opacity(0.28).padding(.leading, 56)
-
+                    // 第二组：细节与连接
+                    NBCard(padding: 0, radius: 22) {
+                        VStack(spacing: 0) {
                             NavigationLink {
                                 NBInputExperienceSettingsView(model: model)
                             } label: {
                                 SettingsNavRow(
                                     icon: "slider.horizontal.3",
-                                    title: "润色与输入体验",
-                                    detail: "去口误 \(model.config.polishClean.title)"
+                                    title: "润色与反馈",
+                                    detail: model.config.polishClean.title
                                 )
                             }
                             .buttonStyle(.plain)
 
-                            Divider().opacity(0.28).padding(.leading, 56)
+                            Divider().opacity(0.24).padding(.leading, 66)
 
                             NavigationLink {
                                 NBServerSettingsView(model: model)
                             } label: {
                                 SettingsNavRow(
                                     icon: "network",
-                                    title: "服务端连接",
-                                    detail: model.config.usesGateway ? "加密远程 · WSS" : (model.config.usesSSH ? "加密远程 · SSH" : model.config.serverHost)
+                                    title: "服务连接",
+                                    detail: model.config.usesGateway ? "加密远程" : (model.config.usesSSH ? "加密远程" : model.config.serverHost)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1609,12 +1994,170 @@ private struct SettingsTab: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 28)
+                .padding(.bottom, 32)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(NBTheme.canvas.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $model.openAISettingsDeepLink) {
+                NBAISettingsView(model: model)
+            }
         }
+    }
+}
+
+/// 二级配置页：云端模型（二选一直觉卡：默认内置 V4 Flash 零配置可用，选自定义时再平滑展开接口项）
+private struct NBAISettingsView: View {
+    @ObservedObject var model: NBAppModel
+    @State private var showKey = false
+
+    private var isCustomMode: Bool {
+        switch model.config.activeAIProviderMode {
+        case .direct:
+            return true
+        case .serverProxy:
+            return false
+        case .auto:
+            return !model.aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private func selectCustom(_ custom: Bool) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            model.config.activeAIProviderMode = custom ? .direct : .serverProxy
+            model.aiTestOK = nil
+            model.aiTestDetail = ""
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 12) {
+                    NBSectionHeader(title: "模型来源")
+                    HStack(spacing: 12) {
+                        ProviderCard(
+                            title: "内置 V4 Flash",
+                            subtitle: "免配密钥 · 开箱可用",
+                            icon: "sparkles",
+                            selected: !isCustomMode
+                        ) {
+                            selectCustom(false)
+                        }
+
+                        ProviderCard(
+                            title: "自定义接口",
+                            subtitle: "OpenAI 兼容",
+                            icon: "key",
+                            selected: isCustomMode
+                        ) {
+                            selectCustom(true)
+                        }
+                    }
+                }
+
+                if isCustomMode {
+                    VStack(alignment: .leading, spacing: 12) {
+                        NBSectionHeader(title: "接口信息")
+                        NBCard(padding: 0, radius: 22) {
+                            VStack(spacing: 0) {
+                                FieldRow(label: "接口地址", text: $model.config.activeAIBaseURL)
+                                    .padding(.horizontal, 18)
+                                    .frame(minHeight: 54)
+                                Divider().opacity(0.24).padding(.leading, 18)
+                                FieldRow(label: "模型名", text: $model.config.activeAIModel)
+                                    .padding(.horizontal, 18)
+                                    .frame(minHeight: 54)
+                                Divider().opacity(0.24).padding(.leading, 18)
+
+                                HStack(spacing: 12) {
+                                    Text("API Key")
+                                        .font(.body)
+                                    Spacer()
+                                    Group {
+                                        if showKey {
+                                            TextField("sk-...", text: $model.aiAPIKey)
+                                        } else {
+                                            SecureField("sk-...", text: $model.aiAPIKey)
+                                        }
+                                    }
+                                    .font(.subheadline.monospaced())
+                                    .multilineTextAlignment(.trailing)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .onChange(of: model.aiAPIKey) { _, _ in
+                                        model.saveAIAPIKey()
+                                    }
+
+                                    Button {
+                                        showKey.toggle()
+                                    } label: {
+                                        Image(systemName: showKey ? "eye.slash" : "eye")
+                                            .font(.system(size: 16))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 32, height: 32)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 54)
+                            }
+                        }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    NBSectionHeader(title: "智能配合")
+                    NBCard(padding: 0, radius: 22) {
+                        VStack(spacing: 0) {
+                            Toggle("参考剪贴板内容", isOn: $model.config.activeAIIncludeClipboard)
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 54)
+                            Divider().opacity(0.24).padding(.leading, 18)
+                            Toggle("听写自动套用输入习惯", isOn: $model.config.activeAISceneRulesEnabled)
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 54)
+                        }
+                        .font(.body)
+                        .tint(Color(red: 0.44, green: 0.36, blue: 0.96))
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Button {
+                        model.testAIConnection()
+                    } label: {
+                        Text(model.isTestingAI ? "检测中…" : "测试连接")
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 52)
+                            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(NBTheme.primaryButtonBg))
+                            .foregroundStyle(NBTheme.primaryButtonFg)
+                    }
+                    .disabled(model.isTestingAI)
+
+                    if !model.aiTestDetail.isEmpty {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(model.aiTestOK == true ? NBTheme.mint : (model.aiTestOK == false ? NBTheme.amber : .gray))
+                                .frame(width: 7, height: 7)
+                            Text(model.aiTestDetail)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 36)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(NBTheme.canvas.ignoresSafeArea())
+        .navigationTitle("云端模型")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1624,30 +2167,30 @@ private struct SettingsNavRow: View {
     let detail: String
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(NBTheme.primaryInk)
-                .frame(width: 30, height: 30)
+                .frame(width: 34, height: 34)
                 .background(Circle().fill(NBTheme.surfaceSubtle))
 
             Text(title)
-                .font(.subheadline.weight(.medium))
+                .font(.body.weight(.medium))
                 .foregroundStyle(NBTheme.primaryInk)
 
             Spacer(minLength: 8)
 
             Text(detail)
-                .font(.caption.monospacedDigit())
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
             Image(systemName: "chevron.right")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.quaternary)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.tertiary)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 15)
         .contentShape(Rectangle())
     }
 }
@@ -2510,20 +3053,21 @@ private struct NBDragonPreview: UIViewRepresentable {
     }
 }
 
-/// 二级配置页：补充键盘（布局、手感、效率与智能适配）
+/// 二级配置页：打字键盘（高频布局与手感优先，进阶开关收拢折叠，告别桌面开关墙）
 private struct NBTypingKeyboardSettingsView: View {
     @ObservedObject var model: NBAppModel
+    @State private var showMoreOptions = false
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    NBSectionHeader(title: "布局与排版")
-                    NBCard(padding: 16, radius: 20) {
-                        VStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 12) {
+                    NBSectionHeader(title: "布局")
+                    NBCard(padding: 0, radius: 22) {
+                        VStack(spacing: 0) {
                             HStack {
                                 Text("默认布局")
-                                    .font(.subheadline)
+                                    .font(.body)
                                 Spacer()
                                 Picker("", selection: $model.config.activeTypingLayout) {
                                     Text("26 键").tag(NBTypingLayout.qwertyZh)
@@ -2531,14 +3075,16 @@ private struct NBTypingKeyboardSettingsView: View {
                                     Text("英文").tag(NBTypingLayout.qwertyEn)
                                 }
                                 .pickerStyle(.segmented)
-                                .frame(width: 186)
+                                .frame(width: 196)
                             }
+                            .padding(.horizontal, 18)
+                            .frame(minHeight: 56)
 
-                            Divider().opacity(0.3)
+                            Divider().opacity(0.24).padding(.leading, 18)
 
                             HStack {
                                 Text("键盘高度")
-                                    .font(.subheadline)
+                                    .font(.body)
                                 Spacer()
                                 Picker("", selection: $model.config.activeTypingHeightPreset) {
                                     ForEach(NBTypingHeightPreset.allCases, id: \.self) { preset in
@@ -2546,14 +3092,16 @@ private struct NBTypingKeyboardSettingsView: View {
                                     }
                                 }
                                 .pickerStyle(.segmented)
-                                .frame(width: 186)
+                                .frame(width: 196)
                             }
+                            .padding(.horizontal, 18)
+                            .frame(minHeight: 56)
 
-                            Divider().opacity(0.3)
+                            Divider().opacity(0.24).padding(.leading, 18)
 
                             HStack {
                                 Text("单手模式")
-                                    .font(.subheadline)
+                                    .font(.body)
                                 Spacer()
                                 Picker("", selection: $model.config.activeTypingOneHandedMode) {
                                     ForEach(NBOneHandedMode.allCases, id: \.self) { mode in
@@ -2561,19 +3109,21 @@ private struct NBTypingKeyboardSettingsView: View {
                                     }
                                 }
                                 .pickerStyle(.segmented)
-                                .frame(width: 186)
+                                .frame(width: 196)
                             }
+                            .padding(.horizontal, 18)
+                            .frame(minHeight: 56)
                         }
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    NBSectionHeader(title: "手感与反馈")
-                    NBCard(padding: 16, radius: 20) {
-                        VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 12) {
+                    NBSectionHeader(title: "手感与快捷")
+                    NBCard(padding: 0, radius: 22) {
+                        VStack(spacing: 0) {
                             HStack {
                                 Text("按键震动")
-                                    .font(.subheadline)
+                                    .font(.body)
                                 Spacer()
                                 Picker("", selection: $model.config.activeTypingHapticStrength) {
                                     ForEach(NBHapticStrength.allCases, id: \.self) { strength in
@@ -2581,98 +3131,145 @@ private struct NBTypingKeyboardSettingsView: View {
                                     }
                                 }
                                 .pickerStyle(.segmented)
-                                .frame(width: 186)
+                                .frame(width: 196)
                             }
+                            .padding(.horizontal, 18)
+                            .frame(minHeight: 56)
 
-                            Divider().opacity(0.3)
-                            Toggle("系统按键音", isOn: $model.config.activeTypingKeySound)
-                            Divider().opacity(0.3)
-                            Toggle("按键放大气泡", isOn: $model.config.activeTypingKeyPopup)
+                            Divider().opacity(0.24).padding(.leading, 18)
+                            Toggle("上滑直出数字与标点", isOn: $model.config.activeTypingSwipeUpSymbols)
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 54)
+                            Divider().opacity(0.24).padding(.leading, 18)
+                            Toggle("空格左右滑移光标", isOn: $model.config.activeTypingSpaceTrackpad)
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 54)
+                            Divider().opacity(0.24).padding(.leading, 18)
+                            Toggle("剪贴板快捷提醒", isOn: $model.config.activeTypingClipboardPrompt)
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 54)
                         }
-                        .font(.subheadline)
+                        .font(.body)
                         .tint(NBTheme.primaryInk)
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    NBSectionHeader(title: "隐性提效与智能适配")
-                    NBCard(padding: 16, radius: 20) {
-                        VStack(spacing: 12) {
-                            Toggle("上滑直出数字与标点", isOn: $model.config.activeTypingSwipeUpSymbols)
-                            Divider().opacity(0.3)
-                            Toggle("空格键左右滑动移光标", isOn: $model.config.activeTypingSpaceTrackpad)
-                            Divider().opacity(0.3)
-                            Toggle("双击空格输入句号", isOn: $model.config.activeTypingDoubleSpacePeriod)
-                            Divider().opacity(0.3)
-                            Toggle("英文句首自动大写", isOn: $model.config.activeTypingAutoCapitalize)
-                            Divider().opacity(0.3)
-                            Toggle("数字/密码框自动切面板", isOn: $model.config.activeTypingAutoSwitchContext)
-                            Divider().opacity(0.3)
-                            Toggle("26 键免切中英混输", isOn: $model.config.activeTypingMixedEnglish)
-                            Divider().opacity(0.3)
-                            Toggle("常用模糊音辅助", isOn: $model.config.activeTypingFuzzyPinyin)
-                            Divider().opacity(0.3)
-                            Toggle("剪贴板自动提醒胶囊", isOn: $model.config.activeTypingClipboardPrompt)
+                // 进阶项默认折叠，保持页面呼吸感
+                VStack(alignment: .leading, spacing: 12) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showMoreOptions.toggle()
                         }
-                        .font(.subheadline)
-                        .tint(NBTheme.primaryInk)
+                    } label: {
+                        HStack {
+                            Text("更多细项")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Image(systemName: showMoreOptions ? "chevron.up" : "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 18)
+                        .frame(height: 52)
+                        .background(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .fill(NBTheme.surface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .strokeBorder(NBTheme.hairline, lineWidth: 0.5)
+                        )
                     }
+                    .buttonStyle(.plain)
 
-                    Text("修改后切回键盘即刻生效。在退格键向左滑可快速整词删除或清空当前拼音，长按退格自动分段加速。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
+                    if showMoreOptions {
+                        NBCard(padding: 0, radius: 22) {
+                            VStack(spacing: 0) {
+                                Toggle("按键音", isOn: $model.config.activeTypingKeySound)
+                                    .padding(.horizontal, 18).frame(minHeight: 52)
+                                Divider().opacity(0.24).padding(.leading, 18)
+                                Toggle("按键气泡", isOn: $model.config.activeTypingKeyPopup)
+                                    .padding(.horizontal, 18).frame(minHeight: 52)
+                                Divider().opacity(0.24).padding(.leading, 18)
+                                Toggle("双击空格出句号", isOn: $model.config.activeTypingDoubleSpacePeriod)
+                                    .padding(.horizontal, 18).frame(minHeight: 52)
+                                Divider().opacity(0.24).padding(.leading, 18)
+                                Toggle("英文句首大写", isOn: $model.config.activeTypingAutoCapitalize)
+                                    .padding(.horizontal, 18).frame(minHeight: 52)
+                                Divider().opacity(0.24).padding(.leading, 18)
+                                Toggle("数字密码框自动切换", isOn: $model.config.activeTypingAutoSwitchContext)
+                                    .padding(.horizontal, 18).frame(minHeight: 52)
+                                Divider().opacity(0.24).padding(.leading, 18)
+                                Toggle("中英免切混输", isOn: $model.config.activeTypingMixedEnglish)
+                                    .padding(.horizontal, 18).frame(minHeight: 52)
+                                Divider().opacity(0.24).padding(.leading, 18)
+                                Toggle("模糊音辅助", isOn: $model.config.activeTypingFuzzyPinyin)
+                                    .padding(.horizontal, 18).frame(minHeight: 52)
+                            }
+                            .font(.body)
+                            .tint(NBTheme.primaryInk)
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 32)
+            .padding(.top, 16)
+            .padding(.bottom, 36)
         }
         .background(NBTheme.canvas.ignoresSafeArea())
-        .navigationTitle("补充键盘")
+        .navigationTitle("打字键盘")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-/// 二级配置页：润色力度与输入体验
+/// 二级配置页：润色力度与输入反馈
 private struct NBInputExperienceSettingsView: View {
     @ObservedObject var model: NBAppModel
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    NBSectionHeader(title: "润色力度与护栏")
-                    NBCard(padding: 16, radius: 20) {
-                        VStack(spacing: 14) {
-                            LevelRow(title: "去口误力度", selection: $model.config.polishClean)
-                            Divider().opacity(0.3)
-                            LevelRow(title: "整理格式", selection: $model.config.polishFormat)
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 12) {
+                    NBSectionHeader(title: "润色力度")
+                    NBCard(padding: 0, radius: 22) {
+                        VStack(spacing: 0) {
+                            LevelRow(title: "去口误", selection: $model.config.polishClean)
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 58)
+                            Divider().opacity(0.24).padding(.leading, 18)
+                            LevelRow(title: "理排版", selection: $model.config.polishFormat)
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 58)
                         }
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    NBSectionHeader(title: "输入体验")
-                    NBCard(padding: 16, radius: 20) {
-                        VStack(spacing: 12) {
-                            Toggle("短句去掉句末句号", isOn: $model.config.stripShortTrailingPeriod)
-                            Divider().opacity(0.3)
-                            Toggle("接上句自动补逗号", isOn: $model.config.commaBetween)
-                            Divider().opacity(0.3)
+                VStack(alignment: .leading, spacing: 12) {
+                    NBSectionHeader(title: "标点与震动")
+                    NBCard(padding: 0, radius: 22) {
+                        VStack(spacing: 0) {
+                            Toggle("短句去句末句号", isOn: $model.config.stripShortTrailingPeriod)
+                                .padding(.horizontal, 18).frame(minHeight: 54)
+                            Divider().opacity(0.24).padding(.leading, 18)
+                            Toggle("续说自动补逗号", isOn: $model.config.commaBetween)
+                                .padding(.horizontal, 18).frame(minHeight: 54)
+                            Divider().opacity(0.24).padding(.leading, 18)
                             Toggle("触觉震动反馈", isOn: $model.config.haptics)
+                                .padding(.horizontal, 18).frame(minHeight: 54)
                         }
-                        .font(.subheadline)
+                        .font(.body)
                         .tint(NBTheme.primaryInk)
                     }
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 32)
+            .padding(.top, 16)
+            .padding(.bottom, 36)
         }
         .background(NBTheme.canvas.ignoresSafeArea())
-        .navigationTitle("润色与输入体验")
+        .navigationTitle("润色与反馈")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -3059,37 +3656,36 @@ private struct ProviderCard: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Image(systemName: icon)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(selected ? NBTheme.primaryInk : .secondary)
                     Spacer()
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 16))
-                        .foregroundStyle(selected ? NBTheme.primaryInk : .secondary.opacity(0.3))
+                        .font(.system(size: 18))
+                        .foregroundStyle(selected ? NBTheme.primaryInk : .secondary.opacity(0.28))
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(NBTheme.primaryInk)
                     Text(subtitle)
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
                 }
             }
-            .padding(16)
+            .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(NBTheme.surface)
-                    .shadow(color: Color.black.opacity(selected ? 0.05 : 0.02), radius: 10, y: 4)
+                    .shadow(color: Color.black.opacity(selected ? 0.05 : 0.02), radius: 12, y: 4)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(selected ? NBTheme.activeBorder : NBTheme.hairline, lineWidth: selected ? 1.4 : 0.5)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(selected ? NBTheme.activeBorder : NBTheme.hairline, lineWidth: selected ? 1.5 : 0.5)
             )
         }
         .buttonStyle(.plain)
@@ -3102,18 +3698,20 @@ private struct LevelRow: View {
 
     var body: some View {
         HStack {
-            Text(title).font(.subheadline)
+            Text(title).font(.body)
             Spacer()
             HStack(spacing: 4) {
                 ForEach(NBPolishLevel.allCases, id: \.self) { level in
                     Button {
-                        selection = level
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            selection = level
+                        }
                     } label: {
                         Text(level.title)
-                            .font(.caption.weight(selection == level ? .semibold : .medium))
+                            .font(.subheadline.weight(selection == level ? .semibold : .regular))
                             .foregroundStyle(selection == level ? NBTheme.primaryButtonFg : .secondary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
                             .background(Capsule().fill(selection == level ? NBTheme.primaryButtonBg : Color.clear))
                     }
                     .buttonStyle(.plain)
@@ -3130,8 +3728,8 @@ private struct FieldRow: View {
     @Binding var text: String
 
     var body: some View {
-        HStack {
-            Text(label).font(.subheadline)
+        HStack(spacing: 12) {
+            Text(label).font(.body)
             Spacer()
             TextField("", text: $text)
                 .font(.subheadline.monospaced())

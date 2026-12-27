@@ -81,6 +81,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 		A10000000000000000000008 = {{isa = PBXBuildFile; fileRef = A30000000000000000000003; }};
 		A1000000000000000000000C = {{isa = PBXBuildFile; fileRef = A30000000000000000000005; }};
 		B00100010000000000000001 /* NBIMEApp.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100010000000000000001 /* NBIMEApp.swift */; }};
+		B00100950000000000000001 /* NBHabitStrategyView.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100950000000000000001 /* NBHabitStrategyView.swift */; }};
 		B00100020000000000000001 /* NBConfig.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100020000000000000001 /* NBConfig.swift */; }};
 		B00100030000000000000001 /* NBTextPipeline.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100030000000000000001 /* NBTextPipeline.swift */; }};
 		B00100040000000000000001 /* NBASRClient.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100040000000000000001 /* NBASRClient.swift */; }};
@@ -88,6 +89,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 		B00100920000000000000001 /* NBVoiceGateway.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100920000000000000001 /* NBVoiceGateway.swift */; }};
 		B00100930000000000000001 /* NBVoiceTurn.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100930000000000000001 /* NBVoiceTurn.swift */; }};
 		B00100050000000000000001 /* NBAntigravityHalo.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100050000000000000001 /* NBAntigravityHalo.swift */; }};
+		B00100940000000000000001 /* NBAISystem.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100940000000000000001 /* NBAISystem.swift */; }};
 		B00100060000000000000001 /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = F00100060000000000000001 /* Assets.xcassets */; }};
 		B00100070000000000000001 /* NBIMEKeyboard.appex in Embed Foundation Extensions */ = {{isa = PBXBuildFile; fileRef = P00200010000000000000001 /* NBIMEKeyboard.appex */; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, ); }}; }};
 
@@ -97,12 +99,14 @@ PBXPROJ = f"""// !$*UTF8*$!
 		B00200080000000000000001 /* NBInputEngine.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200060000000000000001 /* NBInputEngine.swift */; }};
 		B00200090000000000000001 /* NBClipboardBanner.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200070000000000000001 /* NBClipboardBanner.swift */; }};
 		B00200100000000000000001 /* NBTypingKeyboardView.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200080000000000000001 /* NBTypingKeyboardView.swift */; }};
+		B00200110000000000000001 /* NBAIPanelView.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00200090000000000000001 /* NBAIPanelView.swift */; }};
 		B00200030000000000000001 /* NBConfig.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100020000000000000001 /* NBConfig.swift */; }};
 		B00200040000000000000001 /* NBTextPipeline.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100030000000000000001 /* NBTextPipeline.swift */; }};
 		B00200050000000000000001 /* NBASRClient.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100040000000000000001 /* NBASRClient.swift */; }};
 		B00200910000000000000001 /* NBOpus.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100910000000000000001 /* NBOpus.swift */; }};
 		B00200920000000000000001 /* NBVoiceGateway.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100920000000000000001 /* NBVoiceGateway.swift */; }};
 		B00200930000000000000001 /* NBVoiceTurn.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100930000000000000001 /* NBVoiceTurn.swift */; }};
+		B00200940000000000000001 /* NBAISystem.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100940000000000000001 /* NBAISystem.swift */; }};
 		B00200060000000000000001 /* NBAntigravityHalo.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100050000000000000001 /* NBAntigravityHalo.swift */; }};
 {chr(10).join(core_app_build_files)}
 {chr(10).join(core_kb_build_files)}
@@ -143,12 +147,14 @@ PBXPROJ = f"""// !$*UTF8*$!
 		P00200010000000000000001 /* NBIMEKeyboard.appex */ = {{isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NBIMEKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; }};
 
 		F00100010000000000000001 /* NBIMEApp.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/NBIMEApp.swift; sourceTree = "<group>"; }};
+		F00100950000000000000001 /* NBHabitStrategyView.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/NBHabitStrategyView.swift; sourceTree = "<group>"; }};
 		F00100020000000000000001 /* NBConfig.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBConfig.swift; sourceTree = "<group>"; }};
 		F00100030000000000000001 /* NBTextPipeline.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBTextPipeline.swift; sourceTree = "<group>"; }};
 		F00100040000000000000001 /* NBASRClient.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBASRClient.swift; sourceTree = "<group>"; }};
 		F00100910000000000000001 /* NBOpus.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBOpus.swift; sourceTree = "<group>"; }};
 		F00100920000000000000001 /* NBVoiceGateway.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBVoiceGateway.swift; sourceTree = "<group>"; }};
 		F00100930000000000000001 /* NBVoiceTurn.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBVoiceTurn.swift; sourceTree = "<group>"; }};
+		F00100940000000000000001 /* NBAISystem.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBAISystem.swift; sourceTree = "<group>"; }};
 		F00100050000000000000001 /* NBAntigravityHalo.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBAntigravityHalo.swift; sourceTree = "<group>"; }};
 		F00100060000000000000001 /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App/Assets.xcassets; sourceTree = "<group>"; }};
 		F00100070000000000000001 /* App/Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = App/Info.plist; sourceTree = "<group>"; }};
@@ -160,6 +166,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 		F00200060000000000000001 /* NBInputEngine.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/NBInputEngine.swift; sourceTree = "<group>"; }};
 		F00200070000000000000001 /* NBClipboardBanner.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/NBClipboardBanner.swift; sourceTree = "<group>"; }};
 		F00200080000000000000001 /* NBTypingKeyboardView.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/NBTypingKeyboardView.swift; sourceTree = "<group>"; }};
+		F00200090000000000000001 /* NBAIPanelView.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keyboard/NBAIPanelView.swift; sourceTree = "<group>"; }};
 		F00200030000000000000001 /* Keyboard/Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Keyboard/Info.plist; sourceTree = "<group>"; }};
 		F00200040000000000000001 /* Keyboard/NBIMEKeyboard.entitlements */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Keyboard/NBIMEKeyboard.entitlements; sourceTree = "<group>"; }};
 {chr(10).join(core_file_refs)}
@@ -213,6 +220,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 			isa = PBXGroup;
 			children = (
 				F00100010000000000000001 /* NBIMEApp.swift */,
+				F00100950000000000000001 /* NBHabitStrategyView.swift */,
 				F00100060000000000000001 /* Assets.xcassets */,
 				F00100070000000000000001 /* App/Info.plist */,
 				F00100080000000000000001 /* App/NBIME.entitlements */,
@@ -229,6 +237,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 				F00200060000000000000001 /* NBInputEngine.swift */,
 				F00200070000000000000001 /* NBClipboardBanner.swift */,
 				F00200080000000000000001 /* NBTypingKeyboardView.swift */,
+				F00200090000000000000001 /* NBAIPanelView.swift */,
 				F00200030000000000000001 /* Keyboard/Info.plist */,
 				F00200040000000000000001 /* Keyboard/NBIMEKeyboard.entitlements */,
 			);
@@ -244,6 +253,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 				F00100910000000000000001 /* NBOpus.swift */,
 				F00100920000000000000001 /* NBVoiceGateway.swift */,
 				F00100930000000000000001 /* NBVoiceTurn.swift */,
+				F00100940000000000000001 /* NBAISystem.swift */,
 				F00100050000000000000001 /* NBAntigravityHalo.swift */,
 			);
 			name = Shared;
@@ -380,12 +390,14 @@ PBXPROJ = f"""// !$*UTF8*$!
 				A10000000000000000000007,
 				A1000000000000000000000B,
 				B00100010000000000000001 /* NBIMEApp.swift in Sources */,
+				B00100950000000000000001 /* NBHabitStrategyView.swift in Sources */,
 				B00100020000000000000001 /* NBConfig.swift in Sources */,
 				B00100030000000000000001 /* NBTextPipeline.swift in Sources */,
 				B00100040000000000000001 /* NBASRClient.swift in Sources */,
 				B00100910000000000000001 /* NBOpus.swift in Sources */,
 				B00100920000000000000001 /* NBVoiceGateway.swift in Sources */,
 				B00100930000000000000001 /* NBVoiceTurn.swift in Sources */,
+				B00100940000000000000001 /* NBAISystem.swift in Sources */,
 				B00100050000000000000001 /* NBAntigravityHalo.swift in Sources */,
 {chr(10).join(core_app_sources)}
 			);
@@ -404,12 +416,14 @@ PBXPROJ = f"""// !$*UTF8*$!
 				B00200080000000000000001 /* NBInputEngine.swift in Sources */,
 				B00200090000000000000001 /* NBClipboardBanner.swift in Sources */,
 				B00200100000000000000001 /* NBTypingKeyboardView.swift in Sources */,
+				B00200110000000000000001 /* NBAIPanelView.swift in Sources */,
 				B00200030000000000000001 /* NBConfig.swift in Sources */,
 				B00200040000000000000001 /* NBTextPipeline.swift in Sources */,
 				B00200050000000000000001 /* NBASRClient.swift in Sources */,
 				B00200910000000000000001 /* NBOpus.swift in Sources */,
 				B00200920000000000000001 /* NBVoiceGateway.swift in Sources */,
 				B00200930000000000000001 /* NBVoiceTurn.swift in Sources */,
+				B00200940000000000000001 /* NBAISystem.swift in Sources */,
 				B00200060000000000000001 /* NBAntigravityHalo.swift in Sources */,
 {chr(10).join(core_kb_sources)}
 			);

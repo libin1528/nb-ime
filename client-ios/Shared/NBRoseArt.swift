@@ -65,6 +65,7 @@ final class NBDragonView: UIView {
     private var current: Pose = .prone
     private var nextPose: DispatchWorkItem?
     private var voicePeak: Float = 0
+    private var idleBlinksRemaining = 1
     private var motionEnabled: Bool {
         window != nil && !isHidden && UIView.areAnimationsEnabled && !UIAccessibility.isReduceMotionEnabled
     }
@@ -163,6 +164,7 @@ final class NBDragonView: UIView {
         layer.removeAnimation(forKey: "weight")
         sprite.layer.removeAllAnimations()
         stars.emitterCells = nil
+        idleBlinksRemaining = 1
         guard !isHidden else { return }
         current = target
         sprite.image = NBRoseArt.frames[current.rawValue]
@@ -173,6 +175,8 @@ final class NBDragonView: UIView {
         guard !isHidden, mood != newMood || completed else { return }
         let previous = mood
         mood = newMood
+        idleBlinksRemaining = 1
+        sprite.layer.removeAnimation(forKey: "breath")
         guard motionEnabled else { refreshMotion(); return }
         stopSequence()
         if newMood == .searching && previous == .resting && current.height == 0 {
@@ -279,12 +283,15 @@ final class NBDragonView: UIView {
             breath.duration = 1.85
             breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             breath.autoreverses = true
-            breath.repeatCount = .infinity
+            // 待机仅呼吸 2 轮后静息，释放屏幕刷新率省电；录音/思考态保持连续呼吸
+            breath.repeatCount = (mood == .resting) ? 2 : .infinity
             sprite.layer.add(breath, forKey: "breath")
         }
         switch mood {
         case .resting:
-            after(.random(in: 3.1...5.6)) { dragon in
+            guard idleBlinksRemaining > 0 else { return }
+            idleBlinksRemaining -= 1
+            after(.random(in: 2.8...4.5)) { dragon in
                 dragon.pose(.asleep)
                 dragon.after(0.16) { $0.play([.prone]) }
             }
