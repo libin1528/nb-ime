@@ -49,6 +49,8 @@ struct VoiceEdit {
         var versions: [(text: String, instruction: String)] = []
         var prompt = ""
         var options: [Option] = []
+        // 确认提案属于当前草稿。短按确认和回车确认应拿到同一项。
+        var proposal: NBAIUnifiedProposal?
         var canConfirm: Bool { !versions.isEmpty && options.isEmpty }
         var waiting: Bool { !versions.isEmpty || !options.isEmpty }
 

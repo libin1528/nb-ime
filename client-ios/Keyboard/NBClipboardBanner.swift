@@ -21,19 +21,10 @@ final class NBClipboardBannerView: UIView {
         didSet { applyAppearance() }
     }
 
-    /// 语音界面下方且“下滑”已绑定粘贴时，展示「下滑粘贴 ↓」紧凑小标识
-    var showsSwipeDownHint: Bool = false {
+    var showsSwipeDownHint = false {
         didSet {
             guard oldValue != showsSwipeDownHint else { return }
-            updateTitle()
-        }
-    }
-
-    /// 默认皮肤极简纯图标模式（去掉文字，仅以剪贴板与下滑箭头图形示意）
-    var iconOnly: Bool = false {
-        didSet {
-            guard oldValue != iconOnly else { return }
-            updateTitle()
+            contentButton.accessibilityHint = showsSwipeDownHint ? "也可以下滑粘贴" : nil
         }
     }
 
@@ -64,16 +55,13 @@ final class NBClipboardBannerView: UIView {
         clipsToBounds = true
 
         contentButton.translatesAutoresizingMaskIntoConstraints = false
-        contentButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
-        contentButton.titleLabel?.lineBreakMode = .byTruncatingTail
-        contentButton.contentHorizontalAlignment = .leading
         contentButton.setImage(
-            UIImage(systemName: "doc.on.clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
+            UIImage(systemName: "doc.on.clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)),
             for: .normal
         )
-        contentButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 4)
+        contentButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 2)
+        contentButton.accessibilityLabel = "粘贴剪贴板"
         contentButton.addTarget(self, action: #selector(handlePasteTap), for: .touchUpInside)
-        updateTitle()
 
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         closeButton.setImage(
@@ -104,27 +92,6 @@ final class NBClipboardBannerView: UIView {
         ])
 
         applyAppearance()
-    }
-
-    private func updateTitle() {
-        if iconOnly {
-            contentButton.setImage(
-                UIImage(systemName: "doc.on.clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)),
-                for: .normal
-            )
-            contentButton.setAttributedTitle(nil, for: .normal)
-            contentButton.setTitle(nil, for: .normal)
-            contentButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 2)
-            contentButton.accessibilityLabel = "粘贴剪贴板"
-        } else {
-            contentButton.setAttributedTitle(nil, for: .normal)
-            contentButton.setImage(
-                UIImage(systemName: "doc.on.clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)),
-                for: .normal
-            )
-            contentButton.setTitle(showsSwipeDownHint ? " 下滑粘贴 ↓" : " 粘贴剪贴板", for: .normal)
-            contentButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 4)
-        }
     }
 
     private static var consumedChangeCount: Int? {
@@ -189,6 +156,7 @@ final class NBClipboardBannerView: UIView {
             UIView.animate(withDuration: 0.16, animations: {
                 self.alpha = 0
             }, completion: { _ in
+                guard !self.isShowingPrompt else { return }
                 self.isHidden = true
                 self.alpha = 1
                 self.onDismiss?()

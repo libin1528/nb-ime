@@ -285,10 +285,7 @@ final class NBAIToastBubbleView: UIView {
     }
 }
 
-/// 极简记忆与使用习惯确认卡（一眼扫懂版）：
-/// - 实色卡片、无 UIScrollView（彻底消除 iOS 顶部边缘模糊遮挡与底层图标透出）；
-/// - 只向用户呈现「触发 → 效果」，底层 Prompt 细节沉淀在后台与主 App 详情页；
-/// - 严格锚定在底栏上方，底栏「✦ AI」键永远可按住继续语音确认或调整。
+/// 标题和操作始终可见。仅正文滚动，底栏 AI 键仍可继续语音确认或调整。
 final class NBMemoryProposalView: UIView {
     var onConfirm: ((NBAILearningProposal) -> Void)?
     var onDismiss: (() -> Void)?
@@ -305,17 +302,25 @@ final class NBMemoryProposalView: UIView {
     private let voiceBadgeLabel = UILabel()
     private let closeButton = UIButton(type: .system)
 
+    private let bodyScroll = UIScrollView()
     private let bodyStack = UIStackView()
     private let cueLabel = UILabel()
-    private let previewBox = UIView()
     private let previewLabel = UILabel()
+    private let detailLabel = UILabel()
 
     private let footerStack = UIStackView()
     private let confirmButton = UIButton(type: .system)
     private let ignoreButton = UIButton(type: .system)
     private let voiceHintLabel = UILabel()
 
-    private static let aiAccent = UIColor(red: 0.44, green: 0.36, blue: 0.96, alpha: 1.0)
+    private static let aiAccent = UIColor(red: 0.36, green: 0.29, blue: 0.82, alpha: 1)
+    private static let destructiveAccent = UIColor(red: 0.74, green: 0.13, blue: 0.18, alpha: 1)
+    private static let aiInk = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.76, green: 0.73, blue: 1, alpha: 1) : aiAccent
+    }
+    private static let warningInk = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 1, green: 0.59, blue: 0.62, alpha: 1) : destructiveAccent
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -331,16 +336,17 @@ final class NBMemoryProposalView: UIView {
     func present(_ proposal: NBAILearningProposal, textFixNote: String? = nil) {
         currentProposal = proposal
         setVoiceStatus(nil)
+        bodyScroll.setContentOffset(.zero, animated: false)
+        titleLabel.textColor = Self.aiInk
+        confirmButton.backgroundColor = Self.aiAccent
+        cueLabel.text = nil
+        detailLabel.text = nil
 
         switch proposal {
         case .rule(let draft, let summary):
-            titleLabel.text = "✦ \(draft.name)"
-            let cleanTrigger = draft.trigger
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "。，,：:"))
-            let shortTrigger = cleanTrigger.count > 22 ? String(cleanTrigger.prefix(22)) + "…" : cleanTrigger
-            cueLabel.text = "\(shortTrigger) →"
-            cueLabel.isHidden = shortTrigger.isEmpty
+            titleLabel.text = "确认保存输入习惯？"
+            let trigger = draft.trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            cueLabel.text = trigger.isEmpty ? "「\(draft.name)」" : "「\(draft.name)」\(trigger)"
 
             let output = draft.exampleOutput.trimmingCharacters(in: .whitespacesAndNewlines)
             if !output.isEmpty {
@@ -348,36 +354,45 @@ final class NBMemoryProposalView: UIView {
             } else {
                 previewLabel.text = summary.isEmpty ? draft.instruction : summary
             }
-            previewBox.isHidden = false
-            confirmButton.setTitle("记住", for: .normal)
+            confirmButton.setTitle("保存", for: .normal)
+            confirmButton.accessibilityLabel = "保存输入习惯「\(draft.name)」"
 
-        case .memory(let entry, let summary, _):
-            titleLabel.text = "✦ 记住习惯"
+        case .memory(let entry, let summary, let hotwords):
+            titleLabel.text = "确认写入个人记忆？"
             let cleanedEntry = entry
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: #"^[-*•]\s*"#, with: "", options: .regularExpression)
             if let note = textFixNote, !note.isEmpty {
                 cueLabel.text = note
-                cueLabel.isHidden = false
             } else if !summary.isEmpty && summary != cleanedEntry {
                 cueLabel.text = summary
-                cueLabel.isHidden = false
-            } else {
-                cueLabel.isHidden = true
             }
             previewLabel.text = cleanedEntry
-            previewBox.isHidden = false
+            if !hotwords.isEmpty { detailLabel.text = "热词　" + hotwords.joined(separator: "、") }
             confirmButton.setTitle("记住", for: .normal)
+            confirmButton.accessibilityLabel = "记住这条个人记忆"
 
         case .deleteRule(let ruleName, let summary):
-            titleLabel.text = "✦ 删除「\(ruleName)」"
-            cueLabel.text = summary
-            cueLabel.isHidden = summary.isEmpty
-            previewBox.isHidden = true
+            titleLabel.text = "确认删除输入习惯？"
+            titleLabel.textColor = Self.warningInk
+            previewLabel.text = "「\(ruleName)」"
+            detailLabel.text = summary
             confirmButton.setTitle("删除", for: .normal)
+            confirmButton.backgroundColor = Self.destructiveAccent
+            confirmButton.accessibilityLabel = "删除输入习惯「\(ruleName)」"
 
         case .confirmPending, .dismissPending:
             break
+        }
+        cueLabel.isHidden = cueLabel.text?.isEmpty ?? true
+        detailLabel.isHidden = detailLabel.text?.isEmpty ?? true
+    }
+
+    /// 网络等待按钮覆在标题栏时保留原布局，关闭键始终可用。
+    func setHeaderObscured(_ obscured: Bool) {
+        for label in [titleLabel, voiceBadgeLabel] {
+            label.alpha = obscured ? 0 : 1
+            label.isAccessibilityElement = !obscured
         }
     }
 
@@ -385,7 +400,7 @@ final class NBMemoryProposalView: UIView {
     func setVoiceStatus(_ text: String?, isError: Bool = false) {
         if let text, !text.isEmpty {
             voiceBadgeLabel.text = text
-            voiceBadgeLabel.textColor = isError ? .systemRed : Self.aiAccent
+            voiceBadgeLabel.textColor = isError ? Self.warningInk : Self.aiInk
             voiceBadgeLabel.isHidden = false
         } else {
             voiceBadgeLabel.isHidden = true
@@ -403,23 +418,24 @@ final class NBMemoryProposalView: UIView {
         addSubview(cardView)
 
         titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        titleLabel.textColor = Self.aiAccent
-        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.accessibilityTraits.insert(.header)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         voiceBadgeLabel.font = .systemFont(ofSize: 12, weight: .medium)
         voiceBadgeLabel.lineBreakMode = .byTruncatingMiddle
+        voiceBadgeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         voiceBadgeLabel.isHidden = true
 
         closeButton.setImage(
             UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)),
             for: .normal
         )
-        closeButton.tintColor = .tertiaryLabel
-        closeButton.accessibilityLabel = "关闭"
+        closeButton.tintColor = .secondaryLabel
+        closeButton.accessibilityLabel = "关闭确认卡"
         closeButton.addTarget(self, action: #selector(tapDismiss), for: .touchUpInside)
         NSLayoutConstraint.activate([
-            closeButton.widthAnchor.constraint(equalToConstant: 34),
-            closeButton.heightAnchor.constraint(equalToConstant: 34),
+            closeButton.widthAnchor.constraint(equalToConstant: 44),
+            closeButton.heightAnchor.constraint(equalToConstant: 44),
         ])
 
         let hSpacer = UIView()
@@ -434,37 +450,29 @@ final class NBMemoryProposalView: UIView {
         headerStack.addArrangedSubview(voiceBadgeLabel)
         headerStack.addArrangedSubview(closeButton)
 
-        // 中央核心内容区：极简两段（触发一句话 + 高亮效果预览盒），留足空气感
+        // 让长文本决定内容高度，不挤压确认键，也不让系统的边缘模糊遮住文字。
+        bodyScroll.translatesAutoresizingMaskIntoConstraints = false
+        bodyScroll.contentInsetAdjustmentBehavior = .never
+        bodyScroll.showsHorizontalScrollIndicator = false
+        if #available(iOS 26.0, *) {
+            bodyScroll.topEdgeEffect.isHidden = true
+            bodyScroll.bottomEdgeEffect.isHidden = true
+        }
         bodyStack.axis = .vertical
-        bodyStack.spacing = 9
+        bodyStack.spacing = 5
         bodyStack.alignment = .fill
         bodyStack.translatesAutoresizingMaskIntoConstraints = false
-
-        cueLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        cueLabel.textColor = .secondaryLabel
-        cueLabel.numberOfLines = 1
-        cueLabel.lineBreakMode = .byTruncatingTail
-
-        previewBox.translatesAutoresizingMaskIntoConstraints = false
-        previewBox.layer.cornerRadius = 14
-        previewBox.layer.cornerCurve = .continuous
-
-        previewLabel.translatesAutoresizingMaskIntoConstraints = false
+        bodyScroll.addSubview(bodyStack)
+        for label in [cueLabel, previewLabel, detailLabel] {
+            label.numberOfLines = 0
+            label.lineBreakMode = .byWordWrapping
+            label.font = .systemFont(ofSize: 13, weight: .regular)
+            label.textColor = .secondaryLabel
+            label.setContentCompressionResistancePriority(.required, for: .vertical)
+            bodyStack.addArrangedSubview(label)
+        }
         previewLabel.font = .systemFont(ofSize: 15, weight: .medium)
         previewLabel.textColor = .label
-        previewLabel.numberOfLines = 3
-        previewLabel.lineBreakMode = .byTruncatingTail
-        previewBox.addSubview(previewLabel)
-
-        NSLayoutConstraint.activate([
-            previewLabel.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 12),
-            previewLabel.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: -12),
-            previewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 14),
-            previewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -14),
-        ])
-
-        bodyStack.addArrangedSubview(cueLabel)
-        bodyStack.addArrangedSubview(previewBox)
 
         // 底部原生级大拇指操作栏（42pt 高）
         confirmButton.setTitle("记住", for: .normal)
@@ -485,7 +493,8 @@ final class NBMemoryProposalView: UIView {
 
         voiceHintLabel.text = "按住 AI 可改"
         voiceHintLabel.font = .systemFont(ofSize: 12, weight: .regular)
-        voiceHintLabel.textColor = .tertiaryLabel
+        voiceHintLabel.textColor = .secondaryLabel
+        voiceHintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         voiceHintLabel.textAlignment = .right
         voiceHintLabel.lineBreakMode = .byTruncatingTail
 
@@ -498,29 +507,41 @@ final class NBMemoryProposalView: UIView {
         footerStack.addArrangedSubview(voiceHintLabel)
 
         cardView.addSubview(headerStack)
-        cardView.addSubview(bodyStack)
+        cardView.addSubview(bodyScroll)
         cardView.addSubview(footerStack)
 
+        let content = bodyScroll.contentLayoutGuide
+        let viewport = bodyScroll.frameLayoutGuide
+        // 短文在视口内居中，长文从首行开始滚动。
+        let fitHeight = content.heightAnchor.constraint(equalTo: viewport.heightAnchor)
+        fitHeight.priority = .defaultLow
         NSLayoutConstraint.activate([
-            cardView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            cardView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            cardView.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            cardView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
             cardView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             cardView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
 
-            headerStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
+            headerStack.topAnchor.constraint(equalTo: cardView.topAnchor),
             headerStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
-            headerStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
-            headerStack.heightAnchor.constraint(equalToConstant: 30),
+            headerStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -2),
+            headerStack.heightAnchor.constraint(equalToConstant: 44),
 
-            bodyStack.centerYAnchor.constraint(equalTo: cardView.centerYAnchor, constant: -4),
-            bodyStack.topAnchor.constraint(greaterThanOrEqualTo: headerStack.bottomAnchor, constant: 8),
-            bodyStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
-            bodyStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -16),
-            bodyStack.bottomAnchor.constraint(lessThanOrEqualTo: footerStack.topAnchor, constant: -10),
+            bodyScroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor),
+            bodyScroll.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
+            bodyScroll.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -6),
+            bodyScroll.bottomAnchor.constraint(equalTo: footerStack.topAnchor, constant: -4),
+            content.widthAnchor.constraint(equalTo: viewport.widthAnchor),
+            content.heightAnchor.constraint(greaterThanOrEqualTo: viewport.heightAnchor),
+            fitHeight,
+            bodyStack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            bodyStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            bodyStack.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor),
+            bodyStack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor),
+            bodyStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
 
             footerStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
             footerStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -16),
-            footerStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -14),
+            footerStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -6),
             footerStack.heightAnchor.constraint(equalToConstant: 42),
         ])
     }
@@ -545,8 +566,7 @@ final class NBMemoryProposalView: UIView {
             ? UIColor(white: 1, alpha: 0.08)
             : UIColor(white: 0, alpha: 0.06)).cgColor
         ignoreButton.backgroundColor = dark ? UIColor(white: 1, alpha: 0.11) : UIColor(white: 0, alpha: 0.06)
-        ignoreButton.setTitleColor(.secondaryLabel, for: .normal)
-        previewBox.backgroundColor = dark ? UIColor(white: 1, alpha: 0.08) : UIColor(white: 0, alpha: 0.045)
+        ignoreButton.setTitleColor(.label, for: .normal)
     }
 
     @objc private func tapConfirm() {

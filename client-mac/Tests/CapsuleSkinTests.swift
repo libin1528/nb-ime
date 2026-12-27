@@ -57,12 +57,17 @@ import Cocoa
         check(panel.ignoresMouseEvents, "没有内建麦时提示不会截取鼠标")
         check(panel.contentView === warningSurface && panel.hasShadow, "切回通透玻璃恢复系统投影")
         capsule.hide()
-        check(CapsuleSkin(storedValue: nil) == .intelligence, "旧配置保留 AI 流光")
-        check(CapsuleSkin(storedValue: "unknown") == .intelligence, "未知皮肤安全回退")
+        check(CapsuleSkin(storedValue: nil) == .staff, "未设置皮肤时使用光影琴谱")
+        check(CapsuleSkin(storedValue: "ghost") == .staff, "已移除的皮肤安全回退到光影琴谱")
+        check(CapsuleSkin(storedValue: "unknown") == .staff, "未知皮肤安全回退")
         let surface = CapsuleSurface()
         let view = surface.content
-        for skin in [CapsuleSkin.intelligence, .ghost] {
+        for skin in CapsuleSkin.allCases {
             surface.skin = skin
+            view.mode = .note("exclamationmark.triangle", String(repeating: "请检查输入位置。", count: 12))
+            let warning = view.desiredSize()
+            check(warning.width == skin.expandedWidth && warning.height > skin.rowHeight &&
+                  warning.height <= skin.lineHeight * 3 + 14, "\(skin)：长提醒限制在展开宽度和三行内")
             for status: PasteStatus in [.waitingForFocus, .targetChanged, .unsupported] {
                 guard let notice = Capsule.Mode.pasteNotice(status) else {
                     check(false, "\(skin) / \(status)：保留等待或恢复提示")
@@ -74,7 +79,13 @@ import Cocoa
                       "\(skin) / \(status)：状态文案保留单行和正常高度")
             }
             warningSurface.skin = skin
+            capsule.showThinking(aiMode: true)
+            capsule.showEditChoices(prompt: "确认保存输入习惯？", labels: ["保存", "取消"],
+                                    state: .proposal(detail: String(repeating: "一段需要确认的说明。", count: 30)))
+            capsule.hideThinkingIfNeeded()
+            check(capsule.isShowingProposal, "\(skin)：收起旧的处理状态不会关闭确认卡")
             capsule.showListening(editing: true)
+            check(!capsule.isShowingProposal && panel.ignoresMouseEvents, "\(skin)：新一轮收音解除确认卡和鼠标拦截")
             check(warningSurface.content.listeningLabel == "说指令", "\(skin)：编辑模式明确提示指令")
             capsule.showThinking(editing: true)
             check(warningSurface.content.thinkingLabel == "编辑中", "\(skin)：编辑模式保留到处理阶段")
@@ -84,22 +95,19 @@ import Cocoa
             capsule.updatePasteFeedback(.posted, isCurrent: true)
             check(!warningSurface.content.delivered, "\(skin)：发键但未观测落字不显示完成徽标")
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-            let folded = { skin == .ghost ? warningSurface.content.mode == .idle : !panel.isVisible }
-            check(folded(), "\(skin)：发键后收起，不显示成功面板")
+            check(!panel.isVisible, "\(skin)：发键后收起，不显示成功面板")
             capsule.updatePasteFeedback(.observed, isCurrent: true)
-            check(folded(), "\(skin)：落字观测到得晚也不会重新打开提示")
+            check(!panel.isVisible, "\(skin)：落字观测到得晚也不会重新打开提示")
             capsule.showThinking()
-            if skin != .ghost {
-                capsule.updatePasteFeedback(.posted, isCurrent: true)
-                capsule.updatePasteFeedback(.observed, isCurrent: true)
-                check(warningSurface.content.delivered, "\(skin)：淡出期间收到确认，原位显示完成徽标")
-                capsule.showListening()
-                check(!warningSurface.content.delivered, "\(skin)：下一轮没有残留完成状态")
-                capsule.showThinking()
-            }
+            capsule.updatePasteFeedback(.posted, isCurrent: true)
+            capsule.updatePasteFeedback(.observed, isCurrent: true)
+            check(warningSurface.content.delivered, "\(skin)：淡出期间收到确认，原位显示完成徽标")
+            capsule.showListening()
+            check(!warningSurface.content.delivered, "\(skin)：下一轮没有残留完成状态")
+            capsule.showThinking()
             capsule.updatePasteFeedback(.targetChanged, isCurrent: true, canShowNotice: false)
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-            check(folded(), "\(skin)：短按新热键时上一句取消，旧等待状态收起且不弹出提示")
+            check(!panel.isVisible, "\(skin)：短按新热键时上一句取消，旧等待状态收起且不弹出提示")
             capsule.showListening()
             capsule.updatePasteFeedback(.posted, isCurrent: false)
             capsule.updatePasteFeedback(.unsupported, isCurrent: false)
@@ -285,30 +293,6 @@ import Cocoa
             check(palette.spectrum.count == 4, "Antigravity 包含完整的谷歌四色光谱")
             check(CapsuleSkin.minimal.minimalBorder(dark: dark).alphaComponent > 0.08, "极简平面保留 1px 精密边界")
         }
-        check(CapsuleSkin(storedValue: "ghost") == .ghost, "小幽灵皮肤可从配置恢复")
-        check(CapsuleSkin.ghost.isPersistentCompanion && !CapsuleSkin.antigravity.isPersistentCompanion, "仅小幽灵启用常驻伴侣交互形态")
-        view.skin = .ghost
-        view.clearPreview()
-        let pureSlot = NSSize(width: GhostCompanion.slotSize, height: GhostCompanion.slotSize)
-        for mode: Capsule.Mode in [.idle, .listening, .thinking, .done(12), .miss, .offline] {
-            view.mode = mode
-            check(view.desiredSize() == pureSlot, "小幽灵 \(mode) 纯图形表达，不弹笨重语音条")
-        }
-        view.mode = .note("mic.slash", "没听到声音")
-        check(view.desiredSize().width > pureSlot.width, "小幽灵系统提醒保留轻气泡")
-        var gState = GhostState()
-        for _ in 0..<250 { gState.tick(dt: 0.1, mode: .idle, quiet: false, ghostOnRight: true, reduceMotion: false) }
-        check(gState.isNapping, "小幽灵长久待机自动进入轻打盹状态")
-        check(gState.opacity < 0.55, "小幽灵非活跃待机保持柔和半透明（\(gState.opacity)）")
-        gState.wake()
-        check(!gState.isNapping, "交互或说话时立即从打盹唤醒")
-        for _ in 0..<30 { gState.tick(dt: 0.05, mode: .listening, quiet: false, ghostOnRight: true, reduceMotion: false) }
-        check(gState.opacity > 0.98, "小幽灵活跃收音时恢复完全不透明（\(gState.opacity)）")
-        for _ in 0..<40 { gState.tick(dt: 0.05, mode: .idle, quiet: false, ghostOnRight: true, reduceMotion: false) }
-        check(gState.opacity < 0.55, "小幽灵回到待机后平滑恢复半透明（\(gState.opacity)）")
-        gState.isHovered = true
-        for _ in 0..<30 { gState.tick(dt: 0.05, mode: .idle, quiet: false, ghostOnRight: true, reduceMotion: false) }
-        check(gState.opacity > 0.98, "鼠标悬停交互时恢复完全不透明")
         check(CapsuleSkin.minimal.textFont.pointSize < CapsuleSkin.glass.textFont.pointSize, "平面字号比玻璃小")
         check(CapsuleSkin.minimal.rowHeight < CapsuleSkin.glass.rowHeight, "平面状态条比玻璃小")
         print("Capsule skins: \(passed) passed, \(failed) failed")

@@ -281,6 +281,7 @@ final class NBTypingKeyboardView: UIView {
     }
 
     func updateReturnKey(title: String, prominent: Bool) {
+        guard returnTitle != title || returnProminent != prominent else { return }
         returnTitle = title
         returnProminent = prominent
         returnButtonRef?.setTitle(title, for: .normal)
@@ -295,10 +296,11 @@ final class NBTypingKeyboardView: UIView {
         refreshCandidateUI()
     }
 
-    func updateVoiceRibbon(mode: VoiceRibbonMode, errorNotice: String? = nil) {
+    func updateVoiceRibbon(mode: VoiceRibbonMode, errorNotice: String? = nil, obscured: Bool = false) {
         voiceRibbonMode = mode
 
         if let errorNotice, !errorNotice.isEmpty {
+            guard !isTrackpadHintVisible else { return }
             voiceParticleRibbon.setMode(.hidden)
             trackpadHintLabel.text = errorNotice
             trackpadHintLabel.textColor = .systemRed
@@ -320,7 +322,7 @@ final class NBTypingKeyboardView: UIView {
             toolbarContainer.isHidden = true
             candidateBar.isHidden = true
             trackpadHintLabel.isHidden = true
-            voiceParticleRibbon.setMode(mode)
+            voiceParticleRibbon.setMode(obscured ? .hidden : mode)
         }
 
         updateSpaceKeyVoiceVisual()
@@ -442,7 +444,6 @@ final class NBTypingKeyboardView: UIView {
 
         clipboardBanner.translatesAutoresizingMaskIntoConstraints = false
         clipboardBanner.monochrome = true
-        clipboardBanner.iconOnly = true
         clipboardBanner.onPaste = { [weak self] text in
             guard let self else { return }
             self.delegate?.typingKeyboard(self, didPasteClipboard: text)
@@ -470,6 +471,8 @@ final class NBTypingKeyboardView: UIView {
         trackpadHintLabel.text = "◀  滑动移动光标  ▶"
         trackpadHintLabel.font = .systemFont(ofSize: 13, weight: .medium)
         trackpadHintLabel.textAlignment = .center
+        trackpadHintLabel.numberOfLines = 2
+        trackpadHintLabel.lineBreakMode = .byTruncatingTail
         trackpadHintLabel.isHidden = true
         topBar.addSubview(trackpadHintLabel)
 
@@ -592,6 +595,7 @@ final class NBTypingKeyboardView: UIView {
             clipboardBanner.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
             clipboardBanner.heightAnchor.constraint(equalToConstant: 28),
 
+            trackpadHintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: topBar.leadingAnchor, constant: 10),
             trackpadHintLabel.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
             trackpadHintLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
@@ -1590,8 +1594,9 @@ final class NBTypingKeyboardView: UIView {
         displayedCandidates = st.candidates
         let isVoiceActive = (voiceRibbonMode != .hidden)
         let showCandidates = st.isComposing && !isTrackpadHintVisible && !isVoiceActive
+        if showCandidates { trackpadHintLabel.isHidden = true }
 
-        toolbarContainer.isHidden = showCandidates || isTrackpadHintVisible || isVoiceActive
+        toolbarContainer.isHidden = showCandidates || !trackpadHintLabel.isHidden || isVoiceActive
         candidateBar.isHidden = !showCandidates
 
         if !st.isComposing {
@@ -2669,6 +2674,7 @@ final class NBVoiceParticleRibbonView: UIView {
     private var stringDanger: Double = 0
     private var stringSweep: Double = 0
 
+    var showsCancelLabel = true
     private let cancelLabel = UILabel()
 
     private static func makeRadialGlow(_ hex: UInt32) -> CGGradient {
@@ -2757,6 +2763,8 @@ final class NBVoiceParticleRibbonView: UIView {
         // 最高 2x 光栅化（3x 屏幕像素量直接下降 55%），柔和发光琴弦肉眼几乎无差异
         contentScaleFactor = min(UIScreen.main.scale, 2.0)
 
+        NotificationCenter.default.addObserver(self, selector: #selector(updateMotion),
+            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         cancelLabel.translatesAutoresizingMaskIntoConstraints = false
         cancelLabel.text = "松手取消"
         cancelLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
@@ -2790,6 +2798,7 @@ final class NBVoiceParticleRibbonView: UIView {
     }
 
     func setMode(_ newMode: NBTypingKeyboardView.VoiceRibbonMode) {
+        guard mode != newMode else { return }
         let wasHidden = (mode == .hidden)
         mode = newMode
         if newMode == .hidden {
@@ -2814,14 +2823,40 @@ final class NBVoiceParticleRibbonView: UIView {
             shoulders = 0.18
             wings = 0.15
             resetStringMotion()
-            startAnimation()
             UIView.animate(withDuration: 0.18) {
                 self.alpha = 1
             }
         }
 
-        UIView.animate(withDuration: 0.15) {
-            self.cancelLabel.alpha = (newMode == .cancelling) ? 1 : 0
+        updateMotion()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateMotion()
+    }
+
+    @objc private func updateMotion() {
+        guard window != nil, mode != .hidden else {
+            stopAnimation()
+            return
+        }
+        let reduced = UIAccessibility.isReduceMotionEnabled
+        cancelLabel.alpha = showsCancelLabel && mode == .cancelling ? 1 : 0
+        if reduced {
+            // 减少动态效果时保留静态声波，松手后变为直线，不再逐帧重绘。
+            stopAnimation()
+            resetStringMotion()
+            elapsed = 0
+            stringVisible = 1
+            stringDanger = mode == .cancelling ? 1 : 0
+            if mode == .listening {
+                stringEcho = 1
+                pastLevels = [Double](repeating: 0.45, count: Self.slots)
+            }
+            setNeedsDisplay()
+        } else {
+            startAnimation()
         }
     }
 

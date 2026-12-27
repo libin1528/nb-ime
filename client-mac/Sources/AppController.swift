@@ -22,8 +22,6 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private let deliveryOrder = DictationDeliveryOrder()
     private lazy var capsule = Capsule()
     private var menuBar: MenuBar?
-    private var cachedAgentDue = false
-    private var agentDueCheckScheduled = false
     private lazy var settingsWindow = SettingsWindow(host: self)
     private lazy var onboarding = Onboarding()
     private let edits = EditWatcher()
@@ -43,6 +41,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var pendingEdit: UUID?
     private var editChoiceTimer: Timer?
     private var reviewRound: DictationTiming?
+    private var pendingProposal: (value: NBAIUnifiedProposal, owner: UUID)?
+    private var pendingProposalTimer: Timer?
     private var editShowsComparison = false
     private var peakLevel: Float = 0
     private var showingMicWarning = false
@@ -180,6 +180,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                      NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.hotkey?.cancelFocusReturn()
+                self?.dismissPendingProposal()
                 self?.cancelPendingEdit()
                 if self?.recordingTiming?.voiceEdit != nil { self?.cancelRecording("离开当前空间") }
             }
@@ -209,18 +210,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         NotificationCenter.default.addObserver(forName: .hotwordsChanged, object: nil, queue: .main) { [weak self] _ in
             self?.cachedASR = nil
-            self?.refreshAgentDue()
-        }
-        NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.refreshAgentDue()
         }
         if let demo {
             runDemo(demo)
             return
         }
-        capsule.onContextMenu = { [weak self] in self?.menuBar?.contextMenu() }
-        refreshAgentDue()
-        capsule.showIdleIfPersistent()
         if !s.onboarded || !Onboarding.micOK || !Onboarding.accessOK {
             onboarding.show()
         }
@@ -391,6 +385,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         let doubleTapAI = (continuation == nil && hotkey.isDoubleTapHold)
         let holdDelay = continuation != nil ? 0.3 : (doubleTapAI ? min(Settings.current.holdThreshold, 0.22) : Settings.current.holdThreshold)
         let showAt = pressed + holdDelay
+        dismissPendingProposal()
         cancelPendingEdit(keepingPanel: continuation != nil)
         guard client.connected || continuation != nil else {
             previousSentence.clear()
@@ -974,6 +969,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             text = fixed
         }
         if let edit = started.voiceEdit {
+            Log.w("选区编辑指令（松开后 \(started.releaseMilliseconds)ms）：\(text)")
             runVoiceEdit(edit, input: .speech(text), timing: started)
             return
         }
@@ -1078,36 +1074,40 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                     return
                 }
 
-                var proposalNotice: String?
-                if let proposal = resp.proposal {
-                    proposalNotice = AIAssistant.applyProposal(proposal)
-                }
+                // 桌面端与移动端对齐：记忆/输入习惯写入前必须经用户显式确认，避免 ASR 误听污染 memory.md。
+                let proposal = resp.proposal
+                let owner = started.id
 
                 switch resp.textOp {
                 case .insertText(let text), .replaceSelection(let text):
                     Log.w("AI 输出上屏（\(text.count) 字）：\(resp.toast)")
-                    self.deliver(text, recognized: instruction, started: started, meta: meta)
+                    self.deliver(text, recognized: instruction, started: started, meta: meta, proposal: proposal)
                 case .chooseCandidates(_, let options):
                     if let first = options.first {
-                        self.deliver(first, recognized: instruction, started: started, meta: meta)
+                        self.deliver(first, recognized: instruction, started: started, meta: meta, proposal: proposal)
                     } else {
                         self.deliveryOrder.finish(started.id, .skipped)
-                        if self.feedbackOwner == started.id {
-                            self.capsule.show(.note("nb.ai.star", proposalNotice ?? resp.toast), for: 3.4)
+                        if let proposal {
+                            self.showProposalConfirm(proposal, owner: owner)
+                        } else if self.feedbackOwner == started.id {
+                            self.capsule.show(.note("nb.ai.star", resp.toast), for: 3.4)
                         }
                     }
                 case .none:
                     self.deliveryOrder.finish(started.id, .skipped)
                     started.report("ai_notice")
-                    if self.feedbackOwner == started.id {
-                        self.capsule.show(.note("nb.ai.star", proposalNotice ?? resp.toast), for: 3.4)
+                    if let proposal {
+                        self.showProposalConfirm(proposal, owner: owner)
+                    } else if self.feedbackOwner == started.id {
+                        self.capsule.show(.note("nb.ai.star", resp.toast), for: 3.4)
                     }
                 }
             }
         }
     }
 
-    private func deliver(_ result: String, recognized: String, started: DictationTiming, meta: Meta?, referenced: Bool = false) {
+    private func deliver(_ result: String, recognized: String, started: DictationTiming, meta: Meta?,
+                         referenced: Bool = false, proposal: NBAIUnifiedProposal? = nil) {
         var text = result
         if Settings.current.stripShortTrailingPeriod, text.count <= 12, let last = text.last, "。.".contains(last) {
             text.removeLast()
@@ -1126,7 +1126,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         guard !text.isEmpty else {
             started.report("empty")
-            if feedbackOwner == started.id { capsule.show(.miss, for: 2.2) }
+            if let proposal {
+                showProposalConfirm(proposal, owner: started.id)
+            } else if feedbackOwner == started.id {
+                capsule.show(.miss, for: 2.2)
+            }
             return
         }
 
@@ -1141,7 +1145,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             case .retain: destination = nil
             }
             self.type(entry, from: destination, owner: started.id, timing: started,
-                      recognized: recognized, join: true, beforePosting: referenced ? { [weak self] in
+                      recognized: recognized, join: true, proposal: proposal, beforePosting: referenced ? { [weak self] in
                           self?.reference(started.id, destination: meta?.destination) != nil
                       } : nil)
         }
@@ -1184,7 +1188,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     private func type(_ entry: HistoryEntry, from destination: PasteFocus?, owner: UUID,
                       timing: DictationTiming? = nil, recognized: String? = nil, join: Bool = false,
-                      source: DeliverySource = .initial,
+                      source: DeliverySource = .initial, proposal: NBAIUnifiedProposal? = nil,
                       validating: RetypeAction.Valid? = nil, beforePosting: (() -> Bool)? = nil) {
         if timing == nil {
             edits.finish()
@@ -1308,9 +1312,16 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             }
 
             guard !replay else { return }
-            self.capsule.updatePasteFeedback(status,
-                isCurrent: self.feedbackOwner == owner && (self.phase == .idle || self.phase == .holding),
-                canShowNotice: self.phase == .idle)
+            // 等焦点和排队期间保留进度。失败时把找回提示放在确认卡上，避免两条反馈相互覆盖。
+            if let proposal, status == .posted || status.needsRecovery, self.canPresentProposal(for: owner) {
+                var notice: String?
+                if case .note(_, let text) = Capsule.Mode.pasteNotice(status) { notice = text }
+                self.showProposalConfirm(proposal, owner: owner, notice: notice)
+            } else {
+                self.capsule.updatePasteFeedback(status,
+                    isCurrent: self.feedbackOwner == owner && (self.phase == .idle || self.phase == .holding),
+                    canShowNotice: self.phase == .idle)
+            }
             self.refreshStatus()
         })
     }
@@ -1336,6 +1347,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             self.hotkey.paused.toggle()
             if self.hotkey.paused {
                 self.previousSentence.clear()
+                self.dismissPendingProposal()
                 self.cancelPendingEdit()
             }
             Log.w(self.hotkey.paused ? "暂停语音输入" : "恢复语音输入")
@@ -1379,23 +1391,6 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         refreshStatus()
     }
 
-    private func refreshAgentDue() {
-        // 避免在粘贴瞬间于主线程同步扫盘（会阻塞 CGEventTap 导致事件钩子超时停用）
-        guard !agentDueCheckScheduled else { return }
-        agentDueCheckScheduled = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let due = Tuning.status().isDue
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.agentDueCheckScheduled = false
-                if self.cachedAgentDue != due {
-                    self.cachedAgentDue = due
-                    self.refreshStatus()
-                }
-            }
-        }
-    }
-
     private func refreshStatus() {
         guard let menuBar else { return }
         var st = MenuBar.State()
@@ -1406,9 +1401,6 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         st.recording = phase == .recording || phase == .finishing
         st.thinking = !releasedAt.isEmpty || polishing > 0 || pasteFlow.isBusy
         menuBar.update(st)
-        capsule.syncCompanion(offline: st.status == .offline || st.status == .noLocalNetwork,
-                              paused: st.status == .paused,
-                              agentDue: cachedAgentDue)
     }
 
     static func setLoginItem(_ on: Bool) {
@@ -1619,7 +1611,7 @@ private extension AppController {
                 return
             }
             if reply == "EMPTY" {
-                if self.phase == .recording { self.capsule.showListening() }
+                if self.phase == .recording { self.capsule.showListening(aiMode: timing.isAIMode) }
                 return
             }
             guard let reply, let text = RemoteSelection.decode(reply) else {
@@ -1641,8 +1633,81 @@ private extension AppController {
         reviewRound = nil
         editChoiceTimer?.invalidate()
         editChoiceTimer = nil
-        hotkey.hitsEditChoices = nil
-        if capsule.hasEditChoices && feedbackOwner != pendingEdit { capsule.hide() }
+        if pendingProposal == nil {
+            hotkey.hitsEditChoices = nil
+            if capsule.hasEditChoices && feedbackOwner != pendingEdit { capsule.hide() }
+        }
+    }
+
+    // MARK: AI 记忆 / 输入习惯写入确认（与 iPhone 端对齐，防止 ASR 听错直接污染 memory.md）
+
+    private func proposalDisplay(_ proposal: NBAIUnifiedProposal) -> (title: String, detail: String, action: String, shortNote: String) {
+        switch proposal {
+        case .memory(let entry, let summary, let hotwords):
+            let hw = hotwords.isEmpty ? "" : "（热词：\(hotwords.joined(separator: "、"))）"
+            return ("确认写入个人记忆？", entry + hw, "记住", summary.isEmpty ? entry : summary)
+        case .rule(let draft, let summary):
+            let body = "「\(draft.name)」\(draft.trigger) → \(draft.exampleOutput.isEmpty ? draft.instruction : draft.exampleOutput)"
+            return ("确认保存输入习惯？", body, "保存", summary.isEmpty ? "保存「\(draft.name)」" : summary)
+        case .deleteRule(let name, let summary):
+            return ("确认删除输入习惯？", "「\(name)」", "删除", summary.isEmpty ? "删除「\(name)」" : summary)
+        }
+    }
+
+    private func canPresentProposal(for owner: UUID) -> Bool {
+        phase == .idle && !hotkey.paused && feedbackOwner == owner && taskId == owner.uuidString
+    }
+
+    func showProposalConfirm(_ proposal: NBAIUnifiedProposal, owner: UUID, notice: String? = nil) {
+        // 延迟显示的旧提案不能覆盖新录音或接管它的快捷键。
+        guard canPresentProposal(for: owner) else {
+            if feedbackOwner == owner { capsule.hideThinkingIfNeeded() }
+            return
+        }
+        dismissPendingProposal(hideCapsule: false)
+        pendingProposal = (proposal, owner)
+        let info = proposalDisplay(proposal)
+        Log.w("AI 提案待确认（\(info.title)）")
+        hotkey.hitsEditChoices = { [weak self] in self?.capsule.hitsEditChoices(at: $0) == true }
+        capsule.showEditChoices(
+            prompt: notice.map { $0 + "\n" + info.title } ?? info.title,
+            labels: [info.action, "取消"], state: .proposal(detail: info.detail)
+        ) { [weak self] index in
+            guard let self else { return }
+            if index == 0 {
+                self.confirmPendingProposal()
+            } else {
+                self.dismissPendingProposal(showNotice: true)
+            }
+        }
+        pendingProposalTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+            self?.dismissPendingProposal(hideCapsule: true)
+        }
+    }
+
+    func confirmPendingProposal() {
+        guard let pendingProposal, canPresentProposal(for: pendingProposal.owner),
+              capsule.isShowingProposal else { dismissPendingProposal(); return }
+        dismissPendingProposal(hideCapsule: false)
+        let note = AIAssistant.applyProposal(pendingProposal.value)
+        capsule.show(.note("nb.ai.star", note), for: 2.8)
+    }
+
+    func dismissPendingProposal(hideCapsule: Bool = true, showNotice: Bool = false) {
+        pendingProposalTimer?.invalidate()
+        pendingProposalTimer = nil
+        let had = pendingProposal != nil
+        pendingProposal = nil
+        if reviewRound == nil {
+            hotkey.hitsEditChoices = nil
+        }
+        guard had, capsule.isShowingProposal else { return }
+        Log.w("AI 提案未写入（已忽略或超时）")
+        if showNotice {
+            capsule.show(.note("nb.ai.star", "已取消，未作更改"), for: 1.8)
+        } else if hideCapsule && reviewRound == nil && pendingEdit == nil {
+            capsule.hide()
+        }
     }
 
     // 追改继承原始快照，但旧 ASR、模型、按钮、计时器和投递回调不能复用。
@@ -1695,6 +1760,21 @@ private extension AppController {
     }
 
     func editKey(_ code: UInt16) -> Bool {
+        if let pendingProposal {
+            guard canPresentProposal(for: pendingProposal.owner), capsule.isShowingProposal else {
+                dismissPendingProposal()
+                return false
+            }
+            if code == 36 || code == 18 {
+                confirmPendingProposal()
+                return true
+            }
+            if code == 53 || code == 19 {
+                dismissPendingProposal(showNotice: true)
+                return true
+            }
+            return false
+        }
         guard reviewRound != nil || (code == 53 && capsule.hasEditChoices) else { return false }
         let digits: [UInt16] = [18, 19, 20, 21, 23]
         guard code == 53 || code == 36 || code == 2 || code == 123 || digits.contains(code) else { return false }
@@ -1744,7 +1824,8 @@ private extension AppController {
             }
         } else if let version = review.versions.last {
             let doc = SelectionPreview.text(version.text, comparedTo: original, showDeletions: editShowsComparison)
-            capsule.showEditChoices(prompt: note, labels: [], document: doc, state: .review)
+            let hint = review.proposal.map { "替换后再确认：\(proposalDisplay($0).shortNote)" }
+            capsule.showEditChoices(prompt: note.isEmpty ? (hint ?? "") : note, labels: [], document: doc, state: .review)
         }
         let deadline = DictationTiming.now + 60
         editChoiceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self, weak timing] timer in
@@ -1779,6 +1860,7 @@ private extension AppController {
         guard valid() else { stop("选区已变 · 未修改"); return }
 
         func apply(_ result: String) {
+            let deferredProposal = edit.review.proposal
             timing.finalized()
             guard result != original else { stop("无需修改"); return }
             clearEditChoices()
@@ -1800,7 +1882,11 @@ private extension AppController {
                         self.refreshStatus()
                         guard self.feedbackOwner == id else { return }
                         if response == "POSTED" {
-                            self.capsule.show(.note("checkmark", "已发送到 Windows"), for: 1.4)
+                            if let deferredProposal {
+                                self.showProposalConfirm(deferredProposal, owner: id)
+                            } else {
+                                self.capsule.show(.note("checkmark", "已发送到 Windows"), for: 1.4)
+                            }
                         } else {
                             self.capsule.show(.note("pencil.slash", refused ? "远程选区已变 · 未修改" : "请核对远程结果"), for: 2)
                         }
@@ -1818,8 +1904,11 @@ private extension AppController {
                         guard let self, self.feedbackOwner == id else { return }
                         // 短按新热键只更新 taskId，不会接管面板。此时需收掉旧的「编辑中」。
                         guard self.taskId == id.uuidString else { self.capsule.hide(); return }
-                        if edit.confirmWritten(result) {
-                            timing.report("observed")
+                        let observed = edit.confirmWritten(result)
+                        if observed { timing.report("observed") }
+                        if let deferredProposal {
+                            self.showProposalConfirm(deferredProposal, owner: id, notice: observed ? nil : "请核对编辑结果")
+                        } else if observed {
                             self.capsule.show(.note("checkmark", "已编辑 · ⌘Z 撤销"), for: 1.4)
                         } else {
                             self.capsule.show(.note("pencil", "请核对编辑结果"), for: 2)
@@ -1862,7 +1951,7 @@ private extension AppController {
                 }
             }
         }
-        func preview(_ result: String, instruction: String) {
+        func preview(_ result: String, instruction: String, proposal: NBAIUnifiedProposal? = nil) {
             guard result != original else {
                 stop(edit.review.versions.isEmpty ? "内容无变化" : "已还原原文")
                 return
@@ -1870,6 +1959,7 @@ private extension AppController {
             guard result.count <= 3000, edit.acceptsEdit(result) else { stop("结果不适合此选区"); return }
             var next = edit
             next.review.options = []
+            next.review.proposal = proposal
             if result != source {
                 next.review.versions.append((result, instruction))
                 if next.review.versions.count > 20 { next.review.versions.removeFirst() }
@@ -1879,11 +1969,12 @@ private extension AppController {
         }
         func choose(_ index: Int) {
             guard edit.review.options.indices.contains(index) else { stop("已取消编辑"); return }
-            preview(edit.review.options[index].text, instruction: edit.review.prompt)
+            preview(edit.review.options[index].text, instruction: edit.review.prompt, proposal: edit.review.proposal)
         }
         func previous() {
             var back = edit
             back.review.options = []
+            back.review.proposal = nil
             if back.review.versions.count > 1 { back.review.versions.removeLast() }
             showReview(timing, edit: back)
         }
@@ -1910,7 +2001,7 @@ private extension AppController {
             else { showReview(timing, edit: edit) }
             return
         }
-        func resolve(_ action: VoiceEdit.Action) {
+        func resolve(_ action: VoiceEdit.Action, proposal: NBAIUnifiedProposal? = nil) {
             switch action {
             case .stop(let message):
                 if edit.review.canConfirm && message != "已取消编辑" { showReview(timing, edit: edit, note: message) }
@@ -1925,6 +2016,7 @@ private extension AppController {
                 }
                 var next = edit
                 next.review.options = options
+                next.review.proposal = proposal
                 next.review.prompt = prompt
                 showReview(timing, edit: next)
             }
@@ -1977,21 +2069,17 @@ private extension AppController {
                         return
                     }
 
-                    var proposalNote: String?
-                    if let proposal = resp.proposal {
-                        proposalNote = AIAssistant.applyProposal(proposal)
-                    }
+                    // 桌面端与移动端对齐：记忆/输入习惯不再静默写入，需用户显式确认，防止 ASR 听错污染 memory.md。
+                    let proposal = resp.proposal
 
                     switch resp.textOp {
                     case .replaceSelection(let rewritten), .insertText(let rewritten):
                         guard rewritten != original else {
-                            if let note = proposalNote {
+                            if let proposal {
                                 clearEditChoices()
                                 self.pendingEdit = nil
                                 self.deliveryOrder.finish(id, .skipped)
-                                if self.feedbackOwner == id {
-                                    self.capsule.show(.note("nb.ai.star", note), for: 3.4)
-                                }
+                                self.showProposalConfirm(proposal, owner: id)
                             } else {
                                 stop(edit.review.versions.isEmpty ? "内容无变化" : "已还原原文")
                             }
@@ -2008,18 +2096,21 @@ private extension AppController {
                             if next.review.versions.count > 20 { next.review.versions.removeFirst() }
                         }
                         self.editShowsComparison = false
-                        self.showReview(timing, edit: next, note: proposalNote ?? "")
+                        next.review.proposal = proposal
+                        self.showReview(timing, edit: next)
 
                     case .chooseCandidates(let prompt, let options):
                         let mapped = options.map { VoiceEdit.Option(label: $0, text: $0) }
-                        resolve(.choose(prompt: prompt, options: mapped))
+                        resolve(.choose(prompt: prompt, options: mapped), proposal: proposal)
 
                     case .none:
                         clearEditChoices()
                         self.pendingEdit = nil
                         self.deliveryOrder.finish(id, .skipped)
-                        if self.feedbackOwner == id {
-                            self.capsule.show(.note("nb.ai.star", proposalNote ?? resp.toast), for: 3.4)
+                        if let proposal {
+                            self.showProposalConfirm(proposal, owner: id)
+                        } else if self.feedbackOwner == id {
+                            self.capsule.show(.note("nb.ai.star", resp.toast), for: 3.4)
                         }
                     }
                 }

@@ -68,9 +68,9 @@ final class AppearancePane: Pane {
             case .listening: return "收音"
             case .aiMode: return "AI 模式"
             case .preview: return "实时文字"
-            case .thinking: return "松手处理"
+            case .thinking: return "处理中"
             case .folded: return "收起"
-            case .recovery: return "未发送"
+            case .recovery: return "未输入"
             }
         }
     }
@@ -80,10 +80,9 @@ final class AppearancePane: Pane {
     private let documentLine = UI.label("", size: 15, weight: .medium, color: .labelColor)
     private let caption = UI.label("", size: 12, color: .secondaryLabelColor)
     private let surface = CapsuleSurface()
-    private var positionPicker: NSSegmentedControl!
-    private let companionPosition = UI.label("待机停在桌角，听写时跟随光标", size: 12, color: UI.mutedInk)
     private var previewState = PreviewState.listening
     private var previewTimer: Timer?
+    private var previewVisible = false
     private var phase: Float = 0
     private var sizeConstraints: [NSLayoutConstraint] = []
 
@@ -105,7 +104,6 @@ final class AppearancePane: Pane {
             guard let idx = picker?.selectedSegment else { return }
             guard let self, states.indices.contains(idx) else { return }
             self.previewState = states[idx]
-            self.applyPreviewState()
             self.refresh()
         }
         picker.setAccessibilityLabel("听写阶段预览")
@@ -129,90 +127,62 @@ final class AppearancePane: Pane {
         let skins = CapsuleSkin.allCases
         let style = UI.segmented(skins.map(\.title), selected: skins.firstIndex(of: s.capsuleSkin) ?? 0) { [weak self] index in
             Settings.current.capsuleSkin = skins[index]
-            self?.applyPreviewState()
             self?.refresh()
         }
         for (index, skin) in skins.enumerated() { style.setToolTip(skin.detail, forSegment: index) }
-        positionPicker = UI.segmented(["屏幕底部", "跟随光标"], selected: s.hudPosition == "caret" ? 1 : 0) {
+        let positionPicker = UI.segmented(["屏幕底部", "跟随光标"], selected: s.hudPosition == "caret" ? 1 : 0) {
             Settings.current.hudPosition = $0 == 1 ? "caret" : "bottom"
         }
-        positionPicker.setAccessibilityLabel("提示框位置")
         positionPicker.toolTip = "无法定位光标时显示在屏幕底部"
-        companionPosition.toolTip = "拖动小幽灵可调整待机位置"
-        let position = UI.hstack([positionPicker!, companionPosition], spacing: 0)
         add(GroupView([
             UI.row("皮肤", nil, style),
-            UI.row("位置", nil, position),
-            UI.row("实时预览", "说话时显示识别草稿", UI.toggle(s.streamPreview) { Settings.current.streamPreview = $0 }),
+            UI.row("位置", nil, positionPicker),
+            UI.row("实时文字", "说话时显示识别草稿", UI.toggle(s.streamPreview) { Settings.current.streamPreview = $0 }),
         ]), after: 0)
+        style.setAccessibilityLabel("听写皮肤")
+        positionPicker.setAccessibilityLabel("提示框位置")
 
-        applyPreviewState()
         refresh()
     }
 
-    private func applyPreviewState() {
+    private func refresh() {
+        // 先换材质再排版和采样。减少动态效果时，第一帧就是整个预览。
+        let skin = Settings.current.capsuleSkin
+        if surface.skin != skin { surface.skin = skin }
         let content = surface.content
-        let companion = Settings.current.capsuleSkin.isPersistentCompanion
-        surface.isHidden = previewState == .folded && !companion
-        documentLine.stringValue = previewState == .folded ? Self.sample : ""
+        content.isAIMode = previewState == .aiMode
+        surface.isHidden = previewState == .folded
+        documentLine.stringValue = Self.sample
         documentLine.isHidden = previewState != .folded
         switch previewState {
         case .folded:
-            caption.stringValue = companion ? "小幽灵回到桌角" : "输入后自动收起"
-            content.isAIMode = false
-            content.reset(to: .idle)
-            content.ghostState.idleElapsed = 0
-            content.ghostState.opacity = content.ghostState.targetOpacity(for: .idle)
-        case .aiMode:
-            caption.stringValue = "双击长按或选中文字后长按 · 雪青 AI 琴谱"
-            content.isAIMode = true
+            caption.stringValue = "输入后自动收起"
+        case .listening, .aiMode, .preview:
+            switch previewState {
+            case .aiMode: caption.stringValue = "双击听写键，第二次按住说出要求"
+            case .preview: caption.stringValue = "说话时显示识别草稿"
+            default: caption.stringValue = "按住听写键说话"
+            }
             content.reset(to: .listening)
-            content.ghostState.opacity = 1.0
             for i in 0..<32 {
                 content.target = Float(0.2 + 0.62 * abs(sin(Double(i) * 0.42) * cos(Double(i) * 0.19)))
                 content.tick()
             }
-        case .preview:
-            caption.stringValue = "说话时显示草稿"
-            content.isAIMode = false
-            content.reset(to: .listening)
-            content.ghostState.opacity = 1.0
-            for i in 0..<32 {
-                content.target = Float(0.18 + 0.58 * abs(sin(Double(i) * 0.42) * cos(Double(i) * 0.17)))
-                content.tick()
-            }
-            content.setPreview(Self.sample)
-            content.freeze()
-        case .listening:
-            caption.stringValue = "单击长按快捷键说话"
-            content.isAIMode = false
-            content.reset(to: .listening)
-            content.ghostState.opacity = 1.0
-            for i in 0..<32 {
-                content.target = Float(0.2 + 0.65 * abs(sin(Double(i) * 0.42) * cos(Double(i) * 0.19)))
-                content.tick()
+            if previewState == .preview {
+                content.setPreview(Self.sample)
+                content.freeze()
             }
         case .thinking:
             caption.stringValue = "松开后整理文字"
-            content.isAIMode = false
             content.reset(to: .thinking)
             content.setPreview(Self.sample)
-            content.ghostState.opacity = 1.0
             content.freeze()
+            content.tick(dt: 0.2)
         case .recovery:
             caption.stringValue = "可从菜单栏找回原句"
-            content.isAIMode = false
             content.reset(to: Capsule.Mode.pasteNotice(.unsupported))
-            content.ghostState.opacity = 1
         }
-    }
 
-    private func refresh() {
-        let skin = Settings.current.capsuleSkin
-        surface.skin = skin
-        surface.content.ghostOnRight = skin.isPersistentCompanion
-        positionPicker.isHidden = skin.isPersistentCompanion
-        companionPosition.isHidden = !skin.isPersistentCompanion
         surface.applyCardShadow()
         NSLayoutConstraint.deactivate(sizeConstraints)
         let size = surface.content.desiredSize()
@@ -222,17 +192,28 @@ final class AppearancePane: Pane {
         ]
         NSLayoutConstraint.activate(sizeConstraints)
         surface.content.needsDisplay = true
+        updatePreviewTimer()
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        previewVisible = true
         refresh()
-        previewTimer?.invalidate()
+    }
+
+    private func updatePreviewTimer() {
+        guard previewVisible, !surface.isHidden, previewState != .recovery else {
+            previewTimer?.invalidate()
+            previewTimer = nil
+            return
+        }
+        guard previewTimer == nil else { return }
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            guard let self, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-                  !self.surface.isHidden, self.previewState != .recovery else { return }
-            self.phase += 0.14
-            self.surface.content.target = 0.18 + (sin(self.phase) * cos(self.phase * 0.45) + 1) * 0.34
+            guard let self, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+            if self.previewState != .thinking {
+                self.phase += 0.14
+                self.surface.content.target = 0.18 + (sin(self.phase) * cos(self.phase * 0.45) + 1) * 0.34
+            }
             self.surface.content.tick(dt: 1.0 / 30)
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -241,8 +222,8 @@ final class AppearancePane: Pane {
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
-        previewTimer?.invalidate()
-        previewTimer = nil
+        previewVisible = false
+        updatePreviewTimer()
     }
 
     deinit { previewTimer?.invalidate() }

@@ -133,7 +133,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: button.bounds.minY), in: button)
     }
 
-    /// 供常驻小幽灵右键呼出完整菜单，与顶部菜单栏内容完全一致。
+    /// 生成独立菜单，供布局及投递检查使用，不影响菜单栏当前的菜单。
     func contextMenu() -> NSMenu {
         prepareRetype()
         let m = NSMenu()

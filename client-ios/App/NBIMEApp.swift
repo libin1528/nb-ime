@@ -2195,10 +2195,11 @@ private struct SettingsNavRow: View {
     }
 }
 
-/// 二级配置页：皮肤中心（可视化主题预览卡，一键切换并实时同步键盘）
+/// 键盘外观。按住只做模拟预览，轻点才写入皮肤选择。
 private struct NBSkinCenterView: View {
     @ObservedObject var model: NBAppModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var pressingDefault = false
     @GestureState private var pressingFish = false
     @GestureState private var pressingDragon = false
@@ -2209,43 +2210,27 @@ private struct NBSkinCenterView: View {
         model.config.activeDefaultSkinStyle
     }
 
+    private var selectionAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.16)
+    }
+
+    private func selectSkin(_ skin: NBKeyboardSkin) {
+        guard model.config.activeSkin != skin else { return }
+        withAnimation(selectionAnimation) { model.config.keyboardSkin = skin }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("轻点切换皮肤，按住预览收音效果。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+
                 ForEach(NBKeyboardSkin.allCases) { skin in
                     let isSelected = model.config.activeSkin == skin
                     VStack(alignment: .leading, spacing: 0) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            skinPreviewBanner(for: skin)
-                                .frame(height: 122)
-                                .contentShape(Rectangle())
-
-                            HStack(alignment: .center, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(skin.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(NBTheme.primaryInk)
-                                    Text(skin == .default ? defaultStyleSubtitle : skin.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 20, weight: .medium))
-                                    .foregroundStyle(isSelected ? NBTheme.primaryInk : Color.secondary.opacity(0.38))
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                        }
-                        .contentShape(Rectangle())
-                        .simultaneousGesture(
-                            TapGesture().onEnded {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    model.config.keyboardSkin = skin
-                                }
-                            }
-                        )
-
+                        skinChoice(skin, selected: isSelected)
                         if skin == .default && isSelected {
                             defaultSkinCustomizationArea
                         }
@@ -2255,47 +2240,61 @@ private struct NBSkinCenterView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .strokeBorder(
-                                isSelected
-                                    ? NBTheme.activeBorder
-                                    : Color.primary.opacity(colorScheme == .dark ? 0.15 : 0.12),
-                                lineWidth: isSelected ? 1.8 : 1.0
+                                isSelected ? NBTheme.activeBorder : NBTheme.hairline,
+                                lineWidth: isSelected ? 1.2 : 0.5
                             )
                     )
-                    .shadow(
-                        color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.055),
-                        radius: 10, x: 0, y: 4
-                    )
                 }
-
-                Text("轻点卡片切换皮肤，按住预览区可体验光晕、琴谱或宠物的实时反应。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
             }
             .padding(.horizontal, 20)
             .padding(.top, 14)
             .padding(.bottom, 32)
         }
         .background(NBTheme.canvas.ignoresSafeArea())
-        .navigationTitle("皮肤中心")
+        .navigationTitle("键盘外观")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var defaultStyleSubtitle: String {
-        "按住微光轻衬 · 琴谱随声而动"
+    private func skinChoice(_ skin: NBKeyboardSkin, selected: Bool) -> some View {
+        let presetName = defaultStyle.matchedPreset?.title ?? "自定义"
+        return VStack(spacing: 0) {
+            skinPreviewBanner(for: skin)
+                .frame(height: 122)
+                .contentShape(Rectangle())
+            HStack(spacing: 8) {
+                Text(skin.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NBTheme.primaryInk)
+                Spacer(minLength: 0)
+                if skin == .default {
+                    Text(presetName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(selected ? NBTheme.primaryInk : Color.secondary.opacity(0.38))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { selectSkin(skin) })
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(skin.title)
+        .accessibilityValue(skin == .default ? presetName : skin.subtitle)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { selectSkin(skin) }
     }
 
     private var defaultSkinCustomizationArea: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Divider().opacity(0.35)
-
-            // 1. 四套精选光影模板（纯图形等宽缩略卡，无黑边柔和选中态）
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 ForEach(NBDefaultSkinPreset.allCases) { preset in
                     let active = (defaultStyle == preset.style)
                     let accentHex = preset.style.palette.haloHexes.first ?? 0xF59E0B
                     Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
+                        withAnimation(selectionAnimation) {
                             model.config.activeDefaultSkinStyle = preset.style
                         }
                     } label: {
@@ -2324,55 +2323,44 @@ private struct NBSkinCenterView: View {
                                     .padding(5)
                             }
                         }
-                        .shadow(
-                            color: active ? nbColor(accentHex, opacity: colorScheme == .dark ? 0.22 : 0.16) : .clear,
-                            radius: 6, x: 0, y: 2
-                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(preset.title)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 16)
 
-            // 2. 极简图形化微调开关（点击展开纯图形组合器）
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showCustomize.toggle()
-                }
+                withAnimation(selectionAnimation) { showCustomize.toggle() }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(defaultStyle.matchedPreset == nil ? NBTheme.primaryInk : .secondary)
-                    if defaultStyle.matchedPreset == nil {
-                        Circle()
-                            .fill(nbColor(defaultStyle.palette.haloHexes.first ?? 0xF59E0B))
-                            .frame(width: 5, height: 5)
-                    }
+                    Text("调整光晕与琴谱")
+                        .font(.footnote)
                     Spacer()
                     Image(systemName: showCustomize ? "chevron.up" : "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
                 }
+                .foregroundStyle(.secondary)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 6)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("个性微调")
+            .accessibilityLabel("调整光晕与琴谱")
+            .accessibilityValue(showCustomize ? "已展开" : "已收起")
 
             if showCustomize {
                 let accentHex = defaultStyle.palette.haloHexes.first ?? 0xF59E0B
-                VStack(alignment: .leading, spacing: 12) {
-                    // 行 1：配色色球（选中时居中轻柔小白点 + 微放大，无黑圈）
+                VStack(alignment: .leading, spacing: 4) {
                     graphicOptionRow(icon: "paintpalette", accessibilityTitle: "配色") {
                         ForEach(NBVoicePalette.allCases) { pal in
                             let selected = defaultStyle.palette == pal
                             let colors = (colorScheme == .dark ? pal.stringDarkHexes : pal.stringLightHexes).map { nbColor($0) }
-                            let glowHex = pal.haloHexes.first ?? 0xF59E0B
                             Button {
-                                withAnimation(.easeInOut(duration: 0.15)) {
+                                withAnimation(selectionAnimation) {
                                     var next = defaultStyle
                                     next.palette = pal
                                     model.config.activeDefaultSkinStyle = next
@@ -2387,30 +2375,27 @@ private struct NBSkinCenterView: View {
                                         ))
                                         .frame(width: selected ? 26 : 22, height: selected ? 26 : 22)
                                         .opacity(selected ? 1.0 : 0.62)
-                                        .shadow(
-                                            color: selected ? nbColor(glowHex, opacity: 0.35) : .clear,
-                                            radius: 5, x: 0, y: 2
-                                        )
+
                                     if selected {
                                         Circle()
                                             .fill(Color.white.opacity(0.95))
                                             .frame(width: 7, height: 7)
                                     }
                                 }
-                                .frame(width: 30, height: 30)
-                                .contentShape(Circle())
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(pal.title)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
 
-                    // 行 2：按压光晕形态 + 右侧轻淡/柔和图形强度开关
                     graphicOptionRow(icon: "sparkle", accessibilityTitle: "按压光晕") {
                         ForEach(NBPressHaloStyle.allCases) { halo in
                             let selected = defaultStyle.haloStyle == halo
                             Button {
-                                withAnimation(.easeInOut(duration: 0.15)) {
+                                withAnimation(selectionAnimation) {
                                     var next = defaultStyle
                                     next.haloStyle = halo
                                     model.config.activeDefaultSkinStyle = next
@@ -2422,59 +2407,34 @@ private struct NBSkinCenterView: View {
                                     isDark: colorScheme == .dark
                                 )
                                 .opacity(selected ? 1.0 : 0.45)
-                                .frame(width: 44, height: 30)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 30)
                                 .modifier(NBGraphicTileModifier(selected: selected, accentHex: accentHex, isDark: colorScheme == .dark))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(halo.title)
-                        }
-
-                        if defaultStyle.haloStyle != .none {
-                            Spacer(minLength: 4)
-                            HStack(spacing: 3) {
-                                ForEach(NBHaloStrength.allCases) { strength in
-                                    let selected = defaultStyle.haloStrength == strength
-                                    let dotSize: CGFloat = strength == .subtle ? 7 : 12
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.15)) {
-                                            var next = defaultStyle
-                                            next.haloStrength = strength
-                                            model.config.activeDefaultSkinStyle = next
-                                        }
-                                    } label: {
-                                        ZStack {
-                                            Circle()
-                                                .fill(nbColor(accentHex, opacity: strength == .subtle ? 0.55 : 0.95))
-                                                .frame(width: dotSize, height: dotSize)
-                                                .blur(radius: strength == .subtle ? 0.8 : 1.5)
-                                                .opacity(selected ? 1.0 : 0.45)
-                                        }
-                                        .frame(width: 24, height: 24)
-                                        .background(
-                                            Circle()
-                                                .fill(selected ? (colorScheme == .dark ? Color(white: 0.22) : Color.white) : Color.clear)
-                                                .shadow(color: selected ? Color.black.opacity(colorScheme == .dark ? 0.28 : 0.08) : .clear, radius: 3, x: 0, y: 1)
-                                        )
-                                        .contentShape(Circle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(strength.title)
-                                }
-                            }
-                            .padding(3)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(NBTheme.surfaceSubtle)
-                            )
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
 
-                    // 行 3：声音琴谱形态（真实缩略波形）
+                    // 强度独立成行，窄屏也能完整显示四种光晕。
+                    if defaultStyle.haloStyle != .none {
+                        graphicOptionRow(icon: "sun.max", accessibilityTitle: "光晕强度") {
+                            Picker("光晕强度", selection: $model.config.activeDefaultSkinStyle.haloStrength) {
+                                ForEach(NBHaloStrength.allCases) { strength in
+                                    Text(strength.title).tag(strength)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(minHeight: 44)
+                        }
+                    }
+
                     graphicOptionRow(icon: "waveform.path", accessibilityTitle: "声音琴谱") {
                         ForEach(NBVoiceStaffStyle.allCases) { staff in
                             let selected = defaultStyle.staffStyle == staff
                             Button {
-                                withAnimation(.easeInOut(duration: 0.15)) {
+                                withAnimation(selectionAnimation) {
                                     var next = defaultStyle
                                     next.staffStyle = staff
                                     model.config.activeDefaultSkinStyle = next
@@ -2486,20 +2446,21 @@ private struct NBSkinCenterView: View {
                                     isDark: colorScheme == .dark
                                 )
                                 .opacity(selected ? 1.0 : 0.45)
-                                .frame(width: 60, height: 30)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 30)
                                 .modifier(NBGraphicTileModifier(selected: selected, accentHex: accentHex, isDark: colorScheme == .dark))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(staff.title)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
 
-                    // 行 4：琴谱位置示意图（顶栏 vs 画布中上）
                     graphicOptionRow(icon: "arrow.up.and.down", accessibilityTitle: "琴谱位置") {
                         ForEach(NBVoiceStaffPosition.allCases) { pos in
                             let selected = defaultStyle.staffPosition == pos
                             Button {
-                                withAnimation(.easeInOut(duration: 0.15)) {
+                                withAnimation(selectionAnimation) {
                                     var next = defaultStyle
                                     next.staffPosition = pos
                                     model.config.activeDefaultSkinStyle = next
@@ -2511,20 +2472,22 @@ private struct NBSkinCenterView: View {
                                     isDark: colorScheme == .dark
                                 )
                                 .opacity(selected ? 1.0 : 0.45)
-                                .frame(width: 60, height: 30)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 30)
                                 .modifier(NBGraphicTileModifier(selected: selected, accentHex: accentHex, isDark: colorScheme == .dark))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(pos.title)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 2)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(.opacity)
             }
         }
-        .padding(.bottom, 14)
+        .padding(.bottom, 6)
     }
 
     private func graphicOptionRow<Content: View>(
@@ -2541,7 +2504,6 @@ private struct NBSkinCenterView: View {
             HStack(spacing: 8) {
                 content()
             }
-            Spacer(minLength: 0)
         }
     }
 
@@ -2566,8 +2528,17 @@ private struct NBSkinCenterView: View {
                     .updating($pressingFish) { value, state, _ in state = value })
 
         case .jellyDragon:
+            // 与键盘 NBJellyDragonBackdropView 一致，明暗变化只作用于云层和底色。
+            let dark = colorScheme == .dark
             ZStack {
-                Image(uiImage: NBRoseArt.nest).resizable()
+                if dark {
+                    Color(red: 0.19, green: 0.09, blue: 0.17).opacity(0.94)
+                } else {
+                    Color(red: 1, green: 0.93, blue: 0.96).opacity(0.35)
+                }
+                Image(uiImage: NBRoseArt.nest)
+                    .resizable()
+                    .opacity(dark ? 0.26 : 0.86)
                 NBDragonPreview(listening: previewListening)
                     .padding(.vertical, 8)
             }
@@ -2584,7 +2555,7 @@ private struct NBSkinCenterView: View {
     }
 }
 
-/// 图形选项统一圆角画布样式（无黑边：未选中轻退、选中亮面微浮 + 极淡同色微光）
+/// 缩略图保留 30pt 高，触控区扩至 44pt。
 private struct NBGraphicTileModifier: ViewModifier {
     let selected: Bool
     let accentHex: UInt32
@@ -2618,12 +2589,8 @@ private struct NBGraphicTileModifier: ViewModifier {
                         lineWidth: 1.0
                     )
             )
-            .shadow(
-                color: selected
-                    ? (isDark ? Color.black.opacity(0.32) : accentColor.opacity(0.14))
-                    : .clear,
-                radius: 5, x: 0, y: 2
-            )
+            .frame(height: 44)
+            .contentShape(Rectangle())
     }
 }
 
@@ -2632,93 +2599,38 @@ private struct NBDefaultSkinMiniCanvas: View {
     let style: NBDefaultSkinStyle
     let isDark: Bool
 
-    private func rgb(_ hex: UInt32, alpha: Double = 1) -> Color {
-        Color(
-            red: Double((hex >> 16) & 0xFF) / 255,
-            green: Double((hex >> 8) & 0xFF) / 255,
-            blue: Double(hex & 0xFF) / 255
-        ).opacity(alpha)
+    var body: some View {
+        ZStack {
+            NBTheme.surfaceSubtle
+            NBSkinHaloPreview(style: style, isDark: isDark, pressed: true)
+            NBStaffStyleGlyph(staffStyle: style.staffStyle, palette: style.palette, isDark: isDark)
+                .frame(height: 22)
+                .offset(y: style.staffPosition == .topBar ? -10 : 0)
+        }
     }
+}
+
+/// 与键盘复用同一份光晕绘制和强度设置，按预览高度等比缩放触点。
+private struct NBSkinHaloPreview: View {
+    let style: NBDefaultSkinStyle
+    let isDark: Bool
+    let pressed: Bool
 
     var body: some View {
-        let hexes = style.palette.haloHexes
-        let lineHexes = isDark ? style.palette.stringDarkHexes : style.palette.stringLightHexes
-        let lineColors = lineHexes.map { rgb($0, alpha: 0.92) }
-
-        ZStack {
-            LinearGradient(
-                colors: isDark
-                    ? [Color(red: 0.10, green: 0.11, blue: 0.14), Color(red: 0.14, green: 0.15, blue: 0.20)]
-                    : [Color.white, Color(red: 0.965, green: 0.970, blue: 0.980)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            // 微缩光晕
-            switch style.haloStyle {
-            case .thumbSoft:
-                Circle()
-                    .fill(rgb(hexes[0], alpha: isDark ? 0.55 : 0.45))
-                    .frame(width: 28, height: 22)
-                    .offset(y: 10)
-                    .blur(radius: 7)
-            case .thumbRing:
-                ZStack {
-                    Circle()
-                        .fill(rgb(hexes[1], alpha: 0.28))
-                        .frame(width: 22, height: 22)
-                        .blur(radius: 5)
-                    Circle()
-                        .stroke(rgb(hexes[1], alpha: 0.72), lineWidth: 1.1)
-                        .frame(width: 14, height: 14)
-                }
-                .offset(y: 9)
-            case .bottomShore:
-                Ellipse()
-                    .fill(LinearGradient(colors: [rgb(hexes[0], alpha: 0.65), rgb(hexes[1], alpha: 0.65)], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: 68, height: 14)
-                    .offset(y: 20)
-                    .blur(radius: 5)
-            case .none:
-                EmptyView()
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+            let focus = CGPoint(x: 0.5, y: 0.68)
+            var halo = NBAntigravityHalo.idle
+            halo.snapFocus(to: focus)
+            if pressed {
+                halo.tick(target: 0.6, touchFocus: focus, dt: 0.22)
             }
-
-            // 微缩琴谱
-            Canvas { ctx, size in
-                let left: CGFloat = 7
-                let right = size.width - 7
-                let midY: CGFloat = style.staffPosition == .topBar ? 12 : size.height * 0.48
-                let grad = GraphicsContext.Shading.linearGradient(
-                    Gradient(colors: lineColors),
-                    startPoint: CGPoint(x: left, y: midY),
-                    endPoint: CGPoint(x: right, y: midY)
-                )
-
-                func wave(_ amp: CGFloat, _ phase: Double, _ width: CGFloat, _ opacity: Double, _ yOff: CGFloat = 0) {
-                    var p = Path()
-                    for i in 0...24 {
-                        let u = CGFloat(i) / 24.0
-                        let x = left + (right - left) * u
-                        let env = sin(.pi * Double(u))
-                        let y = midY + yOff - CGFloat(env * sin(Double(u) * 10.0 + phase)) * amp
-                        if i == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
-                    }
-                    ctx.opacity = opacity
-                    ctx.stroke(p, with: grad, style: StrokeStyle(lineWidth: width, lineCap: .round))
-                }
-
-                switch style.staffStyle {
-                case .prismSilk:
-                    wave(3.0, 1.2, 1.0, 0.45)
-                    wave(4.5, 0.0, 1.7, 1.0)
-                case .fiveStaff:
-                    for idx in -1...1 {
-                        wave(idx == 0 ? 4.2 : 2.4, Double(idx) * 0.8, idx == 0 ? 1.5 : 0.9, idx == 0 ? 1.0 : 0.48, CGFloat(idx) * 2.5)
-                    }
-                case .ribbonGlow:
-                    wave(4.0, 0.0, 1.5, 0.95, -1.2)
-                    wave(-3.5, 0.6, 1.2, 0.65, 1.2)
-                }
+            let scale = size.height / NBTypingHeightPreset.standard.portraitHeight
+            let rect = CGRect(x: 0, y: 0, width: size.width / scale, height: size.height / scale)
+            context.withCGContext { cg in
+                cg.scaleBy(x: scale, y: scale)
+                halo.draw(cg, in: rect, dark: isDark, cancelling: false, editing: false,
+                          skin: .default, defaultStyle: style, reduceMotion: true)
             }
         }
     }
@@ -2901,6 +2813,7 @@ private struct NBStaffPositionGlyph: View {
 
 /// 默认「光影琴谱」实时缩略预览（按住可看当前光晕与琴谱共振）
 private struct NBDefaultSkinBannerPreview: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let style: NBDefaultSkinStyle
     let listening: Bool
     let isDark: Bool
@@ -2914,52 +2827,16 @@ private struct NBDefaultSkinBannerPreview: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !listening)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let hexes = style.palette.haloHexes
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !listening || reduceMotion)) { timeline in
+            let t = reduceMotion || !listening ? 0 : timeline.date.timeIntervalSinceReferenceDate
             let lineHexes = isDark ? style.palette.stringDarkHexes : style.palette.stringLightHexes
             let lineColors = [rgb(lineHexes.first ?? 0xF59E0B, alpha: 0)]
                 + lineHexes.map { rgb($0, alpha: listening ? 0.95 : 0.72) }
                 + [rgb(lineHexes.last ?? 0xFB7185, alpha: 0)]
-            let strength = Double(style.haloStrength.factor) * (listening ? 1.15 : 0.55)
 
             ZStack {
-                // 柔和舞台底色（与页面 canvas 区分层次，避免未选中时看起来缺少卡片边缘）
-                LinearGradient(
-                    colors: isDark
-                        ? [Color(red: 0.11, green: 0.12, blue: 0.155), Color(red: 0.145, green: 0.155, blue: 0.20)]
-                        : [Color.white, Color(red: 0.968, green: 0.972, blue: 0.982)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-
-                // 极淡环境色雾，让不同配色在静止态也有完整质感
-                RadialGradient(
-                    colors: [rgb(hexes[0], alpha: isDark ? 0.10 : 0.065), .clear],
-                    center: .top,
-                    startRadius: 8,
-                    endRadius: 150
-                )
-
-                // 按压光晕层
-                if style.haloStyle == .thumbSoft {
-                    ZStack {
-                        Circle().fill(rgb(hexes[0], alpha: strength)).frame(width: 66, height: 52).offset(x: -10, y: 18).blur(radius: 16)
-                        Circle().fill(rgb(hexes[1], alpha: strength * 0.85)).frame(width: 58, height: 46).offset(x: 12, y: 14).blur(radius: 16)
-                    }
-                } else if style.haloStyle == .thumbRing {
-                    ZStack {
-                        Circle().fill(rgb(hexes[1], alpha: strength * 0.55)).frame(width: 54, height: 54).blur(radius: 14)
-                        Circle().stroke(rgb(hexes[1], alpha: min(0.55, strength * 1.6)), lineWidth: 1.4).frame(width: 34, height: 34)
-                        Circle().stroke(rgb(hexes[0], alpha: min(0.30, strength * 0.9)), lineWidth: 1.0).frame(width: 48, height: 48)
-                    }
-                    .offset(y: 18)
-                } else if style.haloStyle == .bottomShore {
-                    ZStack {
-                        Ellipse().fill(rgb(hexes[0], alpha: strength)).frame(width: 150, height: 32).offset(x: -44, y: 52).blur(radius: 14)
-                        Ellipse().fill(rgb(hexes[1], alpha: strength * 1.1)).frame(width: 140, height: 28).offset(x: 32, y: 52).blur(radius: 14)
-                    }
-                }
+                NBTheme.surfaceSubtle
+                NBSkinHaloPreview(style: style, isDark: isDark, pressed: listening)
 
                 // 声音琴谱层
                 Canvas { ctx, size in
@@ -3008,20 +2885,16 @@ private struct NBDefaultSkinBannerPreview: View {
                     }
                 }
 
-                Text(listening ? "上滑取消" : "按住预览效果")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary.opacity(listening ? 0.65 : 0.85))
-                    .offset(y: style.staffPosition == .stageCenter ? 28 : 16)
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.primary.opacity(isDark ? 0.08 : 0.05))
-                    .frame(height: 0.5)
+                if !listening {
+                    Image(systemName: "hand.tap")
+                        .font(.system(size: 18, weight: .light))
+                        .foregroundStyle(.secondary)
+                        .offset(y: 22)
+                }
             }
         }
     }
 }
-
 private struct NBMurlocPreview: UIViewRepresentable {
     let listening: Bool
 

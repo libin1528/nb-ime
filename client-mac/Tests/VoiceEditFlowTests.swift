@@ -373,7 +373,7 @@ private extension AppController {
             button.performClick(nil)
             check(writes == 0 && !deliveryOrder.contains(id) && !capsule.hasEditChoices && hotkey.hitsEditChoices == nil, transition)
         }
-        for skin in [CapsuleSkin.antigravity, .ghost] {
+        for skin in [CapsuleSkin.antigravity, .staff] {
             Settings.current.capsuleSkin = skin
             let id = prepare(both)
             speak("岛屿的屿")

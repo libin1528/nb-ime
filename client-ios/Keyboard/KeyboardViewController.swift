@@ -1,10 +1,6 @@
 import UIKit
 
-/// NB 输入法 iPhone 键盘扩展（v0.8 · 大厂极简精工布局 + 按住全框改稿）：
-/// - 顶栏：左无框引擎切换 + 中等宽数字流式预览 + 右并排「退格删除 / 收起键盘」
-/// - 中央纯净画布：按住任意处 0ms 说话（拇指触点七彩光晕）；快捷手势（← 全删 / → 撤销 / ↵ 换行）
-/// - 底栏黄金四键（42pt 原生级键帽高度 + 精工微影与按压回弹）：
-///   `[，|。|？]`  `[✦ 改稿（按住即改，松手全框生效）]`  `[空格]`  `[发送/换行]`
+/// 语音画布与补充打字键盘共用一套收音、AI 和恢复状态。
 final class KeyboardViewController: UIInputViewController {
 
     private enum CanvasPhase {
@@ -53,6 +49,7 @@ final class KeyboardViewController: UIInputViewController {
                 destination = nil
                 hotwordContext = ""
                 waitingForNetwork = false
+                setVoiceNotice(nil)
             }
         }
     }
@@ -95,6 +92,12 @@ final class KeyboardViewController: UIInputViewController {
     private let voiceBottomBar = UIStackView()
     private let modeChipButton = NBModeChipButton()
     private let previewLabel = UILabel()
+    private let stageTranscript = UILabel()
+    // 等待网络时仍可操作，独立于会淡出的语音顶栏与打字键盘候选栏。
+    private let voiceNoticeButton = UIButton(type: .system)
+    private var voiceNotice: String?
+    private var noticeCenterX: NSLayoutConstraint!
+    private var noticeCenterY: NSLayoutConstraint!
     private let voiceClipboardBanner = NBClipboardBannerView()
     private let topDeleteButton = NBTopIconButton(symbol: "delete.left")
     private let dismissButton = NBTopIconButton(symbol: "chevron.down")
@@ -173,7 +176,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         refreshClipboardBanners()
         if !hasFullAccess {
-            setPreview("请开启允许完全访问", isMuted: true)
+            if !isTypingMode { setPreview("请开启「允许完全访问」", isMuted: true) }
         } else if !isTypingMode {
             connectASRIfNeeded()
             bridge.warmUp()
@@ -195,6 +198,7 @@ final class KeyboardViewController: UIInputViewController {
         armingWorkItem?.cancel()
         armingWorkItem = nil
         activeAIRequestId = nil
+        typingNoticeReset?.cancel()
         aiToastBubble.dismiss(animated: false)
         feedbackResetWorkItem?.cancel()
         feedbackResetWorkItem = nil
@@ -207,6 +211,7 @@ final class KeyboardViewController: UIInputViewController {
             transition(to: .idle)
         }
         currentTaskId = nil
+        setPreview("")
         deliveryID = nil
         destination = nil
         waitingForNetwork = false
@@ -215,7 +220,6 @@ final class KeyboardViewController: UIInputViewController {
         voiceClipboardBanner.hideBanner(animated: false)
         typingKeyboardView.clipboardBanner.hideBanner(animated: false)
         haloView.stopAnimating()
-        invitePromptView.stopBreathing()
         invitePromptView.suspendPet()
         typingKeyboardView.resetComposition()
     }
@@ -235,6 +239,11 @@ final class KeyboardViewController: UIInputViewController {
         if isTypingMode {
             typingKeyboardView.updateEnglishContext(beforeInput: textDocumentProxy.documentContextBeforeInput)
         }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        invitePromptView.updateStatusPosition()
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -359,7 +368,6 @@ final class KeyboardViewController: UIInputViewController {
         previewLabel.lineBreakMode = .byTruncatingHead
         previewLabel.text = ""
         previewLabel.isUserInteractionEnabled = false
-        previewLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cancelPendingVoice)))
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
 
         voiceClipboardBanner.translatesAutoresizingMaskIntoConstraints = false
@@ -384,6 +392,7 @@ final class KeyboardViewController: UIInputViewController {
             previewLabel.leadingAnchor.constraint(equalTo: topMiddleHost.leadingAnchor),
             previewLabel.trailingAnchor.constraint(equalTo: topMiddleHost.trailingAnchor),
             previewLabel.centerYAnchor.constraint(equalTo: topMiddleHost.centerYAnchor),
+            topMiddleHost.heightAnchor.constraint(equalToConstant: 44),
         ])
 
         topDeleteButton.addTarget(self, action: #selector(deleteDown), for: .touchDown)
@@ -412,6 +421,21 @@ final class KeyboardViewController: UIInputViewController {
         invitePromptView.translatesAutoresizingMaskIntoConstraints = false
         invitePromptView.isUserInteractionEnabled = false
         voiceStage.addSubview(invitePromptView)
+
+        // 顶栏放琴谱时，草稿留在画布中间。仅显示真实的流式文字，不承接触摸。
+        stageTranscript.translatesAutoresizingMaskIntoConstraints = false
+        stageTranscript.isUserInteractionEnabled = false
+        stageTranscript.font = previewLabel.font
+        stageTranscript.textAlignment = .center
+        stageTranscript.lineBreakMode = .byTruncatingHead
+        stageTranscript.textColor = DefaultKeys.ink
+        stageTranscript.isHidden = true
+        voiceStage.addSubview(stageTranscript)
+        NSLayoutConstraint.activate([
+            stageTranscript.leadingAnchor.constraint(equalTo: voiceStage.leadingAnchor, constant: 18),
+            stageTranscript.trailingAnchor.constraint(equalTo: voiceStage.trailingAnchor, constant: -18),
+            stageTranscript.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: -10),
+        ])
 
         let touchControl = UIControl()
         touchControl.translatesAutoresizingMaskIntoConstraints = false
@@ -488,7 +512,8 @@ final class KeyboardViewController: UIInputViewController {
             for: .normal
         )
         editButton.setTitle(" AI", for: .normal)
-        editButton.accessibilityLabel = "AI 助手，按住直接说话"
+        editButton.accessibilityLabel = "AI 助手，按住说话"
+        spaceButton.accessibilityLabel = "空格"
         keyWidth(editButton, preferred: 78, minimum: 60, priority: 998)
         editButton.addTarget(self, action: #selector(editTouchDown(_:with:)), for: .touchDown)
         editButton.addTarget(self, action: #selector(editTouchDrag(_:with:)), for: [.touchDragInside, .touchDragOutside])
@@ -510,6 +535,7 @@ final class KeyboardViewController: UIInputViewController {
         view.addSubview(voiceStage)
         view.addSubview(topBar)
         view.addSubview(voiceClipboardBanner)
+        mainVoiceStringRibbon.showsCancelLabel = false  // 语音画布已有「松手取消」，完整键盘仍由琴谱提示
         mainVoiceStringRibbon.translatesAutoresizingMaskIntoConstraints = false
         mainVoiceStringRibbon.isHidden = true
         view.addSubview(mainVoiceStringRibbon)
@@ -529,7 +555,23 @@ final class KeyboardViewController: UIInputViewController {
         aiToastBubble.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(aiToastBubble)
 
+        voiceNoticeButton.isHidden = true
+        voiceNoticeButton.translatesAutoresizingMaskIntoConstraints = false
+        voiceNoticeButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+        voiceNoticeButton.titleLabel?.numberOfLines = 2
+        voiceNoticeButton.titleLabel?.textAlignment = .center
+        voiceNoticeButton.titleLabel?.lineBreakMode = .byCharWrapping
+        voiceNoticeButton.addTarget(self, action: #selector(cancelPendingVoice), for: .touchUpInside)
+        view.addSubview(voiceNoticeButton)
+        noticeCenterX = voiceNoticeButton.centerXAnchor.constraint(equalTo: view.centerXAnchor)
+        noticeCenterY = voiceNoticeButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor)
+
         NSLayoutConstraint.activate([
+            noticeCenterX, noticeCenterY,
+            voiceNoticeButton.heightAnchor.constraint(equalToConstant: 44),
+            voiceNoticeButton.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 60),
+            voiceNoticeButton.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -60),
+
             typingKeyboardView.topAnchor.constraint(equalTo: view.topAnchor),
             typingKeyboardView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             typingKeyboardView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -591,7 +633,9 @@ final class KeyboardViewController: UIInputViewController {
         ])
 
         let promptCenterY = invitePromptView.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: 16)
+        promptCenterY.priority = .defaultHigh
         promptCenterY.isActive = true
+        invitePromptView.centerYAnchor.constraint(lessThanOrEqualTo: voiceStage.bottomAnchor, constant: -18).isActive = true
         invitePromptCenterYConstraint = promptCenterY
 
         ribbonTopBarConstraints = [
@@ -652,10 +696,8 @@ final class KeyboardViewController: UIInputViewController {
         typingKeyboardView.applyVoiceSkinStyle(defaultStyle)
         updateRibbonLayout(for: defaultStyle.staffPosition)
         invitePromptView.setSkin(skin)
-        invitePromptView.setPalette(defaultStyle.palette)
         modeChipButton.skin = skin
         voiceClipboardBanner.skin = skin
-        voiceClipboardBanner.iconOnly = (skin == .default)
         voiceClipboardBanner.showsSwipeDownHint = (config.action(for: .swipeDown) == .pasteText)
         typingKeyboardView.skin = skin
         memoryProposalView.skin = skin
@@ -683,47 +725,17 @@ final class KeyboardViewController: UIInputViewController {
         editButton.skin = skin
         returnButton.skin = skin
 
-        switch skin {
-        case .azeroth:
-            spaceButton.setImage(nil, for: .normal)
-            spaceButton.setTitle("空格", for: .normal)
-            editButton.setImage(
-                UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))?
-                    .withRenderingMode(.alwaysTemplate),
-                for: .normal
-            )
-            editButton.setTitle(" AI", for: .normal)
-            previewLabel.textColor = FishKeys.ink
-        case .jellyDragon:
-            spaceButton.setImage(nil, for: .normal)
-            spaceButton.setTitle("空格", for: .normal)
-            spaceButton.setTitleColor(RoseKeys.berry, for: .normal)
-            editButton.setImage(
-                UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))?
-                    .withRenderingMode(.alwaysTemplate),
-                for: .normal
-            )
-            editButton.setTitle(" AI", for: .normal)
-            previewLabel.textColor = RoseKeys.ink
-        case .default:
+        // AI 的操作与标记不随皮肤改变。角色键帽保留原有文字和材质。
+        let iconSpace = skin == .default
+        spaceButton.setTitle(iconSpace ? nil : "空格", for: .normal)
+        spaceButton.setImage(iconSpace ? UIImage(
+            systemName: "space", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
+        )?.withRenderingMode(.alwaysTemplate) : nil, for: .normal)
+        if iconSpace {
             for btn in punctButtons { btn.setTitleColor(DefaultKeys.ink, for: .normal) }
-            // 默认输入界面：空格保持极简图标，AI 键以「✦ AI」微光标识突出核心 AI 入口
-            spaceButton.setTitle(nil, for: .normal)
-            spaceButton.setImage(
-                UIImage(systemName: "space", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))?
-                    .withRenderingMode(.alwaysTemplate),
-                for: .normal
-            )
-            spaceButton.accessibilityLabel = "空格"
-            editButton.setTitle(" AI", for: .normal)
-            editButton.setImage(
-                UIImage(systemName: "sparkles", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold))?
-                    .withRenderingMode(.alwaysTemplate),
-                for: .normal
-            )
-            editButton.accessibilityLabel = "AI 助手，轻点打开面板，按住说话"
-            previewLabel.textColor = DefaultKeys.mutedInk
         }
+        applyPreviewColor()
+        if phase != .idle { updateVoiceIndicators() }
         updateReturnButtonState()
     }
 
@@ -762,6 +774,7 @@ final class KeyboardViewController: UIInputViewController {
     private func setTypingMode(_ typing: Bool) {
         guard isTypingMode != typing else { return }
         isTypingMode = typing
+        typingNoticeReset?.cancel()
 
         if typing {
             if isMemoryProposalVisible { hideMemoryProposal(animated: false) }
@@ -771,7 +784,6 @@ final class KeyboardViewController: UIInputViewController {
             }
             // 打字模式下暂停并释放宠物动画帧，给拼音词库腾出键盘扩展内存空间，同时断开空闲 ASR 长连接省电
             haloView.stopAnimating()
-            invitePromptView.stopBreathing()
             invitePromptView.suspendPet()
             if phase == .idle {
                 bridge.releaseAudio()
@@ -794,16 +806,14 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         voiceTopBar.isHidden = typing
-        if typing {
-            mainVoiceStringRibbon.setMode(.hidden)
-            voiceTopBar.alpha = 1
-        }
         voiceStageView.isHidden = typing
         voiceBottomBar.isHidden = typing
         haloView.isHidden = typing
         azerothBackdrop.isHidden = typing || (config.activeSkin != .azeroth)
         jellyDragonBackdrop.isHidden = typing || (config.activeSkin != .jellyDragon)
         typingKeyboardView.isHidden = !typing
+        if !typing { typingKeyboardView.updateVoiceRibbon(mode: .hidden) }
+        updateVoiceIndicators()
 
         updateKeyboardHeight()
         updateModeLabel()
@@ -821,11 +831,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateVoiceClipboardVisibility() {
-        let hasPreview = !(previewLabel.text ?? "").isEmpty
+        let hasPreview = !(previewLabel.text ?? "").isEmpty || voiceNotice != nil
         let shouldShow = !isTypingMode && !isMemoryProposalVisible && !aiToastBubble.isShowing && phase == .idle && feedbackResetWorkItem == nil && !hasPreview && voiceClipboardBanner.isShowingPrompt
         voiceClipboardBanner.alpha = shouldShow ? 1 : 0
         voiceClipboardBanner.isUserInteractionEnabled = shouldShow
-        invitePromptView.setIdleTitleSuppressed(false)
     }
 
     private func pasteTextFromClipboardBanner(_ text: String) {
@@ -1092,6 +1101,7 @@ final class KeyboardViewController: UIInputViewController {
         voiceTopBar.alpha = hideTopBar ? 0 : 1
         voiceTopBar.isUserInteractionEnabled = !hideTopBar
         voiceStageView.alpha = 1
+        if phase != .idle && !isTypingMode { transition(to: phase) }
         updateVoiceClipboardVisibility()
         guard !memoryProposalView.isHidden else { return }
         if animated {
@@ -1149,7 +1159,7 @@ final class KeyboardViewController: UIInputViewController {
     @objc private func editTouchDown(_ sender: UIButton, with event: UIEvent?) {
         guard phase == .idle else { return }
         guard hasFullAccess else {
-            setPreview("请开启允许完全访问", isMuted: true)
+            setPreview("请开启「允许完全访问」", isMuted: true)
             return
         }
 
@@ -1209,8 +1219,8 @@ final class KeyboardViewController: UIInputViewController {
             if held < 0.18 {
                 cancelListening(silent: true)
                 let tip = isMemoryProposalVisible
-                    ? "按住「✦ AI」说「记住」「不用」或调整规则"
-                    : "按住「✦ AI」直接说话（问答输出、改写、记习惯）"
+                    ? "按住 AI 说「记住」「不用」或调整规则"
+                    : "按住 AI 提问、改写或记住习惯"
                 aiToastBubble.show(message: tip, duration: 2.6)
             } else {
                 finishListening()
@@ -1580,24 +1590,18 @@ final class KeyboardViewController: UIInputViewController {
 
     private func updateReturnButtonState() {
         let type = textDocumentProxy.returnKeyType
-        let title: String
-        switch type {
-        case .send: title = "发送"
-        case .search, .google, .yahoo: title = "搜索"
-        case .go: title = "前往"
-        case .done: title = "完成"
-        case .next: title = "下一项"
-        default: title = "换行"
-        }
+        let title = hostReturnKeyTitle()
 
         let hasContent = textDocumentProxy.hasText || !readFullInputText().isEmpty
         editButton.hasAIContext = hasContent
+        editButton.accessibilityValue = hasContent ? "已关联输入框" : nil
+        returnButton.accessibilityLabel = title
         if config.activeSkin == .default {
             let symbolName: String
             switch type {
             case .send: symbolName = hasContent ? "paperplane.fill" : "paperplane"
             case .search, .google, .yahoo: symbolName = "magnifyingglass"
-            case .go, .next, .continue: symbolName = "arrow.right"
+            case .go, .next, .continue, .join, .route: symbolName = "arrow.right"
             case .done: symbolName = "checkmark"
             default: symbolName = "return"
             }
@@ -1607,7 +1611,6 @@ final class KeyboardViewController: UIInputViewController {
                     .withRenderingMode(.alwaysTemplate),
                 for: .normal
             )
-            returnButton.accessibilityLabel = title
         } else {
             returnButton.setImage(nil, for: .normal)
             if returnButton.currentTitle != title { returnButton.setTitle(title, for: .normal) }
@@ -1626,18 +1629,54 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private var isPreviewMuted = false
+
+    private var typingNoticeReset: DispatchWorkItem?
+
+    private func showTypingNotice(_ text: String) {
+        typingNoticeReset?.cancel()
+        typingKeyboardView.updateVoiceRibbon(mode: .hidden, errorNotice: text)
+        let reset = DispatchWorkItem { [weak self] in
+            guard let self, self.phase == .idle, self.isTypingMode else { return }
+            self.typingKeyboardView.updateVoiceRibbon(mode: .hidden)
+        }
+        typingNoticeReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: reset)
+    }
+
     private func setPreview(_ text: String, isMuted: Bool = false) {
+        if isTypingMode, isMuted, !text.isEmpty, phase == .idle {
+            previewLabel.text = nil
+            showTypingNotice(text)
+            return
+        }
         previewLabel.text = text
-        previewLabel.isUserInteractionEnabled = !text.isEmpty && waitingForNetwork
+        isPreviewMuted = isMuted
+        updateStageTranscript()
+        applyPreviewColor()
+        updateVoiceClipboardVisibility()
+    }
+
+    private func updateStageTranscript() {
+        let visible = !isTypingMode && !isMemoryProposalVisible && !isPreviewMuted
+            && config.streamPreview && config.activeSkin == .default
+            && config.activeDefaultSkinStyle.staffPosition == .topBar
+            && (phase == .listening || phase == .processing)
+            && !(textDocumentProxy.isSecureTextEntry ?? false)
+        stageTranscript.text = visible ? previewLabel.text : nil
+        stageTranscript.isHidden = !visible
+    }
+
+    private func applyPreviewColor() {
+        let isMuted = isPreviewMuted
         switch config.activeSkin {
         case .azeroth:
             previewLabel.textColor = FishKeys.ink.withAlphaComponent(isMuted ? 0.68 : 1)
         case .jellyDragon:
             previewLabel.textColor = isMuted ? RoseKeys.mutedInk : RoseKeys.ink
         case .default:
-            previewLabel.textColor = isMuted ? .tertiaryLabel : .label
+            previewLabel.textColor = isMuted ? DefaultKeys.mutedInk : DefaultKeys.ink
         }
-        updateVoiceClipboardVisibility()
     }
 
     // MARK: - 音频桥与 ASR 链路
@@ -1645,16 +1684,21 @@ final class KeyboardViewController: UIInputViewController {
     @objc private func cancelPendingVoice() {
         guard phase == .processing, currentTaskId != nil, waitingForNetwork else { return }
         cancelListening(silent: false)
-        setPreview("已取消", isMuted: true)
+    }
+
+    private func setVoiceNotice(_ text: String?) {
+        guard voiceNotice != text else { return }
+        voiceNotice = text
+        updateVoiceIndicators()
     }
 
     private func showRecovery() {
         guard currentTaskId != nil else { return }
         waitingForNetwork = true
         if phase == .processing {
-            setPreview("已暂存 · 等待网络 · 点此取消", isMuted: true)
+            setVoiceNotice("已暂存 · 等待网络 · 点此取消")
         } else if phase == .listening {
-            setPreview("网络恢复中，继续说", isMuted: true)
+            setVoiceNotice("网络恢复中，可以继续说")
         }
     }
 
@@ -1662,14 +1706,8 @@ final class KeyboardViewController: UIInputViewController {
         bridge.onCaptureStarted = { [weak self] in
             guard let self, self.phase == .listening else { return }
             if self.waitingForNetwork { self.showRecovery(); return }
-            if case .aiCommand(let snapshot) = self.recordingIntent {
-                if self.isMemoryProposalVisible {
-                    self.memoryProposalView.setVoiceStatus("正在听… 说「记住」「不用」或调整")
-                } else {
-                    self.setPreview(snapshot.isEmpty ? "请向 AI 说出需求…" : "AI 已关联输入框 · 请说要求…", isMuted: true)
-                }
-            } else {
-                self.setPreview("正在听…", isMuted: true)
+            if self.isMemoryProposalVisible, case .aiCommand = self.recordingIntent {
+                self.memoryProposalView.setVoiceStatus("正在听…")
             }
         }
         bridge.onAudioChunk = { [weak self] rawSamples, level in
@@ -1739,7 +1777,12 @@ final class KeyboardViewController: UIInputViewController {
             if connected {
                 self.invitePromptView.setConnectionState(.online)
                 if self.waitingForNetwork, self.currentTaskId != nil {
-                    self.setPreview(self.phase == .processing ? "正在恢复 · 点此取消" : "正在听…", isMuted: true)
+                    if self.phase == .processing {
+                        self.setVoiceNotice("正在恢复 · 点此取消")
+                    } else {
+                        self.waitingForNetwork = false
+                        self.setVoiceNotice(nil)
+                    }
                 }
             } else if self.currentTaskId != nil {
                 self.showRecovery()
@@ -1804,7 +1847,7 @@ final class KeyboardViewController: UIInputViewController {
             guard let self, self.phase == .arming else { return }
             guard self.hasFullAccess else {
                 self.transition(to: .idle)
-                self.setPreview("请开启允许完全访问", isMuted: true)
+                self.setPreview("请开启「允许完全访问」", isMuted: true)
                 return
             }
             self.haloView.fadeOutTrail()
@@ -1888,7 +1931,7 @@ final class KeyboardViewController: UIInputViewController {
                 guard hasFullAccess else {
                     bridge.stopCapture()
                     transition(to: .idle)
-                    setPreview("请开启允许完全访问", isMuted: true)
+                    setPreview("请开启「允许完全访问」", isMuted: true)
                     return
                 }
                 recordingIntent = .dictate
@@ -1922,12 +1965,13 @@ final class KeyboardViewController: UIInputViewController {
         taskStartTime = Date().timeIntervalSince1970
 
         if config.haptics { impactMedium.impactOccurred() }
+        setPreview("")
         transition(to: .listening)
         if !asr.connected && !wasIdleSleeping { showRecovery() }
         let recording = currentTaskId
         DispatchQueue.main.asyncAfter(deadline: .now() + 280) { [weak self] in
             guard let self, self.currentTaskId == recording, self.phase == .listening else { return }
-            self.setPreview("本段还可说 15 秒，随后自动识别", isMuted: true)
+            if self.voiceNotice == nil { self.setVoiceNotice("还可说 15 秒，随后自动识别") }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 295) { [weak self] in
             guard let self, self.currentTaskId == recording else { return }
@@ -1960,8 +2004,13 @@ final class KeyboardViewController: UIInputViewController {
         preRollSamples.removeAll()
         recordingIntent = .dictate
         bridge.stopCapture()
+        setPreview("")
         transition(to: .idle)
-        if !silent { flashCanvasFeedback("已取消", icon: nil) }
+        if isMemoryProposalVisible { memoryProposalView.setVoiceStatus(nil) }
+        if !silent {
+            if isTypingMode { showTypingNotice("已取消") }
+            else { flashCanvasFeedback("已取消", icon: nil) }
+        }
     }
 
     private func finishListening() {
@@ -1978,6 +2027,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
 
+        voiceNotice = waitingForNetwork ? (asr.connected ? "正在恢复 · 点此取消" : "已暂存 · 等待网络 · 点此取消") : nil
         transition(to: .processing)
         releasedAt = Date()
         finalSentAt = nil
@@ -2020,7 +2070,7 @@ final class KeyboardViewController: UIInputViewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
             guard let self, self.phase == .processing, self.currentTaskId == taskId else { return }
             self.waitingForNetwork = true
-            self.setPreview("已暂存 · 等待结果 · 点此取消", isMuted: true)
+            self.setVoiceNotice(self.asr.connected ? "已暂存 · 等待结果 · 点此取消" : "已暂存 · 等待网络 · 点此取消")
         }
     }
 
@@ -2228,6 +2278,9 @@ final class KeyboardViewController: UIInputViewController {
         case .go: return "前往"
         case .done: return "完成"
         case .next: return "下一项"
+        case .continue: return "继续"
+        case .join: return "加入"
+        case .route: return "路线"
         default: return "换行"
         }
     }
@@ -2399,6 +2452,45 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    // 同一时间顶栏只承担一种反馈。网络等待与时限提示优先于装饰性琴谱，
+    // 打字键盘保留录音状态以免候选栏抢占，提案卡保留右侧关闭键。
+    private func updateVoiceIndicators() {
+        let mode: NBTypingKeyboardView.VoiceRibbonMode
+        switch phase {
+        case .listening: mode = .listening
+        case .cancelling: mode = .cancelling
+        case .processing: mode = .processing
+        case .idle, .arming, .gesturing: mode = .hidden
+        }
+
+        let notice = (phase == .listening || phase == .processing) ? voiceNotice : nil
+        let hasNotice = notice != nil
+        let proposal = isMemoryProposalVisible
+        let staff = mode != .hidden && !isTypingMode && !proposal && config.activeSkin == .default
+        let center = staff && config.activeDefaultSkinStyle.staffPosition == .stageCenter
+        let hideBar = proposal || aiToastBubble.isShowing || (staff && !center)
+        voiceTopBar.alpha = hideBar ? 0 : 1
+        voiceTopBar.isUserInteractionEnabled = !hideBar
+        previewLabel.isHidden = hasNotice || phase == .cancelling
+        updateStageTranscript()
+        invitePromptCenterYConstraint?.constant = center ? 60 : 16
+        mainVoiceStringRibbon.setMode(staff && (center || !hasNotice) ? mode : .hidden)
+        if isTypingMode {
+            typingKeyboardView.updateVoiceRibbon(mode: mode, obscured: hasNotice)
+        }
+        memoryProposalView.setHeaderObscured(proposal && hasNotice)
+        voiceNoticeButton.isHidden = !hasNotice
+        guard let notice else { return }
+        let canCancel = phase == .processing && waitingForNetwork && currentTaskId != nil
+        voiceNoticeButton.isUserInteractionEnabled = canCancel
+        voiceNoticeButton.accessibilityTraits = canCancel ? .button : .staticText
+        voiceNoticeButton.setTitle(notice, for: .normal)
+        voiceNoticeButton.setTitleColor(.label, for: .normal)
+        // 语音顶栏左边一个 44pt 按钮，右边两个。使用中间空位，不占用两侧操作。
+        noticeCenterX.constant = (!isTypingMode && !hideBar) ? -22 : 0
+        noticeCenterY.constant = proposal ? -3 : 0
+    }
+
     private func transition(to newPhase: CanvasPhase, completed: Bool = false) {
         phase = newPhase
         let isEditingActive: Bool
@@ -2410,21 +2502,16 @@ final class KeyboardViewController: UIInputViewController {
         editButton.isEditEngaged = isEditingActive
         haloView.isEditingTone = isEditingActive
         mainVoiceStringRibbon.isAITone = isEditingActive
+        if newPhase == .listening {
+            typingNoticeReset?.cancel()
+            aiToastBubble.dismiss(animated: false)
+        }
         updateVoiceClipboardVisibility()
 
-        let useMainVoiceString = !isTypingMode && !isMemoryProposalVisible && config.activeSkin == .default
-        let isCenterStaff = useMainVoiceString && config.activeDefaultSkinStyle.staffPosition == .stageCenter
-
+        updateVoiceIndicators()
+        if isTypingMode && newPhase != .idle { return }
         switch newPhase {
         case .idle, .arming, .gesturing:
-            if isTypingMode {
-                typingKeyboardView.updateVoiceRibbon(mode: .hidden)
-            }
-            mainVoiceStringRibbon.setMode(.hidden)
-            let hideTopBar = isMemoryProposalVisible || aiToastBubble.isShowing
-            voiceTopBar.alpha = hideTopBar ? 0 : 1
-            voiceTopBar.isUserInteractionEnabled = !hideTopBar
-            invitePromptCenterYConstraint?.constant = 16
             invitePromptView.setActivity(.resting, completed: completed)
             haloView.setMode(.idle)
             haloView.targetLevel = 0
@@ -2432,119 +2519,39 @@ final class KeyboardViewController: UIInputViewController {
                 invitePromptView.showIdleInvite()
             }
         case .listening:
-            aiToastBubble.dismiss(animated: false)
             if isMemoryProposalVisible, case .aiCommand = recordingIntent {
                 memoryProposalView.setVoiceStatus("正在听… 上滑取消")
                 return
-            }
-            if isTypingMode {
-                typingKeyboardView.updateVoiceRibbon(mode: .listening)
-            } else if useMainVoiceString {
-                voiceTopBar.alpha = isCenterStaff ? 0.35 : 0
-                invitePromptCenterYConstraint?.constant = isCenterStaff ? 60 : 16
-                mainVoiceStringRibbon.setMode(.listening)
             }
             feedbackResetWorkItem?.cancel()
             feedbackResetWorkItem = nil
             invitePromptView.setActivity(.listening)
             haloView.setMode(.listening)
             if case .aiCommand(let snapshot) = recordingIntent {
-                let promptText = snapshot.isEmpty ? "向 AI 说出需求 · 上滑取消" : "AI 已关联输入框 · 说出要求"
-                invitePromptView.showStatus(
-                    promptText,
-                    icon: "sparkles",
-                    color: config.activeSkin == .azeroth ? FishKeys.edit : UIColor(red: 0.43, green: 0.37, blue: 0.96, alpha: 1.0),
-                    alpha: 0.94
-                )
+                let text = snapshot.isEmpty ? "向 AI 提问 · 上滑取消" : "已关联输入框 · 上滑取消"
+                invitePromptView.showStatus(text, icon: "sparkles", color: DefaultKeys.aiInk, alpha: 1)
             } else {
-                let listenColor: UIColor
-                switch config.activeSkin {
-                case .azeroth:
-                    listenColor = FishKeys.accent
-                case .jellyDragon:
-                    listenColor = UIColor { t in
-                        t.userInterfaceStyle == .dark
-                            ? UIColor(red: 0.98, green: 0.84, blue: 0.90, alpha: 0.82)
-                            : UIColor(red: 0.52, green: 0.30, blue: 0.40, alpha: 0.78)
-                    }
-                case .default:
-                    listenColor = .secondaryLabel
-                }
-                invitePromptView.showStatus(
-                    "上滑取消",
-                    icon: nil,
-                    color: listenColor,
-                    alpha: 0.72
-                )
+                invitePromptView.showStatus("上滑取消", icon: nil, color: DefaultKeys.mutedInk, alpha: 1)
             }
         case .cancelling:
             if isMemoryProposalVisible {
                 memoryProposalView.setVoiceStatus("松手取消", isError: true)
                 return
             }
-            if isTypingMode {
-                typingKeyboardView.updateVoiceRibbon(mode: .cancelling)
-            } else if useMainVoiceString {
-                voiceTopBar.alpha = isCenterStaff ? 0.35 : 0
-                invitePromptCenterYConstraint?.constant = isCenterStaff ? 60 : 16
-                mainVoiceStringRibbon.setMode(.cancelling)
-            }
             invitePromptView.setActivity(.cancelling)
             haloView.setMode(.cancelling)
-            invitePromptView.showStatus("松手取消", icon: nil, color: .systemRed, alpha: 1.0)
+            invitePromptView.showStatus("松手取消", icon: nil, color: .systemRed, alpha: 1)
         case .processing:
             if isMemoryProposalVisible {
                 memoryProposalView.setVoiceStatus("AI 处理中…")
                 return
             }
-            if isTypingMode {
-                typingKeyboardView.updateVoiceRibbon(mode: .processing)
-            } else if useMainVoiceString {
-                voiceTopBar.alpha = isCenterStaff ? 0.35 : 0
-                invitePromptCenterYConstraint?.constant = isCenterStaff ? 60 : 16
-                mainVoiceStringRibbon.setMode(.processing)
-            }
             invitePromptView.setActivity(.thinking)
             haloView.setMode(.processing)
-            let skin = config.activeSkin
             if case .aiCommand = recordingIntent {
-                let editText: String
-                let editColor: UIColor
-                switch skin {
-                case .azeroth:
-                    editText = "AI 处理中…"
-                    editColor = FishKeys.accent
-                case .jellyDragon:
-                    editText = "AI 星绒处理中…"
-                    editColor = UIColor { t in
-                        t.userInterfaceStyle == .dark
-                            ? UIColor(red: 0.98, green: 0.70, blue: 0.86, alpha: 1.0)
-                            : UIColor(red: 0.78, green: 0.34, blue: 0.56, alpha: 1.0)
-                    }
-                case .default:
-                    editText = "AI 处理中…"
-                    editColor = UIColor(red: 0.43, green: 0.37, blue: 0.96, alpha: 1.0)
-                }
-                invitePromptView.showStatus(editText, icon: "sparkles", color: editColor, alpha: 0.94)
+                invitePromptView.showStatus("AI 处理中…", icon: "sparkles", color: DefaultKeys.aiInk, alpha: 1)
             } else {
-                let procText: String
-                let procColor: UIColor
-                switch skin {
-                case .azeroth:
-                    procText = "整理中…"
-                    procColor = FishKeys.ink
-                case .jellyDragon:
-                    procText = "绒云整理中…"
-                    procColor = UIColor { t in
-                        t.userInterfaceStyle == .dark
-                            ? UIColor(red: 0.98, green: 0.82, blue: 0.88, alpha: 0.92)
-                            : UIColor(red: 0.58, green: 0.32, blue: 0.44, alpha: 0.90)
-                    }
-                case .default:
-                    procText = "整理中…"
-                    procColor = .secondaryLabel
-                }
-                invitePromptView.showStatus(procText, icon: nil, color: procColor, alpha: 0.88)
+                invitePromptView.showStatus("整理中…", icon: nil, color: DefaultKeys.mutedInk, alpha: 1)
             }
         }
     }
@@ -2602,6 +2609,8 @@ private enum DefaultKeys {
         UIColor { $0.userInterfaceStyle == .dark ? dark : light }
     }
 
+    static let aiInk = dynamic(light: UIColor(red: 0.42, green: 0.36, blue: 0.88, alpha: 1),
+                               dark: UIColor(red: 0.70, green: 0.65, blue: 0.98, alpha: 1))
     static let ink = dynamic(light: UIColor(white: 0.08, alpha: 1), dark: UIColor(white: 0.97, alpha: 1))
     static let mutedInk = dynamic(light: UIColor(white: 0.38, alpha: 1), dark: UIColor(white: 0.66, alpha: 1))
     static let disabledMutedInk = dynamic(light: UIColor(white: 0.38, alpha: 0.55), dark: UIColor(white: 0.66, alpha: 0.55))
@@ -2611,13 +2620,6 @@ private enum DefaultKeys {
     static let primaryInk = dynamic(light: .white, dark: UIColor(white: 0.08, alpha: 1))
     static let chipFace = dynamic(light: UIColor(white: 0.0, alpha: 0.055), dark: UIColor(white: 1.0, alpha: 0.10))
     static let idleTouchTint = dynamic(light: UIColor(white: 0.10, alpha: 0.28), dark: UIColor(white: 1.0, alpha: 0.30))
-
-    static func idleTitleInk(online: Bool) -> UIColor {
-        dynamic(
-            light: UIColor(red: 0.14, green: 0.16, blue: 0.24, alpha: online ? 0.56 : 0.38),
-            dark: UIColor(white: 1.0, alpha: online ? 0.64 : 0.42)
-        )
-    }
 
     static func jellyIdleTitleInk(online: Bool) -> UIColor {
         dynamic(
@@ -2794,10 +2796,6 @@ private final class NBKeyButton: UIButton {
     }
 
     private let style: Style
-    private let aiRimLayer = CAGradientLayer()
-    private let aiRimMask = CAShapeLayer()
-    private let aiContextDot = CALayer()
-
     var skin: NBKeyboardSkin = .default {
         didSet { applyAppearance() }
     }
@@ -2845,26 +2843,6 @@ private final class NBKeyButton: UIButton {
             self.applyAppearance()
         }
 
-        if style == .edit {
-            aiRimLayer.colors = [
-                UIColor(red: 0.22, green: 0.72, blue: 0.98, alpha: 1.0).cgColor,
-                UIColor(red: 0.44, green: 0.36, blue: 0.96, alpha: 1.0).cgColor,
-                UIColor(red: 0.88, green: 0.38, blue: 0.85, alpha: 1.0).cgColor,
-            ]
-            aiRimLayer.startPoint = CGPoint(x: 0, y: 0)
-            aiRimLayer.endPoint = CGPoint(x: 1, y: 1)
-            aiRimMask.fillColor = UIColor.clear.cgColor
-            aiRimMask.strokeColor = UIColor.white.cgColor
-            aiRimMask.lineWidth = 1.25
-            aiRimLayer.mask = aiRimMask
-            layer.addSublayer(aiRimLayer)
-
-            aiContextDot.cornerRadius = 2.5
-            aiContextDot.backgroundColor = UIColor(red: 0.44, green: 0.36, blue: 0.96, alpha: 1.0).cgColor
-            aiContextDot.isHidden = true
-            layer.addSublayer(aiContextDot)
-        }
-
         applyAppearance()
     }
 
@@ -2874,12 +2852,6 @@ private final class NBKeyButton: UIButton {
         super.layoutSubviews()
         if let iv = imageView { bringSubviewToFront(iv) }
         if let tl = titleLabel { bringSubviewToFront(tl) }
-        if style == .edit {
-            aiRimLayer.frame = bounds
-            let inset = bounds.insetBy(dx: 0.7, dy: 0.7)
-            aiRimMask.path = UIBezierPath(roundedRect: inset, cornerRadius: max(4, layer.cornerRadius - 0.5)).cgPath
-            aiContextDot.frame = CGRect(x: bounds.width - 9, y: 5, width: 5, height: 5)
-        }
     }
 
     override var isHighlighted: Bool {
@@ -2899,11 +2871,6 @@ private final class NBKeyButton: UIButton {
         imageView?.tintColor = nil
 
         RoseKeys.dress(self, skin)
-        if style == .edit {
-            aiRimLayer.isHidden = (skin != .default || isEditEngaged)
-            // 去掉零碎角落圆点，改用柔和的整键微光底色表达「已挂载输入框上下文」
-            aiContextDot.isHidden = true
-        }
         if skin == .jellyDragon {
             let prominent = (style == .primary && isPrimaryProminent && isEnabled) || isEditEngaged
             if prominent {
@@ -2911,7 +2878,7 @@ private final class NBKeyButton: UIButton {
             }
             setTitleColor(RoseKeys.berry.withAlphaComponent(0.42), for: .disabled)
             layer.shadowColor = UIColor(red: 0.64, green: 0.18, blue: 0.34, alpha: 1).cgColor
-            layer.shadowOpacity = prominent ? 0.58 : 0.20
+            layer.shadowOpacity = prominent ? 0.32 : 0.16
             layer.shadowRadius = prominent ? 5 : 2
             return
         }
@@ -2945,7 +2912,6 @@ private final class NBKeyButton: UIButton {
 
         case .edit:
             let aiAccent = UIColor(red: 0.42, green: 0.36, blue: 0.88, alpha: 1.0)
-            let aiLightTint = UIColor(red: 0.70, green: 0.65, blue: 0.98, alpha: 1.0)
             if isEditEngaged {
                 backgroundColor = aiAccent
                 tintColor = .white
@@ -2953,16 +2919,15 @@ private final class NBKeyButton: UIButton {
                 layer.shadowColor = aiAccent.cgColor
                 layer.shadowOffset = CGSize(width: 0, height: 2)
                 layer.shadowRadius = 5
-                layer.shadowOpacity = 0.24
+                layer.shadowOpacity = 0.16
             } else {
                 // 极简克制的 AI 键：去掉彩虹边框，空框时纯净融入键帽，有字时仅轻染一抹柔紫底色
                 backgroundColor = hasAIContext
                     ? (dark ? aiAccent.withAlphaComponent(0.18) : aiAccent.withAlphaComponent(0.08))
                     : DefaultKeys.keyFace
-                let fg = dark ? (hasAIContext ? .white : aiLightTint) : aiAccent
+                let fg: UIColor = dark && hasAIContext ? .white : DefaultKeys.aiInk
                 tintColor = fg
                 setTitleColor(fg, for: .normal)
-                aiRimLayer.opacity = 0
                 layer.shadowOpacity = keyShadow
             }
 
@@ -3162,9 +3127,7 @@ private final class NBModeChipButton: UIButton {
     }
 }
 
-/// 中央画布呼吸引力邀请焦点：
-/// - 待机态：文字背后/中心一团克制通透的小型七彩光晕（极缓呼吸与微旋，纯 GPU 合成层 0 CPU 占用）+ 柔和「按住说话」
-/// - 互动/反馈态：平滑收敛为克制单行状态提示，把舞台完全让给手指下绽放的大光晕
+/// 待机时显示轻触图标或角色，收音后只显示一条当前状态。
 private final class NBInvitePromptView: UIView {
     enum ConnectionState {
         case online
@@ -3173,7 +3136,6 @@ private final class NBInvitePromptView: UIView {
     }
 
     private let idleContainer = UIView()
-    private let miniHaloView = NBMiniRainbowHaloView()
     weak var fish: NBMurlocView?
     private let leftMeter = FishMeter()
     private let rightMeter = FishMeter()
@@ -3185,11 +3147,9 @@ private final class NBInvitePromptView: UIView {
     private let statusIcon = UIImageView()
     private let statusLabel = UILabel()
 
-    private var isBreathing = false
     private var connectionState: ConnectionState = .online
     private var activity: NBDragonView.Mood = .resting
     private var suspended = false
-    private var idleTitleSuppressed = false
     private var skin: NBKeyboardSkin = .default
 
     override init(frame: CGRect) {
@@ -3204,9 +3164,6 @@ private final class NBInvitePromptView: UIView {
 
         idleContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        miniHaloView.translatesAutoresizingMaskIntoConstraints = false
-        miniHaloView.isHidden = true
-        idleContainer.addSubview(miniHaloView)
 
         dragon.translatesAutoresizingMaskIntoConstraints = false
         dragon.isHidden = true
@@ -3258,11 +3215,6 @@ private final class NBInvitePromptView: UIView {
             idleContainer.widthAnchor.constraint(equalToConstant: 160),
             idleContainer.heightAnchor.constraint(equalToConstant: 96),
 
-            miniHaloView.centerXAnchor.constraint(equalTo: idleContainer.centerXAnchor),
-            miniHaloView.centerYAnchor.constraint(equalTo: idleContainer.centerYAnchor),
-            miniHaloView.widthAnchor.constraint(equalToConstant: 152),
-            miniHaloView.heightAnchor.constraint(equalToConstant: 86),
-
             dragon.centerXAnchor.constraint(equalTo: idleContainer.centerXAnchor),
             dragon.centerYAnchor.constraint(equalTo: idleContainer.centerYAnchor, constant: -13),
             dragon.widthAnchor.constraint(equalToConstant: 244),
@@ -3292,27 +3244,24 @@ private final class NBInvitePromptView: UIView {
             return
         }
         skin = newSkin
-        // 待机态保持画布绝对纯净，不再长期显示橘色光晕
-        miniHaloView.isHidden = true
         leftMeter.isHidden = true
         rightMeter.isHidden = true
         let rose = newSkin == .jellyDragon
         dragon.show(rose && !suspended)
         fish?.show(newSkin == .azeroth && !suspended)
         updatePet()
-        let offset: CGFloat = rose ? 59 : (skin == .azeroth ? 61 : 0)
-        idleTitleLabel.transform = CGAffineTransform(translationX: 0, y: offset)
-        statusStack.transform = idleTitleLabel.transform
+        updateStatusPosition()
         updateIdleTitleText()
         applyColors()
-        if isBreathing {
-            stopBreathing()
-            startBreathing()
-        }
     }
 
-    func setPalette(_ palette: NBVoicePalette) {
-        miniHaloView.palette = palette
+    func updateStatusPosition() {
+        guard let stage = superview, stage.bounds.height > 0 else { return }
+        let ideal: CGFloat = skin == .jellyDragon ? 59 : (skin == .azeroth ? 61 : 0)
+        let offset = min(ideal, max(0, stage.bounds.maxY - center.y - 18))
+        guard idleTitleLabel.transform.ty != offset else { return }
+        idleTitleLabel.transform = CGAffineTransform(translationX: 0, y: offset)
+        statusStack.transform = idleTitleLabel.transform
     }
 
     private func updateIdleTitleText() {
@@ -3322,20 +3271,9 @@ private final class NBInvitePromptView: UIView {
 
         let text: String
         switch connectionState {
-        case .online:
-            switch skin {
-            case .azeroth: text = "按住说话"
-            case .jellyDragon: text = "按住轻声说"
-            case .default: text = "按住说话"
-            }
-        case .connecting:
-            switch skin {
-            case .azeroth: text = "正在连接…"
-            case .jellyDragon: text = "正在连接…"
-            case .default: text = "连接中…"
-            }
-        case .offline:
-            text = "未连接服务"
+        case .online: text = "按住说话"
+        case .connecting: text = "正在连接…"
+        case .offline: text = "未连接服务"
         }
         let size: CGFloat = (skin == .azeroth) ? 15 : 15.5
         let kern: CGFloat = (skin == .azeroth) ? 1.1 : (skin == .jellyDragon ? 1.3 : 1.0)
@@ -3354,30 +3292,22 @@ private final class NBInvitePromptView: UIView {
         updatePet()
         updateIdleTitleText()
         applyColors()
-        if state == .offline {
-            stopBreathing()
-        } else if idleContainer.alpha > 0.5 {
-            startBreathing()
-        }
     }
 
     private func applyColors() {
-        miniHaloView.state = connectionState
-        miniHaloView.setNeedsDisplay()
-
         switch skin {
         case .azeroth:
             idleTitleLabel.textColor = connectionState == .offline ? .systemRed : FishKeys.ink
         case .jellyDragon:
             idleTitleLabel.textColor = DefaultKeys.jellyIdleTitleInk(online: connectionState == .online)
         case .default:
-            idleTitleLabel.textColor = DefaultKeys.idleTitleInk(online: connectionState == .online)
+            idleTitleLabel.textColor = connectionState == .offline ? .systemRed : DefaultKeys.mutedInk
             idleTouchIcon.tintColor = DefaultKeys.idleTouchTint
         }
     }
 
     func beginConnecting() {
-        if skin == .default || connectionState != .offline { setConnectionState(.connecting) }
+        setConnectionState(.connecting)
     }
 
     func setActivity(_ mood: NBDragonView.Mood, completed: Bool = false) {
@@ -3388,7 +3318,7 @@ private final class NBInvitePromptView: UIView {
     private func updatePet(completed: Bool = false) {
         guard skin != .default, !suspended else { return }
         let mood: NBDragonView.Mood
-        if connectionState == .offline {
+        if connectionState == .offline && activity == .resting {
             mood = .offline
         } else if connectionState == .connecting && activity == .resting {
             mood = .searching
@@ -3423,26 +3353,15 @@ private final class NBInvitePromptView: UIView {
         updatePet()
     }
 
-    func setIdleTitleSuppressed(_ suppressed: Bool) {
-        guard idleTitleSuppressed != suppressed else { return }
-        idleTitleSuppressed = suppressed
-        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
-            self.idleTitleLabel.alpha = suppressed ? 0 : 1
-        }
-    }
-
     func showIdleInvite() {
         UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
             self.statusStack.alpha = 0
             self.idleContainer.alpha = 1
             self.idleContainer.transform = .identity
-            self.idleTitleLabel.alpha = self.idleTitleSuppressed ? 0 : 1
         }
-        startBreathing()
     }
 
     func showStatus(_ text: String, icon: String?, color: UIColor, alpha: CGFloat) {
-        stopBreathing()
         if let icon {
             statusIcon.image = UIImage(
                 systemName: icon,
@@ -3462,6 +3381,9 @@ private final class NBInvitePromptView: UIView {
         if skin == .azeroth {
             statusLabel.textColor = color == .systemRed ? .systemRed : (listening ? FishKeys.accent : FishKeys.ink)
         }
+        if icon == "sparkles" {
+            statusIcon.tintColor = skin == .azeroth ? FishKeys.edit : DefaultKeys.aiInk
+        }
 
         UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
             self.idleContainer.alpha = 0
@@ -3470,15 +3392,6 @@ private final class NBInvitePromptView: UIView {
         }
     }
 
-    func startBreathing() {
-        isBreathing = true
-    }
-
-    func stopBreathing() {
-        isBreathing = false
-        miniHaloView.layer.removeAnimation(forKey: "nbMiniHaloScale")
-        miniHaloView.layer.removeAnimation(forKey: "nbMiniHaloOpacity")
-    }
 }
 
 private final class FishMeter: UIView {
@@ -3517,74 +3430,6 @@ private final class FishMeter: UIView {
             bar.frame = CGRect(x: CGFloat(i) * 4.2, y: 9 - h / 2, width: 2, height: h)
         }
         CATransaction.commit()
-    }
-}
-
-/// 待机态小型七彩光晕（1x 离屏光栅一次绘制，极柔羽化无边界，与按住后的大光晕同源）
-private final class NBMiniRainbowHaloView: UIView {
-    var state: NBInvitePromptView.ConnectionState = .online
-    var palette: NBVoicePalette = .sunset {
-        didSet {
-            if oldValue != palette { setNeedsDisplay() }
-        }
-    }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isOpaque = false
-        backgroundColor = .clear
-        isUserInteractionEnabled = false
-        contentScaleFactor = 1.0
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    private static func softGlow(_ hex: UInt32, peak: CGFloat) -> CGGradient {
-        let r = CGFloat((hex >> 16) & 0xFF) / 255
-        let g = CGFloat((hex >> 8) & 0xFF) / 255
-        let b = CGFloat(hex & 0xFF) / 255
-        let color = UIColor(red: r, green: g, blue: b, alpha: 1)
-        let stops = [peak, peak * 0.55, peak * 0.14, 0.0].map { color.withAlphaComponent($0).cgColor }
-        return CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(),
-            colors: stops as CFArray,
-            locations: [0, 0.38, 0.74, 1]
-        )!
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let dark = traitCollection.userInterfaceStyle == .dark
-
-        func blob(_ hex: UInt32, _ nx: CGFloat, _ ny: CGFloat, _ rx: CGFloat, _ ry: CGFloat, _ peak: CGFloat) {
-            ctx.saveGState()
-            ctx.translateBy(x: rect.minX + nx * rect.width, y: rect.minY + ny * rect.height)
-            ctx.scaleBy(x: rx * rect.width, y: ry * rect.height)
-            ctx.drawRadialGradient(
-                Self.softGlow(hex, peak: peak),
-                startCenter: .zero, startRadius: 0,
-                endCenter: .zero, endRadius: 1,
-                options: []
-            )
-            ctx.restoreGState()
-        }
-
-        switch state {
-        case .online:
-            // 与当前配色同源的极淡待机柔雾，待机到按住过渡浑然一体
-            let p: CGFloat = dark ? 0.18 : 0.14
-            let hexes = palette.haloHexes
-            let c0 = hexes.count > 0 ? hexes[0] : 0xF59E0B
-            let c1 = hexes.count > 1 ? hexes[1] : c0
-            let c2 = hexes.count > 2 ? hexes[2] : c1
-            blob(c0, 0.36, 0.50, 0.38, 0.42, p)
-            blob(c1, 0.52, 0.48, 0.34, 0.40, p * 0.90)
-            blob(c2, 0.64, 0.52, 0.34, 0.38, p * 0.70)
-        case .connecting:
-            blob(0xF59E0B, 0.50, 0.50, 0.42, 0.44, dark ? 0.22 : 0.16)
-        case .offline:
-            break
-        }
     }
 }
 
@@ -3702,11 +3547,7 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
     func typingKeyboardDidBeginSpaceVoice(_ view: NBTypingKeyboardView) {
         guard phase == .idle else { return }
         guard hasFullAccess else {
-            typingKeyboardView.updateVoiceRibbon(mode: .hidden, errorNotice: "请开启允许完全访问")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                guard let self, self.phase == .idle else { return }
-                self.typingKeyboardView.updateVoiceRibbon(mode: .hidden)
-            }
+            showTypingNotice("请开启「允许完全访问」")
             return
         }
         preRollSamples.removeAll()
@@ -3724,12 +3565,12 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
     }
 
     func typingKeyboard(_ view: NBTypingKeyboardView, didEndSpaceVoiceCancelled cancelled: Bool) {
+        // 处理上一句时，新的空格长按不会开始录音，松手也不能取消上一句。
+        guard phase == .listening || phase == .cancelling else { return }
         if cancelled || phase == .cancelling {
             cancelListening(silent: false)
-        } else if phase == .listening {
-            finishListening()
         } else {
-            typingKeyboardView.updateVoiceRibbon(mode: .hidden)
+            finishListening()
         }
     }
 }

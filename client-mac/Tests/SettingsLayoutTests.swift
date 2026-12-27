@@ -46,7 +46,6 @@ private class Host: SettingsHost {
                         view.target = Float(0.5 + 0.4 * sin(Double(i) * 0.3))
                         view.tick()
                     }
-                    if skin == .ghost { view.setPreview("今天的天气真不错。") }
                     view.freeze()
                     surface.setFrameSize(view.desiredSize())
                     capture(surface, skin.rawValue)
