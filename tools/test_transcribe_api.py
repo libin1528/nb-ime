@@ -99,6 +99,30 @@ class TranscribeApiTests(unittest.TestCase):
         self.assertTrue(c1.closed)
         self.assertFalse(c2.closed)
 
+    def test_build_flash_payload_for_rewrite_messages(self):
+        payload = api.build_flash_payload({
+            "messages": [
+                {"role": "system", "content": "你是智能选区编辑器"},
+                {"role": "user", "content": "{\"selected\":\"原文\",\"speech\":\"更简洁\"}"},
+            ],
+            "temperature": 0,
+            "max_tokens": 2048,
+            "response_format": {"type": "json_object"},
+        })
+        self.assertEqual(payload["model"], "deepseek-flash")
+        self.assertEqual(payload["thinking"], {"type": "disabled"})
+        self.assertEqual(payload["max_tokens"], 2048)
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertEqual(len(payload["messages"]), 2)
+
+        with self.assertRaises(ValueError):
+            api.build_flash_payload({"messages": [{"role": "user", "content": "only one"}]})
+        with self.assertRaises(ValueError):
+            api.build_flash_payload({
+                "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+                "response_format": {"type": "invalid"},
+            })
+
 
 if __name__ == "__main__":
     unittest.main()

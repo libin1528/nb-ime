@@ -300,7 +300,69 @@ class KeepAliveHTTPS:
             conn.close()
 
 
-flash_client = KeepAliveHTTPS("api.deepseek.com", timeout=20)
+def build_flash_payload(inp):
+    """兼容两类 Flash v4 请求：
+    1) 听写润色：{text, clean, format, hotwords?, scene?, memory?}
+    2) 选区/全文改写：{messages(system+user), temperature?, max_tokens?, response_format?}
+    """
+    if not isinstance(inp, dict):
+        raise ValueError("payload must be object")
+    if "messages" in inp:
+        messages = inp.get("messages")
+        if not isinstance(messages, list) or len(messages) != 2:
+            raise ValueError("edit messages must have 2 items")
+        clean_messages = []
+        for msg, expected_role in zip(messages, ("system", "user")):
+            if (not isinstance(msg, dict) or set(msg) != {"role", "content"}
+                    or msg.get("role") != expected_role or not isinstance(msg.get("content"), str)
+                    or not msg["content"].strip()):
+                raise ValueError("invalid edit message")
+            clean_messages.append({"role": expected_role, "content": msg["content"]})
+        temp = inp.get("temperature", 0)
+        if not isinstance(temp, (int, float)) or not (0 <= float(temp) <= 1.0):
+            raise ValueError("invalid temperature")
+        max_tokens = inp.get("max_tokens", 2048)
+        if not isinstance(max_tokens, int) or not (16 <= max_tokens <= 4096):
+            raise ValueError("invalid max_tokens")
+        resp_fmt = inp.get("response_format")
+        if resp_fmt is not None and resp_fmt != {"type": "json_object"}:
+            raise ValueError("invalid response_format")
+        payload = {
+            "model": "deepseek-flash",
+            "thinking": {"type": "disabled"},
+            "temperature": float(temp),
+            "max_tokens": max_tokens,
+            "messages": clean_messages,
+        }
+        if resp_fmt:
+            payload["response_format"] = resp_fmt
+        return payload
+
+    text = inp["text"]
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty text")
+    hotwords = inp.get("hotwords")
+    if hotwords is not None and not isinstance(hotwords, list):
+        raise ValueError("invalid hotwords")
+    scene = inp.get("scene")
+    if scene is not None and not isinstance(scene, str):
+        raise ValueError("invalid scene")
+    memory = inp.get("memory")
+    if memory is not None and not isinstance(memory, str):
+        raise ValueError("invalid memory")
+    messages = build_flash_messages(text, inp["clean"], inp["format"], hotwords=hotwords, scene=scene, memory=memory)
+    return {
+        "model": "deepseek-flash",
+        "thinking": {"type": "disabled"},
+        "temperature": 0,
+        "max_tokens": 1024,
+        "messages": messages,
+    }
+
+
+flash_client = KeepAliveHTTPS("api.deepseek.com", timeout=35)
+ai_client = KeepAliveHTTPS("api.deepseek.com", timeout=35)
+AI_DEFAULT_MODEL = os.environ.get("NB_AI_MODEL", "deepseek-flash")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -333,37 +395,91 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(503, "Flash key unavailable")
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 65536 or self.headers.get_content_type() != "application/json":
+            if not 0 < size <= 131072 or self.headers.get_content_type() != "application/json":
                 self.close_connection = True
                 return self.error(400, "Invalid polish request")
             inp = json.loads(self.rfile.read(size))
-            text = inp["text"]
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError()
-            hotwords = inp.get("hotwords")
-            if hotwords is not None and not isinstance(hotwords, list):
-                raise ValueError()
-            scene = inp.get("scene")
-            if scene is not None and not isinstance(scene, str):
-                raise ValueError()
-            memory = inp.get("memory")
-            if memory is not None and not isinstance(memory, str):
-                raise ValueError()
-            messages = build_flash_messages(text, inp["clean"], inp["format"], hotwords=hotwords, scene=scene, memory=memory)
+            payload = build_flash_payload(inp)
         except (ValueError, KeyError, TypeError):
             return self.error(400, "Invalid polish request")
-        payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"}, "temperature": 0,
-                   "max_tokens": 1024, "messages": messages}
         try:
             data = flash_client.post_json(
                 "/chat/completions",
                 payload,
                 {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
             )
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+            finish_reason = choice.get("finish_reason") or "stop"
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, IndexError):
+            if "response_format" in payload:
+                payload.pop("response_format", None)
+                try:
+                    data = flash_client.post_json(
+                        "/chat/completions",
+                        payload,
+                        {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+                    )
+                    choice = data["choices"][0]
+                    content = choice["message"]["content"]
+                    finish_reason = choice.get("finish_reason") or "stop"
+                except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, IndexError):
+                    return self.error(502, "Flash unavailable")
+            else:
+                return self.error(502, "Flash unavailable")
+        self.reply(200, {"choices": [{"finish_reason": finish_reason, "message": {"content": content}}]})
+
+    def ai(self):
+        if not self.flash_allowed():
+            return self.error(403, "AI requires a local connection")
+        key = flash_key()
+        if not key:
+            return self.error(503, "DeepSeek API key unavailable")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 131072 or self.headers.get_content_type() != "application/json":
+                self.close_connection = True
+                return self.error(400, "Invalid AI request")
+            inp = json.loads(self.rfile.read(size))
+            messages = inp.get("messages")
+            if not isinstance(messages, list) or not (1 <= len(messages) <= 24):
+                raise ValueError()
+            clean_messages = []
+            for m in messages:
+                if (not isinstance(m, dict) or m.get("role") not in ("system", "user", "assistant")
+                        or not isinstance(m.get("content"), str)):
+                    raise ValueError()
+                clean_messages.append({"role": m["role"], "content": m["content"]})
+            temp = inp.get("temperature", 0.35)
+            if not isinstance(temp, (int, float)) or not (0 <= float(temp) <= 1.5):
+                raise ValueError()
+            max_tokens = inp.get("max_tokens", 2048)
+            if not isinstance(max_tokens, int) or not (16 <= max_tokens <= 4096):
+                raise ValueError()
+            resp_fmt = inp.get("response_format")
+            if resp_fmt is not None and resp_fmt != {"type": "json_object"}:
+                raise ValueError()
+        except (ValueError, KeyError, TypeError):
+            return self.error(400, "Invalid AI request")
+        payload = {
+            "model": AI_DEFAULT_MODEL,
+            "thinking": {"type": "disabled"},
+            "temperature": float(temp),
+            "max_tokens": max_tokens,
+            "messages": clean_messages,
+        }
+        if resp_fmt:
+            payload["response_format"] = resp_fmt
+        try:
+            data = ai_client.post_json(
+                "/chat/completions",
+                payload,
+                {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+            )
             content = data["choices"][0]["message"]["content"]
         except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, IndexError):
-            return self.error(502, "Flash unavailable")
-        self.reply(200, {"choices": [{"message": {"content": content}}]})
+            return self.error(502, "AI upstream unavailable")
+        self.reply(200, {"choices": [{"message": {"content": content}}], "model": AI_DEFAULT_MODEL})
 
     def do_GET(self):
         path = urlparse(self.path).path.rstrip("/")
@@ -372,6 +488,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(403, "Flash requires a local connection")
             configured = bool(flash_key())
             return self.reply(200 if configured else 503, {"status": "ok" if configured else "missing"})
+        if path == "/nb/ai/status":
+            if not self.flash_allowed():
+                return self.error(403, "AI requires a local connection")
+            configured = bool(flash_key())
+            return self.reply(
+                200 if configured else 503,
+                {"status": "ok", "model": AI_DEFAULT_MODEL} if configured else {"status": "missing"},
+            )
         if path in ("/v1/models", "/models"):
             self.reply(200, {"object": "list", "data": [
                 {"id": MODEL, "object": "model", "created": 0, "owned_by": "nb-ime"}]})
@@ -384,6 +508,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.rstrip("/")
         if path == "/nb/polish/flash":
             return self.flash()
+        if path == "/nb/ai":
+            return self.ai()
         if path not in ("/v1/audio/transcriptions", "/audio/transcriptions"):
             return self.error(404, f"没有 {path}")
         n = int(self.headers.get("Content-Length") or 0)

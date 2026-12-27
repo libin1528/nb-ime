@@ -22,8 +22,10 @@ ASR = "ws://127.0.0.1:6016"
 ROUTES = {
     ("GET", "local/status"): "http://127.0.0.1:6017/health",
     ("GET", "flash/status"): "http://127.0.0.1:6018/nb/polish/flash/status",
+    ("GET", "ai/status"): "http://127.0.0.1:6018/nb/ai/status",
     ("POST", "local"): "http://127.0.0.1:6017/v1/chat/completions",
     ("POST", "flash"): "http://127.0.0.1:6018/nb/polish/flash",
+    ("POST", "ai"): "http://127.0.0.1:6018/nb/ai",
 }
 MAX_BLOCKS = 6000
 MAX_AUDIO = 4 * 1024 * 1024
@@ -230,6 +232,7 @@ class Gateway:
         if (device, target) in self.busy or len(self.busy) >= 16:
             raise web.HTTPTooManyRequests()
         body = await req.read()
+        is_ai_req = False
         if req.method == "POST":
             try:
                 data = json.loads(body)
@@ -248,6 +251,42 @@ class Gateway:
                             raise ValueError
                     data.update(chat_template_kwargs={"enable_thinking": False},
                                 temperature=0.42 if data.get("temperature") == 0.42 else 0, cache_prompt=True)
+                elif req.path.endswith("/ai"):
+                    is_ai_req = True
+                    allowed = {"messages", "temperature", "max_tokens", "response_format"}
+                    msgs = data.get("messages")
+                    if (data.keys() - allowed or not isinstance(msgs, list) or not (1 <= len(msgs) <= 24)):
+                        raise ValueError
+                    for msg in msgs:
+                        if (not isinstance(msg, dict) or set(msg) != {"role", "content"}
+                                or msg["role"] not in ("system", "user", "assistant")
+                                or not isinstance(msg["content"], str)):
+                            raise ValueError
+                    temp = data.get("temperature", 0.35)
+                    max_tokens = data.get("max_tokens", 2048)
+                    resp_fmt = data.get("response_format")
+                    if (not isinstance(temp, (int, float)) or not (0 <= float(temp) <= 1.5)
+                            or not isinstance(max_tokens, int) or not (16 <= max_tokens <= 4096)
+                            or (resp_fmt is not None and resp_fmt != {"type": "json_object"})):
+                        raise ValueError
+                elif "messages" in data:
+                    # 复用已放行的 /nb/v2/flash 路由支持选区/全文改写与 AI 对话（DeepSeek V4 Flash），保持严格受控校验。
+                    is_ai_req = True
+                    allowed = {"messages", "temperature", "max_tokens", "response_format"}
+                    msgs = data.get("messages")
+                    if (data.keys() - allowed or not isinstance(msgs, list) or len(msgs) != 2):
+                        raise ValueError
+                    for msg, role in zip(msgs, ("system", "user")):
+                        if (not isinstance(msg, dict) or set(msg) != {"role", "content"}
+                                or msg["role"] != role or not isinstance(msg["content"], str)):
+                            raise ValueError
+                    temp = data.get("temperature", 0)
+                    max_tokens = data.get("max_tokens", 2048)
+                    resp_fmt = data.get("response_format")
+                    if (not isinstance(temp, (int, float)) or not (0 <= float(temp) <= 1.0)
+                            or not isinstance(max_tokens, int) or not (16 <= max_tokens <= 4096)
+                            or (resp_fmt is not None and resp_fmt != {"type": "json_object"})):
+                        raise ValueError
                 elif data.keys() - {"text", "clean", "format", "hotwords", "memory"}:
                     raise ValueError
                 body = json.dumps(data, allow_nan=False).encode()
@@ -255,15 +294,19 @@ class Gateway:
                 raise web.HTTPBadRequest() from None
         self.busy.add((device, target))
         try:
+            req_timeout = aiohttp.ClientTimeout(total=38, connect=4) if is_ai_req else None
             async with self.client.request(req.method, target, data=body or None, allow_redirects=False,
-                    headers={"Content-Type": "application/json"}) as response:
+                    timeout=req_timeout, headers={"Content-Type": "application/json"}) as response:
                 if response.status != 200:
                     raise web.HTTPBadGateway()
                 if req.method == "GET":
                     payload = await response.json(content_type=None)
                     if not isinstance(payload, dict) or payload.get("status") != "ok":
                         raise web.HTTPBadGateway()
-                    return web.json_response({"status": "ok"}, headers={"Cache-Control": "no-store"})
+                    out = {"status": "ok"}
+                    if isinstance(payload.get("model"), str):
+                        out["model"] = payload["model"]
+                    return web.json_response(out, headers={"Cache-Control": "no-store"})
                 return web.Response(body=await response.read(), content_type="application/json",
                                     headers={"Cache-Control": "no-store"})
         except (TimeoutError, ValueError, aiohttp.ClientError):
