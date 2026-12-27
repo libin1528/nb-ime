@@ -333,10 +333,6 @@ final class NBTypingKeyboardView: UIView {
         voiceParticleRibbon.targetLevel = CGFloat(max(0, min(1, level)))
     }
 
-    func applyVoiceSkinStyle(_ style: NBDefaultSkinStyle) {
-        voiceParticleRibbon.skinStyle = style
-    }
-
     private func updateSpaceKeyVoiceVisual() {
         guard let space = spaceButtonRef else { return }
         let pal = palette()
@@ -466,7 +462,7 @@ final class NBTypingKeyboardView: UIView {
         toolbarContainer.addSubview(clipboardBanner)
         toolbarContainer.addSubview(rightActionsStack)
 
-        // 空格滑移光标提示条 + 顶栏七彩光晕声波粒子表演
+        // 空格滑移光标提示条与顶栏琴谱
         trackpadHintLabel.translatesAutoresizingMaskIntoConstraints = false
         trackpadHintLabel.text = "◀  滑动移动光标  ▶"
         trackpadHintLabel.font = .systemFont(ofSize: 13, weight: .medium)
@@ -2625,15 +2621,10 @@ private final class NBToolbarIconButton: UIButton {
     }
 }
 
-// MARK: - 顶栏语音表演：ClawChat 现代模式动感琴弦波纹 + NB 朦胧七彩光晕背景
+// MARK: - 顶栏五线琴谱
 
 final class NBVoiceParticleRibbonView: UIView {
     var targetLevel: CGFloat = 0
-    var skinStyle: NBDefaultSkinStyle = .default {
-        didSet {
-            if oldValue != skinStyle { setNeedsDisplay() }
-        }
-    }
     /// 按住 AI 键说话/整理时切换为雪青色琴谱，与 AI 按钮色调呼应；普通语音保持原配色不变
     var isAITone: Bool = false {
         didSet {
@@ -2646,12 +2637,9 @@ final class NBVoiceParticleRibbonView: UIView {
     private var lastTimestamp: CFTimeInterval = 0
     private var elapsed: CGFloat = 0
 
-    // 背景朦胧光晕：三阶声波涟漪（crown → shoulders → wings）
     private var crown: CGFloat = 0.16
-    private var shoulders: CGFloat = 0.16
-    private var wings: CGFloat = 0.16
 
-    // ClawChat 现代模式物理琴弦运动引擎（120Hz 固定步长，256 槽环形缓冲，真实波速向外振开）
+    // 120 Hz 固定步长，环形缓冲保留从中心向两侧传播的波形。
     private static let stepUs: Int = 8333
     private static let stepSec: Double = 8333.0 / 1_000_000.0
     private static let slots: Int = 256
@@ -2692,14 +2680,7 @@ final class NBVoiceParticleRibbonView: UIView {
 
     private static let cancelRedGlow = makeRadialGlow(0xFF3B30)
     private static let aiPadGlow = makeRadialGlow(0x8A7CE8)
-    private static let palettePadGlows: [NBVoicePalette: CGGradient] = {
-        var map: [NBVoicePalette: CGGradient] = [:]
-        for pal in NBVoicePalette.allCases {
-            let hex = pal.haloHexes.count > 1 ? pal.haloHexes[1] : pal.haloHexes[0]
-            map[pal] = makeRadialGlow(hex)
-        }
-        return map
-    }()
+    private static let padGlow = makeRadialGlow(NBVoiceStaff.rose)
 
     private static func makeCachedLineGradient(hexes: [UInt32]) -> CGGradient? {
         guard !hexes.isEmpty else { return nil }
@@ -2716,21 +2697,8 @@ final class NBVoiceParticleRibbonView: UIView {
         return CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: locs)
     }
 
-    private static let lightLineGradients: [NBVoicePalette: CGGradient] = {
-        var map: [NBVoicePalette: CGGradient] = [:]
-        for pal in NBVoicePalette.allCases {
-            if let g = makeCachedLineGradient(hexes: pal.stringLightHexes) { map[pal] = g }
-        }
-        return map
-    }()
-
-    private static let darkLineGradients: [NBVoicePalette: CGGradient] = {
-        var map: [NBVoicePalette: CGGradient] = [:]
-        for pal in NBVoicePalette.allCases {
-            if let g = makeCachedLineGradient(hexes: pal.stringDarkHexes) { map[pal] = g }
-        }
-        return map
-    }()
+    private static let lightLineGradient = makeCachedLineGradient(hexes: NBVoiceStaff.stringHexes(dark: false))
+    private static let darkLineGradient = makeCachedLineGradient(hexes: NBVoiceStaff.stringHexes(dark: true))
 
     /// AI 模式专属雪青色琴谱（与底栏「✦ AI」按钮柔紫雪青色一一对应）
     private static let aiLightLineGradient: CGGradient? = makeCachedLineGradient(hexes: [0x9A8FE8, 0x6B5CE0, 0xABA1EE])
@@ -2820,8 +2788,6 @@ final class NBVoiceParticleRibbonView: UIView {
             alpha = 0
             lastTimestamp = 0
             crown = 0.22
-            shoulders = 0.18
-            wings = 0.15
             resetStringMotion()
             UIView.animate(withDuration: 0.18) {
                 self.alpha = 1
@@ -2886,7 +2852,7 @@ final class NBVoiceParticleRibbonView: UIView {
         let dt = CGFloat(rawDt)
         elapsed += dt
 
-        // 1. 推进背景朦胧光晕三阶涟漪
+        // 按声量调节琴谱后方的垫光。
         func followCG(_ value: CGFloat, _ goal: CGFloat, _ tau: CGFloat) -> CGFloat {
             value + (goal - value) * (1 - exp(-dt / tau))
         }
@@ -2900,11 +2866,9 @@ final class NBVoiceParticleRibbonView: UIView {
         case .cancelling, .hidden:
             goalCrown = 0.14
         }
-        wings = followCG(wings, shoulders, 0.085)
-        shoulders = followCG(shoulders, crown, 0.06)
         crown = followCG(crown, goalCrown, goalCrown > crown ? 0.045 : 0.16)
 
-        // 2. 推进 ClawChat 120Hz 物理琴弦引擎
+        // 更新琴弦运动。
         let dtUs = Int(rawDt * 1_000_000.0)
         totalUs += dtUs
         restUs += dtUs
@@ -2985,21 +2949,20 @@ final class NBVoiceParticleRibbonView: UIView {
             ctx.restoreGState()
         }
 
-        let auroraAlpha = 1.0 - cancelMix
+        let padAlpha = 1.0 - cancelMix
 
         // 1. 极轻同源垫光：只在琴谱正后方轻柔托底，绝不抢戏
-        let activePadGlow: CGGradient? = isAITone ? Self.aiPadGlow : Self.palettePadGlows[skinStyle.palette]
-        if auroraAlpha > 0.01, let padGlow = activePadGlow {
+        if padAlpha > 0.01 {
             let drift: CGFloat = (mode == .processing)
                 ? sin(elapsed * 2.4) * (halfW * 0.22)
                 : sin(elapsed * 1.1) * (halfW * 0.04)
             drawCloud(
-                gradient: padGlow,
+                gradient: isAITone ? Self.aiPadGlow : Self.padGlow,
                 cx: midX + drift,
                 cy: midY,
                 rx: halfW * (0.48 + crown * 0.16),
                 ry: halfH * (0.64 + crown * 0.22),
-                alpha: (dark ? 0.15 : 0.09) * (0.55 + crown * 0.45) * auroraAlpha
+                alpha: (dark ? 0.15 : 0.09) * (0.55 + crown * 0.45) * padAlpha
             )
         }
 
@@ -3027,11 +2990,11 @@ final class NBVoiceParticleRibbonView: UIView {
         } else if isAITone {
             cachedLineGradient = dark ? Self.aiDarkLineGradient : Self.aiLightLineGradient
         } else {
-            cachedLineGradient = dark ? Self.darkLineGradients[skinStyle.palette] : Self.lightLineGradients[skinStyle.palette]
+            cachedLineGradient = dark ? Self.darkLineGradient : Self.lightLineGradient
         }
         let sampleStep = 5.0
 
-        func drawString(alpha: CGFloat, lineWidth: CGFloat, scale: Double, phase: Double, yOffset: CGFloat = 0) {
+        func drawString(alpha: CGFloat, lineWidth: CGFloat, scale: Double, phase: Double, yOffset: CGFloat) {
             guard alpha > 0.004, right > left else { return }
             let path = CGMutablePath()
             let startY = midY + yOffset - stringLift(x: left, left: left, right: right, origin: origin, scale: scale, phase: phase, maxSwing: maxSwing)
@@ -3076,60 +3039,9 @@ final class NBVoiceParticleRibbonView: UIView {
         let echo = CGFloat(stringEcho)
         let primaryAlpha = vis * (cancelMix > 0.5 ? 0.55 : 0.96)
 
-        switch skinStyle.staffStyle {
-        case .prismSilk:
-            // 三弦丝绸光琴：主弦扎实饱满 + 两道错相和声弦
-            drawString(alpha: vis * echo * 0.26, lineWidth: 1.25, scale: 0.54, phase: 2.05)
-            drawString(alpha: vis * echo * 0.46, lineWidth: 1.55, scale: 0.76, phase: 1.0)
-            drawString(alpha: primaryAlpha, lineWidth: 2.35, scale: 1.05, phase: 0.0)
-
-        case .fiveStaff:
-            // 五线柔光琴谱：5 条乐谱弦分层微展，声音拨动时层层共振
-            let offsets: [CGFloat] = [-8, -4, 0, 4, 8]
-            let scales: [Double] = [0.42, 0.72, 1.05, 0.72, 0.42]
-            let alphas: [CGFloat] = [vis * echo * 0.22, vis * echo * 0.46, primaryAlpha, vis * echo * 0.46, vis * echo * 0.22]
-            let widths: [CGFloat] = [1.0, 1.35, 2.25, 1.35, 1.0]
-            let phases: [Double] = [2.4, 1.1, 0.0, 1.6, 2.9]
-            for i in 0..<5 {
-                drawString(alpha: alphas[i], lineWidth: widths[i], scale: scales[i], phase: phases[i], yOffset: offsets[i])
-            }
-
-        case .ribbonGlow:
-            // 双轨极光声带：上下镜像声带包络 + 双轨清透光弦
-            let fade = CGFloat(abs(stringSweep * 2.0 - 1.0))
-            let fillAlpha = vis * fade * (dark ? 0.18 : 0.13) * (1.0 - cancelMix * 0.5)
-            if fillAlpha > 0.005, let fillGrad = cachedLineGradient {
-                let envPath = CGMutablePath()
-                var x = left
-                var first = true
-                while x <= right {
-                    let amp = abs(stringLift(x: x, left: left, right: right, origin: origin, scale: 0.95, phase: 0.0, maxSwing: maxSwing)) + 1.5
-                    let pt = CGPoint(x: x, y: Double(midY - amp))
-                    if first { envPath.move(to: pt); first = false } else { envPath.addLine(to: pt) }
-                    x += sampleStep
-                }
-                x = right
-                while x >= left {
-                    let amp = abs(stringLift(x: x, left: left, right: right, origin: origin, scale: 0.95, phase: 0.0, maxSwing: maxSwing)) + 1.5
-                    envPath.addLine(to: CGPoint(x: x, y: Double(midY + amp)))
-                    x -= sampleStep
-                }
-                envPath.closeSubpath()
-                ctx.saveGState()
-                ctx.setAlpha(min(1.0, fillAlpha))
-                ctx.addPath(envPath)
-                ctx.clip()
-                ctx.drawLinearGradient(
-                    fillGrad,
-                    start: CGPoint(x: CGFloat(left), y: midY),
-                    end: CGPoint(x: CGFloat(right), y: midY),
-                    options: []
-                )
-                ctx.restoreGState()
-            }
-            drawString(alpha: vis * echo * 0.32, lineWidth: 1.1, scale: 0.55, phase: 1.8)
-            drawString(alpha: vis * echo * 0.72, lineWidth: 1.6, scale: -0.82, phase: 0.7, yOffset: 1.0)
-            drawString(alpha: primaryAlpha, lineWidth: 2.15, scale: 0.98, phase: 0.0, yOffset: -1.0)
+        for line in NBVoiceStaff.lines {
+            let alpha = line.offset == 0 ? primaryAlpha : vis * echo * line.opacity
+            drawString(alpha: alpha, lineWidth: line.width, scale: line.scale, phase: line.phase, yOffset: line.offset)
         }
     }
 }

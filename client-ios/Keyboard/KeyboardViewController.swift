@@ -104,9 +104,6 @@ final class KeyboardViewController: UIInputViewController {
     private let topDeleteButton = NBTopIconButton(symbol: "delete.left")
     private let dismissButton = NBTopIconButton(symbol: "chevron.down")
     private let mainVoiceStringRibbon = NBVoiceParticleRibbonView()
-    private var ribbonTopBarConstraints: [NSLayoutConstraint] = []
-    private var ribbonStageCenterConstraints: [NSLayoutConstraint] = []
-    private var invitePromptCenterYConstraint: NSLayoutConstraint?
 
     private let invitePromptView = NBInvitePromptView()
 
@@ -425,7 +422,7 @@ final class KeyboardViewController: UIInputViewController {
         invitePromptView.isUserInteractionEnabled = false
         voiceStage.addSubview(invitePromptView)
 
-        // 顶栏放琴谱时，草稿留在画布中间。仅显示真实的流式文字，不承接触摸。
+        // 琴谱固定在顶栏，画布中央只显示真实的流式草稿，不承接触摸。
         stageTranscript.translatesAutoresizingMaskIntoConstraints = false
         stageTranscript.isUserInteractionEnabled = false
         stageTranscript.font = previewLabel.font
@@ -570,6 +567,11 @@ final class KeyboardViewController: UIInputViewController {
         noticeCenterY = voiceNoticeButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor)
 
         NSLayoutConstraint.activate([
+            mainVoiceStringRibbon.topAnchor.constraint(equalTo: topBar.topAnchor),
+            mainVoiceStringRibbon.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            mainVoiceStringRibbon.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            mainVoiceStringRibbon.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+
             noticeCenterX, noticeCenterY,
             voiceNoticeButton.heightAnchor.constraint(equalToConstant: 44),
             voiceNoticeButton.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 60),
@@ -639,21 +641,6 @@ final class KeyboardViewController: UIInputViewController {
         promptCenterY.priority = .defaultHigh
         promptCenterY.isActive = true
         invitePromptView.centerYAnchor.constraint(lessThanOrEqualTo: voiceStage.bottomAnchor, constant: -18).isActive = true
-        invitePromptCenterYConstraint = promptCenterY
-
-        ribbonTopBarConstraints = [
-            mainVoiceStringRibbon.topAnchor.constraint(equalTo: topBar.topAnchor),
-            mainVoiceStringRibbon.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
-            mainVoiceStringRibbon.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
-            mainVoiceStringRibbon.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
-        ]
-        ribbonStageCenterConstraints = [
-            mainVoiceStringRibbon.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: 12),
-            mainVoiceStringRibbon.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            mainVoiceStringRibbon.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            mainVoiceStringRibbon.heightAnchor.constraint(equalToConstant: 66),
-        ]
-        updateRibbonLayout(for: config.activeDefaultSkinStyle.staffPosition)
 
         bridge.attach(to: view)
     }
@@ -677,27 +664,11 @@ final class KeyboardViewController: UIInputViewController {
         return btn
     }
 
-    private func updateRibbonLayout(for position: NBVoiceStaffPosition) {
-        NSLayoutConstraint.deactivate(ribbonTopBarConstraints)
-        NSLayoutConstraint.deactivate(ribbonStageCenterConstraints)
-        switch position {
-        case .topBar:
-            NSLayoutConstraint.activate(ribbonTopBarConstraints)
-        case .stageCenter:
-            NSLayoutConstraint.activate(ribbonStageCenterConstraints)
-        }
-    }
-
     private func applySkin(_ skin: NBKeyboardSkin) {
-        let defaultStyle = config.activeDefaultSkinStyle
         azerothBackdrop.isHidden = isTypingMode || (skin != .azeroth)
         jellyDragonBackdrop.isHidden = isTypingMode || (skin != .jellyDragon)
         jellyDragonBackdrop.setNeedsDisplay()
         haloView.skin = skin
-        haloView.defaultStyle = defaultStyle
-        mainVoiceStringRibbon.skinStyle = defaultStyle
-        typingKeyboardView.applyVoiceSkinStyle(defaultStyle)
-        updateRibbonLayout(for: defaultStyle.staffPosition)
         invitePromptView.setSkin(skin)
         modeChipButton.skin = skin
         voiceClipboardBanner.skin = skin
@@ -1663,7 +1634,6 @@ final class KeyboardViewController: UIInputViewController {
     private func updateStageTranscript() {
         let visible = !isTypingMode && !isMemoryProposalVisible && !isPreviewMuted
             && config.streamPreview && config.activeSkin == .default
-            && config.activeDefaultSkinStyle.staffPosition == .topBar
             && (phase == .listening || phase == .processing)
             && !(textDocumentProxy.isSecureTextEntry ?? false)
         stageTranscript.text = visible ? previewLabel.text : nil
@@ -2510,14 +2480,12 @@ final class KeyboardViewController: UIInputViewController {
         let hasNotice = notice != nil
         let proposal = isMemoryProposalVisible
         let staff = mode != .hidden && !isTypingMode && !proposal && config.activeSkin == .default
-        let center = staff && config.activeDefaultSkinStyle.staffPosition == .stageCenter
-        let hideBar = proposal || aiToastBubble.isShowing || (staff && !center)
+        let hideBar = proposal || aiToastBubble.isShowing || staff
         voiceTopBar.alpha = hideBar ? 0 : 1
         voiceTopBar.isUserInteractionEnabled = !hideBar
         previewLabel.isHidden = hasNotice || phase == .cancelling
         updateStageTranscript()
-        invitePromptCenterYConstraint?.constant = center ? 60 : 16
-        mainVoiceStringRibbon.setMode(staff && (center || !hasNotice) ? mode : .hidden)
+        mainVoiceStringRibbon.setMode(staff && !hasNotice ? mode : .hidden)
         if isTypingMode {
             typingKeyboardView.updateVoiceRibbon(mode: mode, obscured: hasNotice)
         }

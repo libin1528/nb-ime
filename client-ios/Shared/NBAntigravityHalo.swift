@@ -1,9 +1,23 @@
 import UIKit
 
-/// 像素级移植自桌面端 AntigravityHalo.swift，并扩展支持移动端「拇指触点坐标耦合」：
-/// - 默认在画布底中轻呼吸；
-/// - 手指按在画布任意位置时，五色光学能量场以拇指为中心聚拢，随人声 crown → shoulders → wings 依次向外涟漪扩散；
-/// - 手指滑动时，光晕像流体一样带阻尼跟随拇指；松手后柔缓回归中心进入整理呼吸态。
+/// 语音画布、打字键盘和外观预览共用同一套五线琴谱。
+enum NBVoiceStaff {
+    static let lines: [(offset: CGFloat, scale: Double, phase: Double, opacity: CGFloat, width: CGFloat)] = [
+        (-8, 0.42, 2.4, 0.22, 1.0),
+        (-4, 0.72, 1.1, 0.46, 1.35),
+        ( 0, 1.05, 0.0, 1.00, 2.25),
+        ( 4, 0.72, 1.6, 0.46, 1.35),
+        ( 8, 0.42, 2.9, 0.22, 1.0)
+    ]
+
+    static let rose: UInt32 = 0xFB7185
+
+    static func stringHexes(dark: Bool) -> [UInt32] {
+        dark ? [0xFDE047, 0xFB923C, 0xF472B6] : [0xD97706, 0xEA580C, 0xDB2777]
+    }
+}
+
+/// 普通听写时光晕跟随指尖，AI 和粉龙保留各自的声量反馈。
 struct NBAntigravityHalo {
     private(set) var crown: CGFloat = 0.20
     private(set) var shoulders: CGFloat = 0.20
@@ -83,10 +97,7 @@ struct NBAntigravityHalo {
         )!
     }
 
-    private static let blue = glow(0x4391FF)
     private static let cyan = glow(0x3CC2F6)
-    private static let green = glow(0x3ACA7A)
-    private static let yellow = glow(0xFFCE2A)
     private static let coral = glow(0xFF573B)
     private static let violet = glow(0x9E7BFF)
     private static let indigo = glow(0x6366F1)
@@ -98,23 +109,11 @@ struct NBAntigravityHalo {
     private static let babySky = glow(0x93E1FF)
     private static let roseGoldDust = glow(0xF7C6B8)
 
-    // 光影琴谱 4 套同源配色光晕缓存（避免每帧重复分配 CGGradient）
-    private static let paletteGlows: [NBVoicePalette: [CGGradient]] = {
-        var map: [NBVoicePalette: [CGGradient]] = [:]
-        for pal in NBVoicePalette.allCases {
-            map[pal] = pal.haloHexes.map { glow($0) }
-        }
-        return map
-    }()
+    private static let amber = glow(0xF59E0B)
+    private static let rose = glow(NBVoiceStaff.rose)
+    private static let gold = glow(0xFCD34D)
 
-    private static func uiColor(_ hex: UInt32, alpha: CGFloat) -> UIColor {
-        let r = CGFloat((hex >> 16) & 0xFF) / 255
-        let g = CGFloat((hex >> 8) & 0xFF) / 255
-        let b = CGFloat(hex & 0xFF) / 255
-        return UIColor(red: r, green: g, blue: b, alpha: alpha)
-    }
-
-    func draw(_ ctx: CGContext, in rect: CGRect, dark: Bool, cancelling: Bool, editing: Bool, skin: NBKeyboardSkin, defaultStyle: NBDefaultSkinStyle = .default, reduceMotion: Bool) {
+    func draw(_ ctx: CGContext, in rect: CGRect, dark: Bool, cancelling: Bool, editing: Bool, skin: NBKeyboardSkin, reduceMotion: Bool) {
         let peak = min(1, crown * 1.22)
         let span = reduceMotion ? 0.62 : shoulders
         let rise = reduceMotion ? 0.65 : peak
@@ -124,12 +123,11 @@ struct NBAntigravityHalo {
         let cx = rect.minX + focus.x * rect.width
         let cy = rect.minY + focus.y * rect.height
 
-        func light(_ gradient: CGGradient, _ dx: CGFloat, _ dy: CGFloat,
-                   _ rx: CGFloat, _ ry: CGFloat, _ opacity: CGFloat) {
+        func localGlow(_ gradient: CGGradient, x: CGFloat, y: CGFloat, rx: CGFloat, ry: CGFloat, alpha: CGFloat) {
             ctx.saveGState()
-            ctx.translateBy(x: cx + dx * rect.width, y: cy + dy * rect.height)
-            ctx.scaleBy(x: rx * rect.width, y: ry * rect.height)
-            ctx.setAlpha(min(1, gain * opacity))
+            ctx.translateBy(x: x, y: y)
+            ctx.scaleBy(x: rx, y: ry)
+            ctx.setAlpha(min(1, alpha))
             ctx.drawRadialGradient(
                 gradient,
                 startCenter: .zero, startRadius: 0,
@@ -137,6 +135,12 @@ struct NBAntigravityHalo {
                 options: []
             )
             ctx.restoreGState()
+        }
+
+        func light(_ gradient: CGGradient, _ dx: CGFloat, _ dy: CGFloat,
+                   _ rx: CGFloat, _ ry: CGFloat, _ opacity: CGFloat) {
+            localGlow(gradient, x: cx + dx * rect.width, y: cy + dy * rect.height,
+                      rx: rx * rect.width, ry: ry * rect.height, alpha: gain * opacity)
         }
 
         if cancelling {
@@ -178,76 +182,21 @@ struct NBAntigravityHalo {
             return
         }
 
-        // 默认「光影琴谱」皮肤：光晕与声音彻底解耦，只克制地表达「已按住」
-        if defaultStyle.haloStyle == .none {
-            return
-        }
-
+        // 固定轻淡的指尖微晕，声音大小只影响顶栏琴谱。
         let pressVisible = max(0, min(1, press))
         guard pressVisible > 0.015 else { return }
 
-        let strength = defaultStyle.haloStrength.factor
-        let calmGain = strength * pressVisible * (dark ? 0.96 : 0.92)
+        let calmGain = 0.44 * pressVisible * (dark ? 0.96 : 0.92)
         let breathe: CGFloat = reduceMotion ? 1.0 : (1.0 + 0.045 * CGFloat(sin(elapsed * 2.1)))
-        let glows = Self.paletteGlows[defaultStyle.palette] ?? [Self.blue, Self.cyan, Self.violet]
-        let hexes = defaultStyle.palette.haloHexes
 
-        func localGlow(_ gradient: CGGradient, x: CGFloat, y: CGFloat, rx: CGFloat, ry: CGFloat, alpha: CGFloat) {
-            guard alpha > 0.004, rx > 1, ry > 1 else { return }
-            ctx.saveGState()
-            ctx.translateBy(x: x, y: y)
-            ctx.scaleBy(x: rx, y: ry)
-            ctx.setAlpha(min(1, alpha))
-            ctx.drawRadialGradient(
-                gradient,
-                startCenter: .zero, startRadius: 0,
-                endCenter: .zero, endRadius: 1,
-                options: []
-            )
-            ctx.restoreGState()
-        }
-
-        switch defaultStyle.haloStyle {
-        case .none:
-            break
-
-        case .thumbSoft:
-            // 指尖温润微晕：贴合拇指落点清晰亮起，局限于手指周围，不铺满全局、不随声音乱跳
-            let r = 68.0 * breathe
-            localGlow(glows[0], x: cx - 14, y: cy + 2, rx: r * 1.25, ry: r * 0.98, alpha: calmGain * 0.95)
-            localGlow(glows[1], x: cx + 14, y: cy - 6, rx: r * 1.08, ry: r * 0.90, alpha: calmGain * 0.85)
-            localGlow(glows[2], x: cx, y: cy, rx: r * 0.72, ry: r * 0.66, alpha: calmGain * 0.75)
-
-        case .thumbRing:
-            // 柔焦呼吸环：极简触控确认环，点到哪里就在哪里亮起清晰圆环
-            let r = 34.0 * breathe
-            localGlow(glows[1], x: cx, y: cy, rx: r * 1.55, ry: r * 1.55, alpha: calmGain * 0.58)
-            ctx.saveGState()
-            let ringColor = Self.uiColor(hexes[1], alpha: min(0.75, calmGain * 1.45))
-            ctx.setStrokeColor(ringColor.cgColor)
-            ctx.setLineWidth(1.8)
-            ctx.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-            ctx.strokePath()
-
-            let outerColor = Self.uiColor(hexes[0], alpha: min(0.42, calmGain * 0.80))
-            ctx.setStrokeColor(outerColor.cgColor)
-            ctx.setLineWidth(1.1)
-            ctx.addArc(center: CGPoint(x: cx, y: cy), radius: r + 11, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-            ctx.strokePath()
-            ctx.restoreGState()
-
-        case .bottomShore:
-            // 底岸微澜 + 指尖清晰轻触点：光晕主体退守底缘，指尖落点仍有明确暖光确认
-            let shoreY = rect.maxY - 40
-            localGlow(glows[0], x: rect.minX + rect.width * 0.34, y: shoreY, rx: rect.width * 0.32, ry: 36, alpha: calmGain * 0.78)
-            localGlow(glows[1], x: rect.minX + rect.width * 0.52, y: shoreY, rx: rect.width * 0.30, ry: 32, alpha: calmGain * 0.85)
-            localGlow(glows[2], x: rect.minX + rect.width * 0.68, y: shoreY, rx: rect.width * 0.30, ry: 34, alpha: calmGain * 0.72)
-            localGlow(glows[1], x: cx, y: cy, rx: 38 * breathe, ry: 38 * breathe, alpha: calmGain * 0.78)
-        }
+        let r = 68.0 * breathe
+        localGlow(Self.amber, x: cx - 14, y: cy + 2, rx: r * 1.25, ry: r * 0.98, alpha: calmGain * 0.95)
+        localGlow(Self.rose, x: cx + 14, y: cy - 6, rx: r * 1.08, ry: r * 0.90, alpha: calmGain * 0.85)
+        localGlow(Self.gold, x: cx, y: cy, rx: r * 0.72, ry: r * 0.66, alpha: calmGain * 0.75)
     }
 }
 
-/// 60 FPS 光晕渲染视图，支持实时接收拇指触点归一化坐标。
+/// 光晕渲染视图，支持实时接收拇指触点归一化坐标。
 final class NBAntigravityHaloView: UIView {
     enum Mode {
         case idle
@@ -280,11 +229,6 @@ final class NBAntigravityHaloView: UIView {
     var skin: NBKeyboardSkin = .default {
         didSet {
             if oldValue != skin { setNeedsDisplay() }
-        }
-    }
-    var defaultStyle: NBDefaultSkinStyle = .default {
-        didSet {
-            if oldValue != defaultStyle { setNeedsDisplay() }
         }
     }
     var isEditingTone: Bool = false
@@ -415,7 +359,7 @@ final class NBAntigravityHaloView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let dark = traitCollection.userInterfaceStyle == .dark
         if skin != .azeroth {
-            halo.draw(ctx, in: rect, dark: dark, cancelling: mode == .cancelling, editing: isEditingTone, skin: skin, defaultStyle: defaultStyle, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            halo.draw(ctx, in: rect, dark: dark, cancelling: mode == .cancelling, editing: isEditingTone, skin: skin, reduceMotion: UIAccessibility.isReduceMotionEnabled)
         }
         drawGestureTrail(ctx, dark: dark)
         if let spell = activeSpell {
