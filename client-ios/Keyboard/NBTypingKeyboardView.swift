@@ -47,6 +47,9 @@ final class NBTypingKeyboardView: UIView {
     private(set) var oneHandedMode: NBOneHandedMode = .off
 
     private(set) var layout: NBTypingLayout = .qwertyZh
+    private var preferredChineseLayout: NBTypingLayout = .qwertyZh
+    private var isSensitiveField = false
+    private var allowsCapitalization = true
 
     private enum PanelPage {
         case letters
@@ -194,6 +197,7 @@ final class NBTypingKeyboardView: UIView {
     // MARK: - 公开控制与配置同步
 
     func applyConfig(_ config: NBConfig) {
+        preferredChineseLayout = config.preferredChineseLayout
         hapticStrength = config.activeTypingHapticStrength
         keySoundEnabled = config.activeTypingKeySound
         keyPopupEnabled = config.activeTypingKeyPopup
@@ -223,61 +227,33 @@ final class NBTypingKeyboardView: UIView {
         prepareHaptics()
     }
 
-    func prewarmActiveEngine() {
-        if layout.isChinese {
-            NBRimeInputEngine.prewarmAsync(isT9: layout.isT9)
-        }
-        prepareHaptics()
+    func setInputTraits(sensitive: Bool, allowsCapitalization: Bool) {
+        if sensitive && !isSensitiveField { hideKeyPopup() }
+        isSensitiveField = sensitive
+        self.allowsCapitalization = allowsCapitalization
     }
 
-    func setLayout(_ newLayout: NBTypingLayout, notify: Bool = false) {
+    func setLayout(_ newLayout: NBTypingLayout, numberPad: Bool = false, notify: Bool = false, animated: Bool = false) {
         if layout != newLayout {
             activeEngine.reset()
             layout = newLayout
         }
-        panelPage = .letters
+        panelPage = numberPad ? .numberPad : .letters
         shiftState = .lower
+        lastShiftTapTime = 0
+        lastSpaceTapTime = 0
         isCandidateDrawerOpen = false
         candidateDrawer.isHidden = true
         updateLayoutSegmentUI()
-        rebuildKeyGrid()
+        rebuildKeyGrid(animated: animated)
         refreshCandidateUI()
-        applyTheme()
-        if newLayout.isChinese {
+        if newLayout.isChinese && !numberPad {
             NBRimeInputEngine.prewarmAsync(isT9: newLayout.isT9)
         }
         if notify {
+            if newLayout.isChinese { preferredChineseLayout = newLayout }
             delegate?.typingKeyboard(self, didChangeLayout: newLayout)
         }
-    }
-
-    /// 供宿主输入框自动场景适配调用（例如验证码/电话框自动切数字九宫格，网址/密码框自动切英文）
-    func applyInputContext(keyboardType: UIKeyboardType, isSecure: Bool, beforeInput: String?) {
-        switch keyboardType {
-        case .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad:
-            if panelPage != .numberPad {
-                activeEngine.reset()
-                panelPage = .numberPad
-                isCandidateDrawerOpen = false
-                candidateDrawer.isHidden = true
-                rebuildKeyGrid()
-                refreshCandidateUI()
-            }
-            return
-        default:
-            break
-        }
-
-        if isSecure || keyboardType == .emailAddress || keyboardType == .URL || keyboardType == .asciiCapable {
-            if layout != .qwertyEn || panelPage != .letters {
-                setLayout(.qwertyEn, notify: false)
-            }
-        } else if panelPage == .numberPad {
-            panelPage = .letters
-            rebuildKeyGrid()
-        }
-
-        updateEnglishContext(beforeInput: beforeInput)
     }
 
     func updateReturnKey(title: String, prominent: Bool) {
@@ -289,10 +265,11 @@ final class NBTypingKeyboardView: UIView {
         returnButtonRef?.applyPalette(palette())
     }
 
-    func updateEnglishContext(beforeInput: String?) {
-        guard layout == .qwertyEn, panelPage == .letters else { return }
-        englishEngine.updateContext(beforeInput: beforeInput)
-        applyAutoCapitalizationIfNeeded(beforeInput: beforeInput)
+    func updateEnglishContext(beforeInput: @autoclosure () -> String?) {
+        guard layout == .qwertyEn, panelPage == .letters, !isSensitiveField else { return }
+        let context = beforeInput()
+        englishEngine.updateContext(beforeInput: context)
+        applyAutoCapitalizationIfNeeded(beforeInput: context)
         refreshCandidateUI()
     }
 
@@ -1355,7 +1332,7 @@ final class NBTypingKeyboardView: UIView {
     }
 
     private func applyAutoCapitalizationIfNeeded(beforeInput: String?) {
-        guard autoCapitalizeEnabled, layout == .qwertyEn, shiftState != .capsLock else { return }
+        guard autoCapitalizeEnabled, allowsCapitalization, layout == .qwertyEn, shiftState != .capsLock else { return }
         guard let before = beforeInput, !before.isEmpty else {
             if shiftState == .lower {
                 shiftState = .upperOnce
@@ -1404,7 +1381,7 @@ final class NBTypingKeyboardView: UIView {
         }
 
         let now = ProcessInfo.processInfo.systemUptime
-        if doubleSpacePeriodEnabled && (now - lastSpaceTapTime) < 0.38 {
+        if doubleSpacePeriodEnabled && !isSensitiveField && (now - lastSpaceTapTime) < 0.38 {
             lastSpaceTapTime = 0
             let period = layout.isChinese ? "。" : ". "
             delegate?.typingKeyboard(self, didReplaceWordOfLength: 1, with: period)
@@ -1492,7 +1469,7 @@ final class NBTypingKeyboardView: UIView {
 
     private func tapToggleLanguage() {
         commitPendingIfNeeded()
-        let next: NBTypingLayout = layout.isChinese ? .qwertyEn : .qwertyZh
+        let next: NBTypingLayout = layout.isChinese ? .qwertyEn : preferredChineseLayout
         setLayout(next, notify: true)
     }
 
@@ -1501,22 +1478,7 @@ final class NBTypingKeyboardView: UIView {
         commitPendingIfNeeded()
         let next: NBTypingLayout = (sender.tag == 1) ? .t9Zh : (layout == .qwertyEn ? .qwertyEn : .qwertyZh)
         guard next != layout || panelPage != .letters else { return }
-        if layout != next {
-            activeEngine.reset()
-            layout = next
-        }
-        panelPage = .letters
-        shiftState = .lower
-        isCandidateDrawerOpen = false
-        candidateDrawer.isHidden = true
-        updateLayoutSegmentUI()
-        rebuildKeyGrid(animated: true)
-        refreshCandidateUI()
-        applyTheme()
-        if next.isChinese {
-            NBRimeInputEngine.prewarmAsync(isT9: next.isT9)
-        }
-        delegate?.typingKeyboard(self, didChangeLayout: next)
+        setLayout(next, notify: next != layout, animated: true)
     }
 
     @objc private func tapVoiceBack() {
@@ -1690,6 +1652,7 @@ final class NBTypingKeyboardView: UIView {
     // MARK: - 气泡与触控板提示
 
     private func showKeyPopup(for button: UIButton, text: String, isSwipeAccent: Bool) {
+        guard !isSensitiveField else { return }
         let frameInSelf = button.convert(button.bounds, to: self)
         let popupWidth = max(46, frameInSelf.width + 14)
         let popupHeight: CGFloat = 54

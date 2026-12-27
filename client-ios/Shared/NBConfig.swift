@@ -320,7 +320,7 @@ enum NBGestureAction: String, CaseIterable, Codable, Identifiable {
         case .insertTimestamp: return "插入时间"
         case .customText: return "自定义文字"
         case .pasteImage: return "剪贴板图像"
-        case .switchEngine: return "切换润色引擎"
+        case .switchEngine: return "开关自动润色"
         case .dismissKeyboard: return "收起键盘"
         case .none: return "关闭"
         }
@@ -368,6 +368,27 @@ struct NBConfig: Codable, Equatable {
     var polishProvider: NBPolishProvider = .flash
     var polishClean: NBPolishLevel = .strong
     var polishFormat: NBPolishLevel = .mid
+    // 继续用两档全关表示关闭，旧版配置与同步协议都能识别。暂停不改变服务。
+    struct PolishLevels: Codable, Equatable {
+        let clean: NBPolishLevel
+        let format: NBPolishLevel
+    }
+    var pausedPolish: PolishLevels?
+    var autoPolishEnabled: Bool {
+        get { polishClean != .off || polishFormat != .off }
+        set {
+            guard newValue != autoPolishEnabled else { return }
+            if newValue {
+                polishClean = pausedPolish?.clean ?? .strong
+                polishFormat = pausedPolish?.format ?? .mid
+                pausedPolish = nil
+            } else {
+                pausedPolish = PolishLevels(clean: polishClean, format: polishFormat)
+                polishClean = .off
+                polishFormat = .off
+            }
+        }
+    }
     var streamPreview: Bool = true
     var stripShortTrailingPeriod: Bool = true
     var commaBetween: Bool = true
@@ -381,6 +402,7 @@ struct NBConfig: Codable, Equatable {
     var keyboardSkin: NBKeyboardSkin? = nil
     /// 上次使用的补充打字键盘布局（缺省为中文 26 键）
     var lastTypingLayout: NBTypingLayout? = nil
+    var lastChineseLayout: NBTypingLayout?
     /// 补充键盘按键音（跟随系统键盘音效）
     var typingKeySound: Bool? = nil
     /// 补充键盘按键放大气泡
@@ -420,7 +442,19 @@ struct NBConfig: Codable, Equatable {
 
     var activeTypingLayout: NBTypingLayout {
         get { lastTypingLayout ?? .qwertyZh }
-        set { lastTypingLayout = newValue }
+        set {
+            if newValue.isChinese {
+                lastChineseLayout = newValue
+            } else if activeTypingLayout.isChinese {
+                lastChineseLayout = activeTypingLayout
+            }
+            lastTypingLayout = newValue
+        }
+    }
+
+    var preferredChineseLayout: NBTypingLayout {
+        if activeTypingLayout.isChinese { return activeTypingLayout }
+        return lastChineseLayout == .t9Zh ? .t9Zh : .qwertyZh
     }
 
     var activeTypingKeySound: Bool {
@@ -479,8 +513,17 @@ struct NBConfig: Codable, Equatable {
     }
 
     var activeTypingHapticStrength: NBHapticStrength {
-        get { typingHapticStrength ?? (haptics ? .light : .off) }
-        set { typingHapticStrength = newValue }
+        typingHapticStrength ?? (haptics ? .light : .off)
+    }
+
+    // 曾单独关闭语音或按键反馈的用户，主动选择新档位后才合并。
+    var hasSeparateHaptics: Bool { haptics != (activeTypingHapticStrength != .off) }
+    var keyboardFeedback: NBHapticStrength {
+        get { activeTypingHapticStrength }
+        set {
+            haptics = newValue != .off
+            typingHapticStrength = newValue
+        }
     }
 
     var activeTypingClipboardPrompt: Bool {
@@ -524,6 +567,9 @@ struct NBConfig: Codable, Equatable {
         get { aiSceneRulesEnabled ?? true }
         set { aiSceneRulesEnabled = newValue }
     }
+
+    // 暂停润色时也暂停普通听写的模型匹配，保留习惯及授权，主动 AI 指令不受影响。
+    var applyHabitsDuringDictation: Bool { autoPolishEnabled && activeAISceneRulesEnabled }
 
     var activeSkin: NBKeyboardSkin {
         keyboardSkin ?? .default
@@ -982,11 +1028,14 @@ enum NBProfileSync {
                 if let p = prefs["polishProvider"] as? String, let provider = NBPolishProvider(rawValue: p) {
                     next.polishProvider = provider
                 }
-                if let c = prefs["polishClean"] as? String, let level = NBPolishLevel(rawValue: c) {
-                    next.polishClean = level
-                }
-                if let f = prefs["polishFormat"] as? String, let level = NBPolishLevel(rawValue: f) {
-                    next.polishFormat = level
+                let clean = (prefs["polishClean"] as? String).flatMap(NBPolishLevel.init(rawValue:)) ?? next.polishClean
+                let format = (prefs["polishFormat"] as? String).flatMap(NBPolishLevel.init(rawValue:)) ?? next.polishFormat
+                if clean == .off && format == .off {
+                    next.autoPolishEnabled = false
+                } else {
+                    next.polishClean = clean
+                    next.polishFormat = format
+                    next.pausedPolish = nil
                 }
                 if let strip = prefs["stripShortTrailingPeriod"] as? Bool {
                     next.stripShortTrailingPeriod = strip

@@ -7,6 +7,7 @@ struct NBProfilePreferences: Equatable {
     let provider: NBPolishProvider
     let clean: NBPolishLevel
     let format: NBPolishLevel
+    let pausedPolish: NBConfig.PolishLevels?
     let strip: Bool
     let comma: Bool
     let language: String
@@ -15,6 +16,7 @@ struct NBProfilePreferences: Equatable {
         provider = config.polishProvider
         clean = config.polishClean
         format = config.polishFormat
+        pausedPolish = config.pausedPolish
         strip = config.stripShortTrailingPeriod
         comma = config.commaBetween
         language = config.language
@@ -22,10 +24,9 @@ struct NBProfilePreferences: Equatable {
 
     var description: String {
         [
-            "润色模式 · \(provider.title)",
-            "去口误 · \(clean.title)",
-            "理排版 · \(format.title)",
-            "短句去句末句号 · \(strip ? "开" : "关")",
+            clean == .off && format == .off ? "自动润色 · 关" : "自动润色 · 开（去口误\(clean.title)、排版\(format.title)）",
+            "润色服务 · \(provider.title)",
+            "短句标点 · \(strip ? "去掉句号" : "保留句号")",
             "续说自动补逗号 · \(comma ? "开" : "关")",
             "语言 · \(language == "auto" ? "自动" : language)"
         ].joined(separator: "\n")
@@ -35,6 +36,7 @@ struct NBProfilePreferences: Equatable {
         config.polishProvider = provider
         config.polishClean = clean
         config.polishFormat = format
+        config.pausedPolish = pausedPolish
         config.stripShortTrailingPeriod = strip
         config.commaBetween = comma
         config.language = language
@@ -153,6 +155,7 @@ struct NBProfileChange: Identifiable {
             (undo ? old : new).apply(to: &config)
         }
         let changedRoute = config.connectionKey != model.config.connectionKey
+            || config.autoPolishEnabled != model.config.autoPolishEnabled
         config.lastSyncedAt = Date()
         model.config = config
         if case .settings = value, NBProfilePreferences(NBConfig.load()) != NBProfilePreferences(config) {
@@ -180,7 +183,7 @@ struct NBProfileSyncView: View {
                     Text("此设备使用独立词库和记忆，不与 Mac 同步。")
                 } else if model.config.syncProfileURL == nil {
                     NavigationLink(value: NBSettingsPage.server) {
-                        LabeledContent("服务连接", value: model.serviceName)
+                        LabeledContent("高级连接设置", value: model.serviceName)
                     }
                 } else {
                     LabeledContent("局域网主机", value: model.config.serverHost)

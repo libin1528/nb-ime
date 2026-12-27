@@ -181,7 +181,7 @@ final class NBPolishClient {
         }
 
         // 2. 跳过模型润色的快路径
-        guard config.polishClean != .off || config.polishFormat != .off else {
+        guard config.autoPolishEnabled else {
             completion(text, "护栏直出")
             return
         }

@@ -118,6 +118,37 @@ final class KeyboardViewController: UIInputViewController {
     // 补充打字键盘（26 键中/英 + 中文九宫格 + 123 符号）
     private let typingKeyboardView = NBTypingKeyboardView()
     private var isTypingMode = false
+    private var keyboardVisible = false
+    private var temporaryTypingMode = false
+    private var hostInput: HostInput?
+
+    /// 只记录输入框的身份与特征，不缓存输入内容。
+    private struct HostInput: Equatable {
+        let document: UUID
+        let numberPad: Bool
+        let sensitive: Bool
+        let english: Bool
+        let allowsCapitalization: Bool
+
+        @MainActor init(_ proxy: UITextDocumentProxy) {
+            document = proxy.documentIdentifier
+            let type = proxy.keyboardType ?? .default
+            let content: UITextContentType? = proxy.textContentType ?? nil
+            switch type {
+            case .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad:
+                numberPad = true
+            default:
+                numberPad = false
+            }
+            sensitive = (proxy.isSecureTextEntry ?? false)
+                || content == .password || content == .newPassword || content == .oneTimeCode
+                || content == .creditCardNumber || content == .creditCardSecurityCode
+            // 数字面板底部的「ABC」也应能直接进入英文，且不覆盖用户的中文布局。
+            english = numberPad || sensitive || type == .emailAddress || type == .URL || type == .asciiCapable
+                || content == .emailAddress || content == .URL || content == .username
+            allowsCapitalization = !english && proxy.autocapitalizationType != UITextAutocapitalizationType.none
+        }
+    }
 
     // 顶部轻结果气泡 + 记忆/使用习惯修改确认卡（仅记忆/习惯变动时浮现，且底栏 AI 键始终露在外面可继续按住互动）
     private let aiToastBubble = NBAIToastBubbleView()
@@ -126,7 +157,10 @@ final class KeyboardViewController: UIInputViewController {
     private var isMemoryProposalVisible: Bool { pendingProposal != nil }
     private var activeAIRequestId: UUID?
 
-    private let impactMedium = UIImpactFeedbackGenerator(style: .medium)
+    private let standardImpact = UIImpactFeedbackGenerator(style: .medium)
+    private var impactMedium: UIImpactFeedbackGenerator {
+        config.keyboardFeedback == .light ? impactLight : standardImpact
+    }
     private let impactLight = UIImpactFeedbackGenerator(style: .light)
     private let impactSoft = UIImpactFeedbackGenerator(style: .soft)
     private let notifyHaptic = UINotificationFeedbackGenerator()
@@ -157,12 +191,12 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        keyboardVisible = true
         bridge.setHostVisible(true)
         config = NBConfig.load()
         NBPersonalLexiconIndex.shared.reloadIfNeededAsync()
         typingKeyboardView.applyConfig(config)
         UIView.performWithoutAnimation {
-            typingKeyboardView.setLayout(config.activeTypingLayout, notify: false)
             applySkin(config.activeSkin)
             applyHostInputContextIfNeeded()
             updateKeyboardHeight()
@@ -179,8 +213,6 @@ final class KeyboardViewController: UIInputViewController {
         } else if !isTypingMode {
             connectASRIfNeeded()
             bridge.warmUp()
-        } else {
-            typingKeyboardView.prewarmActiveEngine()
         }
         if phase == .idle {
             invitePromptView.showIdleInvite()
@@ -189,6 +221,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        keyboardVisible = false
+        hostInput = nil
         clearAllGeneration &+= 1
         clearAllNextTick = nil
         clearAllFallbackWorkItem?.cancel()
@@ -233,10 +267,12 @@ final class KeyboardViewController: UIInputViewController {
             DispatchQueue.main.async(execute: tick)
             return
         }
+        guard keyboardVisible else { return }
+        let previousInput = hostInput
         applyHostInputContextIfNeeded()
         updateReturnButtonState()
         refreshClipboardBanners()
-        if isTypingMode {
+        if isTypingMode && previousInput == hostInput {
             typingKeyboardView.updateEnglishContext(beforeInput: textDocumentProxy.documentContextBeforeInput)
         }
     }
@@ -268,35 +304,31 @@ final class KeyboardViewController: UIInputViewController {
         heightConstraint?.constant = landscape ? preset.landscapeHeight : preset.portraitHeight
     }
 
-    /// 宿主输入框上下文自适应：密码框、数字/验证码/电话框、网址/邮箱框自动切换至最合适的应急面板
+    /// 只在进入输入框时选择面板，同一输入框内尊重用户之后的手动切换。
     private func applyHostInputContextIfNeeded() {
-        guard config.activeTypingAutoSwitchContext else { return }
-        let kType = textDocumentProxy.keyboardType ?? .default
-        let isSecure = textDocumentProxy.isSecureTextEntry ?? false
-        let isNumeric: Bool
-        switch kType {
-        case .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad:
-            isNumeric = true
-        default:
-            isNumeric = false
-        }
-
-        if isSecure || isNumeric {
-            if !isTypingMode {
-                setTypingMode(true)
-            }
-            typingKeyboardView.applyInputContext(
-                keyboardType: kType,
-                isSecure: isSecure,
-                beforeInput: textDocumentProxy.documentContextBeforeInput
-            )
+        guard keyboardVisible else { return }
+        let input = HostInput(textDocumentProxy)
+        typingKeyboardView.setInputTraits(sensitive: input.sensitive, allowsCapitalization: input.allowsCapitalization)
+        guard input != hostInput else { return }
+        // 不因宿主焦点变化取消听写，回到空闲状态后再适配。
+        guard phase == .idle, !isMemoryProposalVisible else { return }
+        hostInput = input
+        let needsTyping = config.activeTypingAutoSwitchContext && (input.sensitive || input.numberPad)
+        if needsTyping && !isTypingMode {
+            setTypingMode(true, temporary: true)
+        } else if !needsTyping && temporaryTypingMode {
+            setTypingMode(false)
         } else if isTypingMode {
-            typingKeyboardView.applyInputContext(
-                keyboardType: kType,
-                isSecure: false,
-                beforeInput: textDocumentProxy.documentContextBeforeInput
-            )
+            typingKeyboardView.resetComposition()
+            configureTypingLayout(for: input)
         }
+    }
+
+    private func configureTypingLayout(for input: HostInput) {
+        let automatic = config.activeTypingAutoSwitchContext
+        let layout = automatic && input.english ? NBTypingLayout.qwertyEn : config.activeTypingLayout
+        typingKeyboardView.setLayout(layout, numberPad: automatic && input.numberPad)
+        typingKeyboardView.updateEnglishContext(beforeInput: textDocumentProxy.documentContextBeforeInput)
     }
 
     override func didReceiveMemoryWarning() {
@@ -745,12 +777,15 @@ final class KeyboardViewController: UIInputViewController {
         openHostApp(path: "settings")
     }
 
-    private func setTypingMode(_ typing: Bool) {
+    private func setTypingMode(_ typing: Bool, temporary: Bool = false) {
         guard isTypingMode != typing else { return }
         isTypingMode = typing
+        temporaryTypingMode = typing && temporary
         typingNoticeReset?.cancel()
 
         if typing {
+            let input = HostInput(textDocumentProxy)
+            hostInput = input
             if isMemoryProposalVisible { hideMemoryProposal(animated: false) }
             aiToastBubble.dismiss(animated: false)
             if phase == .listening || phase == .cancelling || phase == .arming {
@@ -764,9 +799,8 @@ final class KeyboardViewController: UIInputViewController {
                 asr.stop()
             }
             typingKeyboardView.applyConfig(config)
-            typingKeyboardView.setLayout(config.activeTypingLayout, notify: false)
-            typingKeyboardView.prewarmActiveEngine()
-            typingKeyboardView.updateEnglishContext(beforeInput: textDocumentProxy.documentContextBeforeInput)
+            typingKeyboardView.setInputTraits(sensitive: input.sensitive, allowsCapitalization: input.allowsCapitalization)
+            configureTypingLayout(for: input)
         } else {
             typingKeyboardView.resetComposition()
             invitePromptView.resumePet()
@@ -1213,19 +1247,12 @@ final class KeyboardViewController: UIInputViewController {
         if config.haptics { impactSoft.impactOccurred() }
     }
 
-    @objc private func cyclePolishMode() {
-        if config.polishClean == .off && config.polishFormat == .off {
-            config.polishClean = .strong
-            config.polishFormat = .mid
-            config.polishProvider = .flash
-        } else if config.polishProvider == .flash {
-            config.polishProvider = .local
-        } else {
-            config.polishClean = .off
-            config.polishFormat = .off
-        }
+    private func toggleAutoPolish() {
+        // 手势沿用已有绑定，不切换用户选定的服务。
+        config = NBConfig.load()
+        config.autoPolishEnabled.toggle()
         config.save()
-        updateModeLabel()
+        flashCanvasFeedback(config.autoPolishEnabled ? "自动润色已开启" : "自动润色已关闭", icon: nil)
         if config.haptics { impactSoft.impactOccurred() }
     }
 
@@ -1284,7 +1311,7 @@ final class KeyboardViewController: UIInputViewController {
         case .customText: performCustomTextGesture(for: gesture, spell: spell, endPoint: endPoint)
         case .pasteImage: performCirclePasteImageGesture(spell: spell, endPoint: endPoint)
         case .switchEngine:
-            cyclePolishMode()
+            toggleAutoPolish()
             haloView.triggerSpell(spell)
         case .dismissKeyboard:
             haloView.triggerSpell(spell)
@@ -2129,8 +2156,6 @@ final class KeyboardViewController: UIInputViewController {
         }
         let asrStart = finalSentAt ?? releasedAt ?? asrReturnedAt
         let asrMs = max(0, Int((asrReturnedAt.timeIntervalSince(asrStart) * 1000).rounded()))
-        let memory = NBMemoryStore.loadSanitized()
-
         switch intent {
         case .aiCommand(let snapshot):
             deliveryID = nil
@@ -2145,8 +2170,9 @@ final class KeyboardViewController: UIInputViewController {
 
         case .dictate:
             setPreview(raw, isMuted: false)
+            let memory = config.autoPolishEnabled ? NBMemoryStore.loadSanitized() : ""
             let beforeInput = config.commaBetween ? textDocumentProxy.documentContextBeforeInput : nil
-            let candidates = config.activeAISceneRulesEnabled ? NBSceneRuleStore.candidateRules(for: raw) : []
+            let candidates = config.applyHabitsDuringDictation ? NBSceneRuleStore.candidateRules(for: raw) : []
             if !candidates.isEmpty {
                 setPreview("匹配输入规则中…", isMuted: true)
                 NBAIClient.shared.applySceneRulesIfMatched(
@@ -2235,7 +2261,7 @@ final class KeyboardViewController: UIInputViewController {
         transfer: NBVoiceTransfer?
     ) {
         let providerTag: String
-        if config.polishClean == .off && config.polishFormat == .off {
+        if !config.autoPolishEnabled {
             providerTag = "原样"
         } else if config.polishProvider == .flash {
             providerTag = NBAIClient.resolveRoute(config: config).tag
@@ -2565,6 +2591,7 @@ final class KeyboardViewController: UIInputViewController {
                 invitePromptView.showStatus("整理中…", icon: nil, color: DefaultKeys.mutedInk, alpha: 1)
             }
         }
+        if newPhase == .idle { applyHostInputContextIfNeeded() }
     }
 
     // MARK: - 快捷操作
@@ -3538,6 +3565,7 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
     }
 
     func typingKeyboard(_ view: NBTypingKeyboardView, didChangeLayout layout: NBTypingLayout) {
+        config = NBConfig.load()
         config.activeTypingLayout = layout
         config.save()
         updateModeLabel()
@@ -3547,6 +3575,7 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
     }
 
     func typingKeyboard(_ view: NBTypingKeyboardView, didChangeOneHandedMode mode: NBOneHandedMode) {
+        config = NBConfig.load()
         config.activeTypingOneHandedMode = mode
         config.save()
     }
