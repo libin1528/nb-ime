@@ -8,7 +8,7 @@
 - **能自己确认的就自己确认，只有人能做的才交给用户。** 编译、起服务、用音频文件测识别、测润色，你都能自己跑；授权麦克风和辅助功能、亲手按快捷键，只能用户来（系统会丢掉程序模拟的按键）。
 - **用用户的语言跟用户说话。** 仓库里的文档、提交记录、界面文字都是中文。界面要不要翻译，问用户。
 
-建议先读：根目录 `README.md`（English）或 `README.zh.md` 的工程笔记与踩坑记录，再读这份。`server/README.md` 和 `docs/` 里的记录用到时再查。
+建议先读[数据去向](guide.md#where-your-data-goes)、[源码导览](guide.md#code-map)和[工程笔记](engineering.md)。需要部署服务时再查[服务端文档](../server/README.md)。
 
 ## 第零步：一次问清楚
 
@@ -22,7 +22,7 @@
 
 ## 选一条路
 
-| | A. 只用这台 Mac（推荐先走这条） | B. Mac 本机跑一个识别服务 | C. 局域网里的显卡机（原作者的做法） |
+| | A. 系统识别（需要开发） | B. Mac 本机跑一个识别服务（需适配） | C. 局域网里的显卡机（原作者的做法） |
 |---|---|---|---|
 | 要什么 | macOS 26，别的都不要 | macOS 26，Python 或别的运行时、一个能在 Mac 上跑的识别模型 | 一台常开的 Windows 显卡机，能从 Mac 免密 ssh 过去 |
 | 识别 | 系统自带的 `SpeechTranscriber`（离线；普通话、粤语、英语、日语、韩语和法德西意葡，共 30 个地区变体） | 你选的模型（Whisper、SenseVoice、Qwen3-ASR……），包一层和 CapsWriter 一样的 WebSocket 协议 | [CapsWriter-Offline](https://github.com/HaujetZhao/CapsWriter-Offline) + Qwen3-ASR-1.7B |
@@ -31,7 +31,7 @@
 
 怎么选：
 
-- 没有显卡机就走 A，几乎不用装任何东西。识别不够准、或者热词不够用，再考虑 B。
+- 当前客户端的正式听写需要识别服务。没有显卡机时，A 需要开发客户端，B 需要适配服务端。先确认用户是否愿意做这些改动。
 - 有一台 Windows 显卡机、愿意折腾部署，走 C。
 - CapsWriter-Offline 的服务端官方只保证 Windows 10/11，不支持 macOS，所以别想着把 C 的服务端直接搬到 Mac 上。
 - 系统是 macOS 25 或更老：先看第一步最后一条，A 也用不了（`SpeechTranscriber` 是 macOS 26 才有的），只能走 B 或 C。
@@ -39,7 +39,7 @@
 ## 第一步：编译客户端（三条路都要）
 
 1. 确认工具：`xcode-select -p` 有输出，`swiftc --version` 能跑。没有就请用户装 Xcode 命令行工具：`xcode-select --install`，会弹系统窗口，要用户点。
-2. 编译并安装：`cd client-mac && ./build.sh --no-run`。
+2. 安装会替换 `~/Applications/NB 输入法.app`。已有安装时先备份，然后在仓库根目录执行 `cd client-mac && ./build.sh --no-run`。
    - 看到「装好了：~/Applications/NB 输入法.app」就是好了。
    - `--no-run` 只装不启动。第三步配好以后再启动，免得它先拿默认配置去 ssh 原作者的机器。
 3. 有开发者证书的话，在 `client-mac/sign-identity.local` 里写一行证书名字（`security find-identity -v -p codesigning` 能看到），重编以后辅助功能授权就不会掉。
