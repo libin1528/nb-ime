@@ -249,7 +249,8 @@ final class NBPolishClient {
             return
         }
         let bodyCount = text.filter { !$0.isPunctuation && !$0.isWhitespace }.count
-        if bodyCount < 6 || Polish.canSkipModel(text) {
+        let needsTildeDisambiguation = PolishFidelity.hasTildeDigitPair(text) && !memory.isEmpty
+        if !needsTildeDisambiguation, bodyCount < 6 || Polish.canSkipModel(text) {
             completion(text, "短句直出")
             return
         }

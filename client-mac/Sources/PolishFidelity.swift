@@ -47,6 +47,40 @@ enum PolishFidelity {
     private static let nonNumericYi = try! NSRegularExpression(pattern:
         #"一下子?|一样|一般|一直|一起|一边|一定|一些|一切|一会儿?|一方面|一并|一致|一旦|一开始|一直以来"#)
     private static let stutterOneUnit = try! NSRegularExpression(pattern: #"一个(?=一[轮次个份项遍段套步批])"#)
+    /// ASR 常把口语连读的两位数（如「五六」「五一」）误规整为带波浪号的区间「5~6」「5~1」。
+    private static let tildeDigitPair = try! NSRegularExpression(pattern: #"(?<![0-9])([1-9])~([0-9])(?![0-9])"#)
+
+    static func hasTildeDigitPair(_ text: String) -> Bool {
+        tildeDigitPair.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    /// 极克制的波浪号两位数对齐：仅当 raw 中的 `a~b`（如 `5~6`）在 out 中减少，且完全相同的连续两位数 `ab`（如 `56`）在 out 中增多时，
+    /// 才将参照文本里的 `a~b` 对齐为 `ab`。任何改错数字（如 `5~6` → `58`）仍会被保真护栏拦截。
+    static func applyTildeDigitAllowance(raw: String, out: String) -> String {
+        guard raw != out, raw.contains("~") else { return raw }
+        let ns = raw as NSString
+        let found = tildeDigitPair.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        guard !found.isEmpty else { return raw }
+
+        var adjusted = raw
+        var changed = false
+        for m in found.reversed() {
+            guard let fullRange = Range(m.range, in: adjusted),
+                  let aRange = Range(m.range(at: 1), in: adjusted),
+                  let bRange = Range(m.range(at: 2), in: adjusted) else { continue }
+            let pair = String(adjusted[fullRange])
+            let joined = String(adjusted[aRange]) + String(adjusted[bRange])
+            let rawPairCount = raw.components(separatedBy: pair).count - 1
+            let outPairCount = out.components(separatedBy: pair).count - 1
+            let rawJoinedCount = raw.components(separatedBy: joined).count - 1
+            let outJoinedCount = out.components(separatedBy: joined).count - 1
+            if outPairCount < rawPairCount && outJoinedCount > rawJoinedCount {
+                adjusted.replaceSubrange(fullRange, with: joined)
+                changed = true
+            }
+        }
+        return changed ? adjusted : raw
+    }
 
     private static func values(_ text: String, hotwords: [String] = []) -> [String] {
         // 排除「一下 / 一样 / 一直」等非数值口语词里的汉字「一」，避免删口语词被误判成改数值。
@@ -156,7 +190,8 @@ enum PolishFidelity {
 
     static func problem(_ raw: String, _ out: String, clean: Polish.Level, hotwords: [String] = []) -> String? {
         if raw == out { return nil }
-        var source = raw
+        var source = applyTildeDigitAllowance(raw: raw, out: out)
+        if source == out { return nil }
         if clean != .off, raw.contains("不对"), !out.contains("不对"),
            let marker = cue.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
            let r = Range(marker.range, in: raw), raw[r].contains("不对") {

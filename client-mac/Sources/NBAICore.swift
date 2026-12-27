@@ -295,6 +295,10 @@ struct NBAIUnifiedContext {
                 ["word": $0.word, "intended_char": $0.intended, "asr_misheard_char": $0.misheard]
             }
         }
+        let tildeHints = Self.tildeDigitHints(target: selectedText ?? "", instruction: fixedInstruction)
+        if !tildeHints.isEmpty {
+            obj["asr_tilde_digit_hints"] = tildeHints
+        }
         if let sel = selectedText, !sel.isEmpty { obj["selected_text"] = sel }
         if let before = beforeContext, !before.isEmpty { obj["before_text"] = String(before.suffix(120)) }
         if let after = afterContext, !after.isEmpty { obj["after_text"] = String(after.prefix(120)) }
@@ -318,6 +322,29 @@ struct NBAIUnifiedContext {
             return fixedInstruction
         }
         return json
+    }
+
+    private static let tildePairRegex = try! NSRegularExpression(pattern: #"(?<![0-9])([1-9])~([0-9])(?![0-9])"#)
+
+    /// 检测 ASR 将口语两位数误转成「5~6」的常见陷阱，附带提示给 AI 避免把待纠错原文写进反向记忆。
+    static func tildeDigitHints(target: String, instruction: String) -> [[String: String]] {
+        let combined = target + " " + instruction
+        let ns = combined as NSString
+        let matches = tildePairRegex.matches(in: combined, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [] }
+        var seen = Set<String>()
+        var out: [[String: String]] = []
+        for m in matches {
+            let pair = ns.substring(with: m.range)
+            guard seen.insert(pair).inserted else { continue }
+            let joined = ns.substring(with: m.range(at: 1)) + ns.substring(with: m.range(at: 2))
+            out.append([
+                "asr_text": pair,
+                "possible_intended_number": joined,
+                "note": "ASR 常把口语连读两位数误规整为带波浪号的区间；若用户在去掉波浪号或纠错版本号，目标通常是连续整数 \(joined)",
+            ])
+        }
+        return out
     }
 }
 
@@ -404,8 +431,10 @@ enum NBAIUnifiedProtocol {
       - 空框起草回复/邮件/文案、结合剪贴板整理/翻译；
       - 沉淀个人记忆、提炼或删除场景输入习惯。
 
-    【规则 1：语音释字与拆字反推】
+    【规则 1：语音释字、拆字与 ASR 数字/波浪号误规整反推】
     - 用户用成语/组词（如「文质彬彬的兵」→「彬」）或偏旁拆字（如「王字旁的灵」→「玲」、「木子李」→「李」）解释汉字时，必须反推出唯一正确的汉字，绝不照抄 ASR 听错字！
+    - ASR 还常把口语连读的两位数（如「五六」「五一」）误转成带波浪号的 `5~6`、`5~1`（详见 `asr_tilde_digit_hints`）。当 `selected_text` 含有 `5~6` 且用户在纠错、要求去掉波浪号或说明这是版本号时，即使 `instruction` 里也被 ASR 再次听成了 `5~6`，也必须反推出目标是连续整数 `56`！
+    - **严防反向记忆**：用户正在纠正选区错误时，`proposal.memory_entry` 必须写清楚**纠错后的正确写法**（如「发版语境下，ASR 误识别的『5~6』实际是版本号『56』，应去掉波浪号」），绝不能把待纠正的原文（如 `5~6`）错记成「保持原样」！
 
     【规则 2：选区改写与沉淀记忆可并行！】
     - 当 `has_selection == true` 时：

@@ -399,6 +399,10 @@ struct NBAIContext {
                 ]
             }
         }
+        let tildeHints = Self.tildeDigitHints(target: (selectedText ?? "") + " " + inputText, instruction: instruction)
+        if !tildeHints.isEmpty {
+            obj["asr_tilde_digit_hints"] = tildeHints
+        }
         if hasInput {
             obj["input_text"] = inputText
         }
@@ -439,6 +443,29 @@ struct NBAIContext {
             return instruction
         }
         return json
+    }
+
+    private static let tildePairRegex = try! NSRegularExpression(pattern: #"(?<![0-9])([1-9])~([0-9])(?![0-9])"#)
+
+    /// 检测 ASR 将口语两位数误转成「5~6」的常见陷阱，附带提示给 AI 避免把待纠错原文写进反向记忆。
+    static func tildeDigitHints(target: String, instruction: String) -> [[String: String]] {
+        let combined = target + " " + instruction
+        let ns = combined as NSString
+        let matches = tildePairRegex.matches(in: combined, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [] }
+        var seen = Set<String>()
+        var out: [[String: String]] = []
+        for m in matches {
+            let pair = ns.substring(with: m.range)
+            guard seen.insert(pair).inserted else { continue }
+            let joined = ns.substring(with: m.range(at: 1)) + ns.substring(with: m.range(at: 2))
+            out.append([
+                "asr_text": pair,
+                "possible_intended_number": joined,
+                "note": "ASR 常把口语连读两位数误规整为带波浪号的区间；若用户在去掉波浪号或纠错版本号，目标通常是连续整数 \(joined)",
+            ])
+        }
+        return out
     }
 }
 
@@ -1302,10 +1329,12 @@ final class NBAIClient {
           - 纯数学计算（如「35 加 68 等于多少」）、固定物理单位换算（公里/米、斤/公斤、摄氏/华氏）：确定常数运算，可直接计算并填入输入框！
           - 输入框改写、润色、纠错、翻译、起草文案、提炼记忆与场景输入规则：属于核心内置能力，直接执行！
 
-        0. 【语音释字与拆字反推法则（极高优先级！）】
+        0. 【语音释字、拆字与 ASR 数字/波浪号误规整反推法则（极高优先级！）】
            - instruction 来自语音识别，用户口述某单字写法时，ASR 极易把单字听成同音/近音错字（如把「彬」听成「兵/宾」，把「玲」听成「灵/琳」，把「梓」听成「子/紫」）。
            - 当用户用**成语/组词释字**（如「文质彬彬的兵」→ 成语「文质彬彬」里对应音的字是「彬」，绝不是「兵」！）或**偏旁拆字**（如「王字旁的灵」→「玲」，「双木林」→「林」，「木子李」→「李」，「三点水的清」→「清」，「言午许」→「许」，「草头黄」→「黄」）解释汉字时：
              **必须从成语/词组/部首反推出唯一正确的汉字！绝对不能照抄 ASR 听错的同音字！**
+           - ASR 还常把口语连读的两位数（如「五六」「五一」）误转成带波浪号的 `5~6`、`5~1`（详见 `asr_tilde_digit_hints`）。当输入框含有 `5~6` 且用户在纠错、要求去掉波浪号或说明这是版本号时，即使 `instruction` 里也被 ASR 再次听成了 `5~6`，也必须反推出目标是连续整数 `56`！
+           - **严防反向记忆**：用户正在纠正错字或波浪号时，`proposal.memory_entry` 必须清晰写出**纠错后的正确写法**（如「发版语境下，ASR 误识别的『5~6』实际是版本号『56』，应去掉波浪号」），绝不能把待纠错的原文（如 `5~6`）错记成「保持原样」！
            - 写进 `memory_entry` 时，清晰标出正确字（用「」括起）和容易听错的字，并在 `hotwords` 里给出正确完整词/人名（若有），让语音识别和润色双重记住！
 
         1. 【核心原则：能改先改，改写与沉淀记忆可以并行！】

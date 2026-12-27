@@ -99,6 +99,13 @@ import Foundation
         check("明天一点见，记得带资料。", "明天见，记得带资料。", false, .strong)
         check("我们今天准备51版本的预发布。", "我们今天准备5.1版本的预发布。", false, .strong)
         check("不要改52的版本计划，放到53。", "不要改5.2的版本计划，放到5.3。", false, .strong)
+        // ASR 误将口语两位数转成带波浪号区间（如「5~6」→「56」）放行，但改错数字或改小数仍拦截。
+        check("你要是今天不发的话，就可以等明天发5~6了。", "你要是今天不发的话，就可以等明天发56了。", true, .strong)
+        check("5~6。", "56。", true, .strong)
+        check("明天发5~6了。", "明天发58了。", false, .strong)
+        check("明天发5~6了。", "明天发5.6了。", false, .strong)
+        expect(PolishFidelity.hasTildeDigitPair("5~6。"), "识别带波浪号两位数字")
+        expect(!PolishFidelity.hasTildeDigitPair("56。"), "纯两位整数不误触发波浪号检测")
         let verbatim = "请逐字记录：“请检查请检查配置”。"
         expect(Polish.prepare(verbatim, clean: .mid, hotwords: []).text == verbatim, "本机预处理保护引文")
         expect(Polish.prepare("请检查请检查配置。", clean: .mid, hotwords: []).text == "请检查配置。", "普通重说仍清理")

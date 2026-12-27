@@ -188,10 +188,14 @@ enum Polish {
         let effectiveHotwords = mergedHotwords(hotwords, dynamicTerms: context.dynamicTerms, in: raw)
         let prepared = prepare(raw, clean: clean, hotwords: effectiveHotwords)
         let text = prepared.text, pre = prepared.note
-        guard content(text).count >= minChars else { return done(text, pre + "太短，不整理") }
-        if canSkipModel(text) || canSkipNamedCommand(text, hotwords: hotwords)
-            || canSkipMixedHotwordSentence(text, hotwords: hotwords) {
-            return done(text, pre + "短句直出")
+        let memory = MemoryStore.load()
+        let needsTildeDisambiguation = PolishFidelity.hasTildeDigitPair(text) && !memory.isEmpty
+        if !needsTildeDisambiguation {
+            guard content(text).count >= minChars else { return done(text, pre + "太短，不整理") }
+            if canSkipModel(text) || canSkipNamedCommand(text, hotwords: hotwords)
+                || canSkipMixedHotwordSentence(text, hotwords: hotwords) {
+                return done(text, pre + "短句直出")
+            }
         }
         if breaker.shouldSkip() { return done(text, pre + "润色暂停中，用原文") }
         let started = Date()
@@ -205,7 +209,6 @@ enum Polish {
         let flash = s.polishProvider == .flash
         let useCustomDirect = flash && CustomLLM.hasAPIKey
         let usesGateway = s.usesGateway
-        let memory = MemoryStore.load()
         let previous = s.canReferencePreviousSentence && !flash ? previousSentence() : nil
         var req: URLRequest
         if useCustomDirect {
@@ -422,7 +425,8 @@ enum Polish {
         guard PolishFidelity.preservesQuotes(raw, out) else { return "改动了引用原话" }
         // 仅对原文能唯一重建且与输出完全吻合的更正，改用重建后的参照文本。
         let reference = clean == .off ? raw : PolishFidelity.correctedReference(raw, out) ?? raw
-        let adjusted = applyMemoryNameAllowance(raw: reference, out: out, names: memoryNames)
+        let tildeAligned = PolishFidelity.applyTildeDigitAllowance(raw: reference, out: out)
+        let adjusted = applyMemoryNameAllowance(raw: tildeAligned, out: out, names: memoryNames)
         if let why = basicProblem(raw: adjusted, out: out, clean: clean, hotwords: hotwords,
                                   preserving: preserving, original: raw) {
             return why
