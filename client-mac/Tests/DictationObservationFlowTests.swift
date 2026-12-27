@@ -347,7 +347,7 @@ private extension AppController {
         try check(F.keys == 11 && F.board.string(forType: .string) == "原板", "仅成功场景各一次，命名板已归还")
         try origin()
         let failed = item(cancelled)!
-        let menu = MenuBar(recentEntries: { [failed] }, hotkeys: { [] }, editedCount: { 0 })
+        let menu = MenuBar(recentEntries: { [failed] }, hotkeys: { [] })
         var requested = false
         menu.onRetype = { entry, valid, destination in
             guard valid?() == true, destination?.matchesCurrent() == true else { return }
@@ -355,7 +355,7 @@ private extension AppController {
             self.type(entry, from: destination, owner: UUID(), source: .menu, validating: valid)
         }
         let popup = menu.contextMenu()
-        let recoveryRow = popup.items.firstIndex { $0.accessibilityLabel()?.contains("重新输入未发送结果") == true }
+        let recoveryRow = popup.items.firstIndex { $0.accessibilityLabel()?.contains("重新输入未写入的文字") == true }
         try check(recoveryRow != nil, "菜单提供未发送原句的一键补输入")
         popup.performActionForItem(at: recoveryRow!)
         try check(until { requested && EditWatcher.focused().flatMap(EditWatcher.value) == "左不抢回右" },

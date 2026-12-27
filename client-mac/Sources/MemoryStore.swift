@@ -14,6 +14,13 @@ enum MemoryStore {
     private static var cachedModDate: Date?
     private static var cachedText = ""
 
+    static func invalidate() {
+        lock.lock()
+        cachedPath = ""
+        cachedModDate = nil
+        lock.unlock()
+    }
+
     /// 读取并清洗后的记忆正文；文件不存在或为空时返回空字符串。
     static func load(from fileURL: URL = url) -> String {
         let path = fileURL.path

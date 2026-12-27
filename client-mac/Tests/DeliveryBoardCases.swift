@@ -140,7 +140,7 @@ enum DeliveryBoardCases {
         check(content() == initial && accesses == 0, "超过旧远端读取窗口后也只能读到用户原文")
         let chosen = HistoryEntry(text: "手动取回 👩🏽‍💻\n另一行", date: Date(), seconds: 1, app: "fixture", delivery: .notSent)
         let newer = HistoryEntry(text: "另一条新句", date: Date(), seconds: 1, app: "fixture", delivery: .confirmed)
-        let menu = MenuBar(recentEntries: { [newer, chosen] }, hotkeys: { [] }, editedCount: { 0 },
+        let menu = MenuBar(recentEntries: { [newer, chosen] }, hotkeys: { [] },
                            retypeAction: RetypeAction(observe: { _ in nil }), captureDestination: { nil })
         menu.preferredRecovery = chosen.id
         menu.menuNeedsUpdate(menu.menu)

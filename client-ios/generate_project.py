@@ -10,11 +10,11 @@ os.makedirs(PROJ_DIR, exist_ok=True)
 # iOS AppIcon 使用专版 1024x1024 满画幅图标（避免 macOS 图标自带留白造成框套框）
 dst_icon = os.path.join(ROOT, "App", "Assets.xcassets", "AppIcon.appiconset", "AppIcon.png")
 if not os.path.exists(dst_icon):
-    src_icon = os.path.abspath(os.path.join(ROOT, "..", "design", "readme", "app-icon.png"))
-    if os.path.exists(src_icon):
-        os.makedirs(os.path.dirname(dst_icon), exist_ok=True)
-        shutil.copy2(src_icon, dst_icon)
-        os.system(f'sips -z 1024 1024 "{dst_icon}" >/dev/null 2>&1')
+    src_icon = os.path.abspath(os.path.join(ROOT, "..", "design", "app-icon", "NB-Wave-iOS.png"))
+    if not os.path.isfile(src_icon):
+        raise FileNotFoundError(f"缺少 iOS 图标 {dst_icon}，也找不到原稿 {src_icon}")
+    os.makedirs(os.path.dirname(dst_icon), exist_ok=True)
+    shutil.copy2(src_icon, dst_icon)
 
 TEAM_ID = "Y4SL9Z98Q9"
 APP_BUNDLE_ID = "io.clawling.nbime"
@@ -42,7 +42,9 @@ core_group_children = []
 core_app_sources = []
 core_kb_sources = []
 
-for idx, name in enumerate(DESKTOP_CORE_FILES, start=1):
+# 对话涉及本机历史与 SwiftUI，只编进主应用，不引入键盘扩展。
+CHAT_FILES = ["NBChatTypes.swift", "NBChatStore.swift", "NBChatProtocol.swift", "NBChatModel.swift", "NBChatView.swift"]
+for idx, name in enumerate(DESKTOP_CORE_FILES + CHAT_FILES, start=1):
     fid = f"F003{idx:04d}0000000000000001"
     bid_app = f"B003{idx:04d}0000000000000001"
     bid_kb = f"B004{idx:04d}0000000000000001"
@@ -52,12 +54,13 @@ for idx, name in enumerate(DESKTOP_CORE_FILES, start=1):
     core_app_build_files.append(
         f'\t\t{bid_app} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */; }};'
     )
-    core_kb_build_files.append(
-        f'\t\t{bid_kb} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */; }};'
-    )
     core_group_children.append(f'\t\t\t\t{fid} /* {name} */,')
     core_app_sources.append(f'\t\t\t\t{bid_app} /* {name} in Sources */,')
-    core_kb_sources.append(f'\t\t\t\t{bid_kb} /* {name} in Sources */,')
+    if name not in CHAT_FILES:
+        core_kb_build_files.append(
+            f'\t\t{bid_kb} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */; }};'
+        )
+        core_kb_sources.append(f'\t\t\t\t{bid_kb} /* {name} in Sources */,')
 
 PBXPROJ = f"""// !$*UTF8*$!
 {{
@@ -81,7 +84,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 		A10000000000000000000008 = {{isa = PBXBuildFile; fileRef = A30000000000000000000003; }};
 		A1000000000000000000000C = {{isa = PBXBuildFile; fileRef = A30000000000000000000005; }};
 		B00100010000000000000001 /* NBIMEApp.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100010000000000000001 /* NBIMEApp.swift */; }};
-		B00100950000000000000001 /* NBHabitStrategyView.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100950000000000000001 /* NBHabitStrategyView.swift */; }};
+		B00100950000000000000001 /* NBProfileSyncView.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100950000000000000001 /* NBProfileSyncView.swift */; }};
 		B00100020000000000000001 /* NBConfig.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100020000000000000001 /* NBConfig.swift */; }};
 		B00100030000000000000001 /* NBTextPipeline.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100030000000000000001 /* NBTextPipeline.swift */; }};
 		B00100040000000000000001 /* NBASRClient.swift in Sources */ = {{isa = PBXBuildFile; fileRef = F00100040000000000000001 /* NBASRClient.swift */; }};
@@ -147,7 +150,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 		P00200010000000000000001 /* NBIMEKeyboard.appex */ = {{isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NBIMEKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; }};
 
 		F00100010000000000000001 /* NBIMEApp.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/NBIMEApp.swift; sourceTree = "<group>"; }};
-		F00100950000000000000001 /* NBHabitStrategyView.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/NBHabitStrategyView.swift; sourceTree = "<group>"; }};
+		F00100950000000000000001 /* NBProfileSyncView.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/NBProfileSyncView.swift; sourceTree = "<group>"; }};
 		F00100020000000000000001 /* NBConfig.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBConfig.swift; sourceTree = "<group>"; }};
 		F00100030000000000000001 /* NBTextPipeline.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBTextPipeline.swift; sourceTree = "<group>"; }};
 		F00100040000000000000001 /* NBASRClient.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/NBASRClient.swift; sourceTree = "<group>"; }};
@@ -220,7 +223,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 			isa = PBXGroup;
 			children = (
 				F00100010000000000000001 /* NBIMEApp.swift */,
-				F00100950000000000000001 /* NBHabitStrategyView.swift */,
+				F00100950000000000000001 /* NBProfileSyncView.swift */,
 				F00100060000000000000001 /* Assets.xcassets */,
 				F00100070000000000000001 /* App/Info.plist */,
 				F00100080000000000000001 /* App/NBIME.entitlements */,
@@ -390,7 +393,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 				A10000000000000000000007,
 				A1000000000000000000000B,
 				B00100010000000000000001 /* NBIMEApp.swift in Sources */,
-				B00100950000000000000001 /* NBHabitStrategyView.swift in Sources */,
+				B00100950000000000000001 /* NBProfileSyncView.swift in Sources */,
 				B00100020000000000000001 /* NBConfig.swift in Sources */,
 				B00100030000000000000001 /* NBTextPipeline.swift in Sources */,
 				B00100040000000000000001 /* NBASRClient.swift in Sources */,

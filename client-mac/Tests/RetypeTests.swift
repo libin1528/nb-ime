@@ -33,8 +33,7 @@ import Cocoa
         _ = NSApplication.shared
         do {
             var scans = 0
-            let bar = MenuBar(recentEntries: { [] }, hotkeys: { [61] },
-                              tuningHint: { scans += 1; return nil }, captureDestination: { nil })
+            let bar = MenuBar(recentEntries: { scans += 1; return [] }, hotkeys: { [61] }, captureDestination: { nil })
             bar.menuNeedsUpdate(bar.menu)
             bar.menuWillOpen(bar.menu)
             bar.menuDidClose(bar.menu)
@@ -42,9 +41,9 @@ import Cocoa
             bar.update(.init(status: .ready, recording: true))
             bar.update(.init(status: .ready, thinking: true))
             bar.update(.init(status: .ready))
-            check(before > 0 && scans == before, "菜单关闭后收音、识别和投递不重新扫描改字")
+            check(before > 0 && scans == before, "菜单关闭后收音、识别和投递不重新扫描记录")
             bar.menuNeedsUpdate(bar.menu)
-            check(scans > before, "下次打开菜单刷新改字建议")
+            check(scans > before, "下次打开菜单刷新最近记录")
         }
         let original = frame(), captured = RetypeFocus.capture(original)!
         check(RetypeFocus.capture(nil) == nil, "读不到上下文不猜")
@@ -76,19 +75,38 @@ import Cocoa
         }
         do {
             let waiting = HistoryEntry(text: "排队的原句", date: Date(), seconds: 0, app: "fixture", delivery: .waiting)
-            let menu = MenuBar(recentEntries: { [waiting] }, hotkeys: { [] }, editedCount: { 0 },
+            let menu = MenuBar(recentEntries: { [waiting] }, hotkeys: { [] },
                                retypeAction: RetypeAction(observe: { _ in nil }), captureDestination: { nil })
             menu.menuNeedsUpdate(menu.menu)
             let row = menu.menu.items.first { $0.toolTip == waiting.text }
-            let recent = menu.menu.item(withTitle: "最近识别")?.submenu?.items.first
+            let recent = menu.menu.item(withTitle: "最近记录")?.submenu?.items.first
+            check(menu.menu.item(withTitle: "纠正上一句…")?.isEnabled == false, "等待输入时不可提前引用")
             check(row?.isEnabled == false && recent?.isEnabled == false && row?.accessibilityLabel()?.contains("等待输入") == true,
                   "等待输入时两个菜单入口均禁止提前取回，读屏说明原因")
+        }
+        do {
+            let recent = HistoryEntry(text: "新的一句", date: Date(), seconds: 1, app: "fixture", delivery: .confirmed)
+            let failed = HistoryEntry(text: "早先未写入", date: Date(), seconds: 1, app: "fixture", delivery: .notSent)
+            let bar = MenuBar(recentEntries: { [recent, failed] }, captureDestination: { nil })
+            var quoted: UUID?
+            var history = 0
+            bar.onCorrect = { quoted = $0.id }
+            bar.onHistory = { history += 1 }
+            bar.update(.init(status: .paused))
+            let menu = bar.contextMenu()
+            check(menu.item(withTitle: "恢复语音输入") != nil && menu.item(withTitle: "打开 AI") != nil, "暂停时可恢复语音、打开 AI")
+            check(menu.item(withTitle: "与 Agent 更新记忆…") == nil, "主菜单不直接复制外部调优提示词")
+            if let item = menu.item(withTitle: "纠正上一句…") { menu.performActionForItem(at: menu.index(of: item)) }
+            check(quoted == recent.id, "纠正引用上一句，而非之前未写入的句子")
+            if let sub = menu.item(withTitle: "最近记录")?.submenu,
+               let item = sub.item(withTitle: "查看全部记录") { sub.performActionForItem(at: sub.index(of: item)) }
+            check(history == 1, "从最近记录打开全部记录")
         }
         for status in [HistoryDelivery.legacy, .notSent, .pending, .unconfirmed, .confirmed] {
             let h = Harness()
             let entry = HistoryEntry(text: "菜单取回 🧪\n尾行", date: Date(), seconds: 0, app: "fixture", delivery: status)
             var copied: [String] = [], retried = 0
-            let menu = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, editedCount: { 0 },
+            let menu = MenuBar(recentEntries: { [entry] }, hotkeys: { [] },
                                retypeAction: h.action, captureDestination: { nil }, copy: { copied.append($0) })
             menu.onRetype = { _, _, _ in retried += 1 }
             menu.menuNeedsUpdate(menu.menu); menu.menuWillOpen(menu.menu)
@@ -111,7 +129,7 @@ import Cocoa
             for state in [HistoryDelivery.confirmed, .unconfirmed, .pending] {
                 var copied: [String] = [], attempts: [PasteTarget] = []
                 let entry = HistoryEntry(text: "原生菜单测试", date: Date(), seconds: 0, app: "fixture", delivery: state)
-                let menu = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, editedCount: { 0 }, retypeAction: h.action,
+                let menu = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, retypeAction: h.action,
                                    captureDestination: { destination }, copy: { copied.append($0) })
                 menu.onRetype = { retried, _, focus in
                     if retried.id == entry.id, let focus { attempts.append(focus.target) }
@@ -135,7 +153,7 @@ import Cocoa
             let other = HistoryEntry(text: "迟到的另一次失败", date: Date(), seconds: 0, app: "fixture", delivery: .notSent)
             let recent = (0..<6).map { HistoryEntry(text: "后续句子 \($0)", date: Date(), seconds: 0, app: "fixture") }
             var copied: [String] = []
-            let menu = MenuBar(recentEntries: { recent + [other, failed] }, hotkeys: { [] }, editedCount: { 0 },
+            let menu = MenuBar(recentEntries: { recent + [other, failed] }, hotkeys: { [] },
                                retypeAction: h.action, captureDestination: { nil }, copy: { copied.append($0) })
             menu.preferredRecovery = failed.id
             menu.menuNeedsUpdate(menu.menu)
@@ -156,7 +174,7 @@ import Cocoa
             }, replaceSelection: { _ in })
             var captures = 0, navigations = 0
             var writes: [String] = [], copies: [String] = []
-            let menu = MenuBar(recentEntries: { entries }, editedCount: { 0 }, retypeAction: h.action,
+            let menu = MenuBar(recentEntries: { entries }, retypeAction: h.action,
                                captureDestination: {
                 captures += 1
                 return PasteFocus(target: target, element: nil, remote: nil, native: native)

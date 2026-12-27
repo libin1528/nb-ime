@@ -76,19 +76,6 @@ enum NBTheme {
 
     static let mint = Color(red: 0.13, green: 0.77, blue: 0.37)
     static let amber = Color(red: 0.96, green: 0.62, blue: 0.04)
-
-    /// 极细 Antigravity 光学流光色带（克制点缀，绝不污染正文可读性）
-    static let antigravityRibbon = LinearGradient(
-        colors: [
-            Color(red: 0.26, green: 0.57, blue: 1.0),
-            Color(red: 0.24, green: 0.76, blue: 0.96),
-            Color(red: 0.23, green: 0.79, blue: 0.48),
-            Color(red: 1.0, green: 0.81, blue: 0.16),
-            Color(red: 1.0, green: 0.34, blue: 0.23)
-        ],
-        startPoint: .leading,
-        endPoint: .trailing
-    )
 }
 
 struct NBCard<Content: View>: View {
@@ -109,54 +96,6 @@ struct NBCard<Content: View>: View {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(NBTheme.hairline, lineWidth: 0.5)
             )
-    }
-}
-
-/// 极弱岩石盲压刻印品牌徽标（与桌面/App 图标几何基因一致：对称声波 + 中央 I-Beam 光标，无黑底不突兀）
-private struct NBBrandMark: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let dark = colorScheme == .dark
-        let topShadow = dark ? Color.black.opacity(0.65) : Color.black.opacity(0.16)
-        let bottomHighlight = dark ? Color.white.opacity(0.11) : Color.white.opacity(0.88)
-        let glyphFill = dark ? Color.white.opacity(0.22) : Color.black.opacity(0.20)
-
-        ZStack {
-            // 1. 下方微弱受光反边（模拟光照从顶部打在岩石凹刻底缘）
-            glyphShape
-                .foregroundStyle(bottomHighlight)
-                .offset(y: 0.75)
-
-            // 2. 上方极细内暗影（模拟雕刻凹槽上沿阴影）
-            glyphShape
-                .foregroundStyle(topShadow)
-                .offset(y: -0.5)
-
-            // 3. 刻印主体（低对比度融入画布，克制不抢戏）
-            glyphShape
-                .foregroundStyle(glyphFill)
-        }
-        .frame(width: 34, height: 26)
-        .accessibilityLabel("NB 输入法")
-    }
-
-    /// 与 App 图标一致的几何构图：两侧渐进声波 + 中央经典 I-Beam 光标
-    private var glyphShape: some View {
-        HStack(alignment: .center, spacing: 3.2) {
-            Capsule().frame(width: 2.4, height: 7)
-            Capsule().frame(width: 2.4, height: 13.5)
-
-            // 中央经典 I-Beam 光标（上下极细短横衬线 + 竖杆）
-            VStack(spacing: 0) {
-                Capsule().frame(width: 7.2, height: 1.8)
-                Rectangle().frame(width: 2.4, height: 15.4)
-                Capsule().frame(width: 7.2, height: 1.8)
-            }
-
-            Capsule().frame(width: 2.4, height: 13.5)
-            Capsule().frame(width: 2.4, height: 7)
-        }
     }
 }
 
@@ -181,33 +120,6 @@ struct NBSectionHeader: View {
     }
 }
 
-private struct NBFlowLayout: Layout {
-    var spacing: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxW = proposal.width ?? .infinity
-        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
-        for v in subviews {
-            let s = v.sizeThatFits(.unspecified)
-            if x + s.width > maxW && x > 0 { x = 0; y += rowH + spacing; rowH = 0 }
-            x += s.width + spacing
-            rowH = max(rowH, s.height)
-        }
-        return CGSize(width: maxW, height: y + rowH)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
-        for v in subviews {
-            let s = v.sizeThatFits(.unspecified)
-            if x + s.width > bounds.maxX && x > bounds.minX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
-            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
-            x += s.width + spacing
-            rowH = max(rowH, s.height)
-        }
-    }
-}
-
 // MARK: - 主状态管理
 
 @MainActor
@@ -215,79 +127,95 @@ final class NBAppModel: ObservableObject {
     @Published var config: NBConfig = NBConfig.load() {
         didSet { config.save() }
     }
-    @Published var hotwordsText: String = NBHotwordsStore.loadRaw()
-    @Published var memoryText: String = NBMemoryStore.loadRaw()
-    @Published var sceneRules: [NBSceneRule] = NBSceneRuleStore.load()
-    @Published var missingToolLogs: [NBMissingToolLogItem] = NBMissingToolLogStore.load()
-    @Published var openMissingToolsDeepLink: Bool = false
-    @Published var aiAPIKey: String = NBAISecretStore.loadAPIKey()
-    @Published var aiTestOK: Bool? = nil
-    @Published var aiTestDetail: String = ""
-    @Published var isTestingAI: Bool = false
-    @Published var openAISettingsDeepLink: Bool = false
-    @Published var history: [NBHistoryItem] = NBHistoryStore.load()
-    @Published var suggestions: [NBMemorySuggestion] = []
-
-    @Published var micGranted: Bool = false
-    @Published var keyboardEnabled: Bool = false
-    @Published var asrConnected: Bool = false
+    @Published fileprivate var selectedTab: NBRootTab = .ai
+    @Published var settingsPath: [NBSettingsPage] = []
+    @Published var historyPath: [UUID] = []
+    @Published var missingToolLogs = NBMissingToolLogStore.load()
+    @Published var history = NBHistoryStore.load()
+    @Published var saveError: String?
+    @Published var aiTestOK: Bool?
+    @Published var aiTestDetail = ""
+    @Published var isTestingAI = false
+    @Published var micPermission = AVAudioApplication.shared.recordPermission
+    @Published var keyboardEnabled = false
+    @Published var asrConnected = false
     @Published var asrLatencyMs: Int?
     @Published var polishOK: Bool?
-    @Published var isProbing: Bool = false
-    @Published var isSyncing: Bool = false
-    @Published var syncToast: String = ""
-    @Published var sandboxText: String = ""
+    @Published var isProbing = false
+    @Published var lastSync: NBProfileChange?
+    weak var chat: NBChatModel?
+
+    var warning: String? {
+        if !keyboardEnabled { return "设置 NB 键盘与听写权限" }
+        if micPermission != .granted { return "麦克风未授权，仍可打字" }
+        if !isProbing && !asrConnected { return "听写连接中断，检查服务" }
+        if !isProbing && polishOK == false { return "润色服务未连接" }
+        return nil
+    }
+
+    var status: String {
+        if !keyboardEnabled { return "待启用" }
+        if micPermission != .granted { return "待授权" }
+        if isProbing { return "检测中" }
+        return asrConnected && polishOK == true ? "已连接" : "连接异常"
+    }
+
+    var serviceName: String {
+        if config.usesGateway { return "语音 V2" }
+        return config.usesSSH ? "加密远程" : "局域网直连"
+    }
+
+    func openSettings(_ page: NBSettingsPage? = nil) {
+        settingsPath = page.map { [$0] } ?? []
+        selectedTab = .settings
+    }
 
     private let probeASR = NBASRClient()
+    private(set) var pendingProbe = false
     private var probeGeneration: Int = 0
     private var probeReleaseWork: DispatchWorkItem?
     private var alternateOK: Bool?
     private var probeStart: TimeInterval = 0
     private var openMs = -1
 
-    var allReady: Bool {
-        micGranted && keyboardEnabled && asrConnected && (polishOK == true)
-    }
-
     init() {
         refreshLocalState()
     }
 
     func refreshLocalState() {
-        micGranted = AVAudioApplication.shared.recordPermission == .granted
+        micPermission = AVAudioApplication.shared.recordPermission
         let modes = UserDefaults.standard.object(forKey: "AppleKeyboards") as? [String] ?? []
         keyboardEnabled = modes.contains { $0.contains("io.clawling.nbime.keyboard") }
         history = NBHistoryStore.load()
-        hotwordsText = NBHotwordsStore.loadRaw()
-        memoryText = NBMemoryStore.loadRaw()
-        sceneRules = NBSceneRuleStore.load()
         missingToolLogs = NBMissingToolLogStore.load()
-        aiAPIKey = NBAISecretStore.loadAPIKey()
-        config = NBConfig.load()
-        refreshSuggestions()
+        let saved = NBConfig.load()
+        if config != saved { config = saved }
     }
 
-    func refreshSuggestions() {
-        suggestions = NBLearningStore.pendingSuggestions(memoryText: memoryText, hotwordsText: hotwordsText)
-    }
-
-    func acceptSuggestion(_ suggestion: NBMemorySuggestion) {
+    func acceptSuggestion(_ suggestion: NBMemorySuggestion) -> Bool {
+        // 键盘扩展也会写入记忆。仅采纳仍然有效的建议，避免用页面快照覆盖新内容。
+        let current = NBMemoryStore.loadRaw()
+        let pending = NBLearningStore.pendingSuggestions(memoryText: current, hotwordsText: NBHotwordsStore.loadRaw())
+        guard pending.contains(where: { $0.key == suggestion.key }) else {
+            saveError = "这条建议已更新，请重新查看。"
+            return false
+        }
         let entry = "- 常用写法：将「\(suggestion.wrong)」写为「\(suggestion.right)」"
-        if !memoryText.contains(entry) {
-            memoryText = memoryText.isEmpty || memoryText.hasSuffix("\n")
-                ? memoryText + entry + "\n"
-                : memoryText + "\n" + entry + "\n"
-            saveMemory()
+        let updated = current + (current.isEmpty || current.hasSuffix("\n") ? "" : "\n") + entry + "\n"
+        guard NBMemoryStore.sanitize(updated, maxChars: .max).count <= NBMemoryStore.maxChars else {
+            saveError = "记忆空间不足，请先在 AI 中整理已有记忆。"
+            return false
+        }
+        do {
+            try NBChatStore.commit(.init(before: .memory(current), after: .memory(updated),
+                                         result: "", status: "", undoResult: ""))
+        } catch {
+            saveError = error.localizedDescription
+            return false
         }
         NBLearningStore.ignoreSuggestion(key: suggestion.key)
-        refreshSuggestions()
         pushFeedbackToMac(extraMemoryLines: [entry])
-        showToast("已加入个人记忆")
-    }
-
-    func ignoreSuggestion(_ suggestion: NBMemorySuggestion) {
-        NBLearningStore.ignoreSuggestion(key: suggestion.key)
-        refreshSuggestions()
+        return true
     }
 
     func pushFeedbackToMac(extraMemoryLines: [String] = []) {
@@ -302,7 +230,7 @@ final class NBAppModel: ObservableObject {
 
     func requestMicPermission() {
         AVAudioApplication.requestRecordPermission { [weak self] granted in
-            Task { @MainActor in self?.micGranted = granted }
+            Task { @MainActor in self?.micPermission = granted ? .granted : .denied }
         }
     }
 
@@ -314,6 +242,7 @@ final class NBAppModel: ObservableObject {
 
     /// 退到后台或无需继续探测时，立即断开主 App 的探活连接和 SSH 隧道，避免后台耗电。
     func stopProbing() {
+        pendingProbe = false
         probeGeneration += 1
         probeReleaseWork?.cancel()
         probeReleaseWork = nil
@@ -326,6 +255,11 @@ final class NBAppModel: ObservableObject {
         probeReleaseWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.probeGeneration == gen else { return }
+            // stop() 也会关闭供 AI 使用的 SSH 隧道。对话或模型检测尚未完成时保留连接。
+            if self.chat?.busy == true || self.isTestingAI {
+                self.scheduleProbeRelease(for: gen, after: 2)
+                return
+            }
             self.probeReleaseWork = nil
             self.probeASR.stop()
             if self.config.usesSSH { NBRemote.shared.reset() }
@@ -344,6 +278,11 @@ final class NBAppModel: ObservableObject {
     }
 
     func probeServices() {
+        if chat?.busy == true || isTestingAI {
+            pendingProbe = true
+            return
+        }
+        pendingProbe = false
         probeGeneration += 1
         let gen = probeGeneration
         let key = config.connectionKey
@@ -397,7 +336,7 @@ final class NBAppModel: ObservableObject {
         probeStart = ProcessInfo.processInfo.systemUptime
         openMs = -1
         probeASR.connect(config)
-        // 最长保留 15 秒兜底释放，防止慢网或无响应时长期占用 SSH 隧道
+        // 15 秒后释放探活连接，正在共用的隧道延至 AI 请求结束。
         scheduleProbeRelease(for: gen, after: 15.0)
     }
 
@@ -413,7 +352,7 @@ final class NBAppModel: ObservableObject {
         ]
         if config.independentProfile == true {
             status["independent"] = true
-            status["emptyLexicon"] = hotwordsText.isEmpty && memoryText.isEmpty
+            status["emptyLexicon"] = NBHotwordsStore.loadRaw().isEmpty && NBMemoryStore.loadRaw().isEmpty
         }
         if ProcessInfo.processInfo.arguments.contains("--nb-timing") {
             let proxy = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any]
@@ -434,69 +373,22 @@ final class NBAppModel: ObservableObject {
         try? JSONSerialization.data(withJSONObject: status).write(to: url, options: .atomic)
     }
 
-    func syncFromMac(silent: Bool = false) {
-        guard config.independentProfile != true else {
-            if !silent { showToast("此设备使用独立词库和记忆") }
-            return
-        }
-        guard !config.encryptedRemote else {
-            if !silent { showToast("请在可信局域网切换到直连后同步 Mac") }
-            return
-        }
-        guard !isSyncing else { return }
-        isSyncing = true
-        let oldKey = config.connectionKey
-        NBProfileSync.pullFromMac(config: config) { [weak self] result in
-            guard let self else { return }
-            self.isSyncing = false
-            switch result {
-            case .success(let res):
-                self.config = res.updatedConfig
-                if !res.hotwords.isEmpty { self.hotwordsText = res.hotwords }
-                if !res.memory.isEmpty { self.memoryText = res.memory }
-                if !silent {
-                    let count = NBMemoryStore.sanitize(self.memoryText).count
-                    self.showToast("已同步个人记忆（\(count) 字）")
-                }
-                if self.config.connectionKey != oldKey { self.probeServices() }
-            case .failure(let err):
-                if !silent { self.showToast("同步失败：\(err.localizedDescription)") }
-            }
-        }
-    }
-
-    private func showToast(_ msg: String) {
-        syncToast = msg
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak self] in
-            if self?.syncToast == msg { self?.syncToast = "" }
-        }
-    }
-
-    func saveHotwords() { NBHotwordsStore.saveRaw(hotwordsText) }
-
-    func addHotwordLine(_ line: String) {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        hotwordsText = hotwordsText.isEmpty || hotwordsText.hasSuffix("\n")
-            ? hotwordsText + trimmed + "\n"
-            : hotwordsText + "\n" + trimmed + "\n"
-        saveHotwords()
-    }
-
-    func saveMemory() { NBMemoryStore.saveRaw(memoryText) }
-
-    func saveAIAPIKey() {
-        NBAISecretStore.saveAPIKey(aiAPIKey)
-    }
-
     func testAIConnection() {
-        saveAIAPIKey()
         isTestingAI = true
         aiTestOK = nil
         aiTestDetail = "正在检测…"
+        let requestConfig = config
         NBAIClient.shared.testConnection(config: config) { [weak self] ok, detail, ms in
             guard let self else { return }
             self.isTestingAI = false
+            if self.pendingProbe { self.probeServices() }
+            guard requestConfig.activeAIProviderMode == self.config.activeAIProviderMode,
+                  requestConfig.activeAIBaseURL == self.config.activeAIBaseURL,
+                  requestConfig.activeAIModel == self.config.activeAIModel,
+                  requestConfig.connectionKey == self.config.connectionKey else {
+                self.aiTestDetail = ""
+                return
+            }
             self.aiTestOK = ok
             if let ms {
                 self.aiTestDetail = "\(detail) · \(ms)ms"
@@ -506,671 +398,325 @@ final class NBAppModel: ObservableObject {
         }
     }
 
-    func saveSceneRule(_ rule: NBSceneRule) {
-        if sceneRules.contains(where: { $0.id == rule.id }) {
-            NBSceneRuleStore.update(rule)
-        } else {
-            var next = NBSceneRuleStore.load()
-            next.insert(rule, at: 0)
-            NBSceneRuleStore.save(next)
-        }
-        sceneRules = NBSceneRuleStore.load()
-    }
-
-    func toggleSceneRule(_ rule: NBSceneRule) {
-        var updated = rule
-        updated.enabled.toggle()
-        NBSceneRuleStore.update(updated)
-        sceneRules = NBSceneRuleStore.load()
-    }
-
-    func deleteSceneRule(id: UUID) {
-        NBSceneRuleStore.delete(id: id)
-        sceneRules = NBSceneRuleStore.load()
-    }
-
     func clearMissingToolLogs() {
         NBMissingToolLogStore.clear()
-        missingToolLogs = []
+        missingToolLogs = NBMissingToolLogStore.load()
+        if !missingToolLogs.isEmpty { saveError = "未能清空 AI 未处理日志。" }
     }
 
     func clearHistory() {
         NBHistoryStore.clear()
-        history = []
+        history = NBHistoryStore.load()
+        if !history.isEmpty { saveError = "未能清空听写记录。" }
     }
 }
 
-// MARK: - 根视图
+// MARK: - AI、记录与设置
 
-private enum NBRootTab: Hashable {
-    case workspace
-    case memory
-    case settings
+private enum NBRootTab: Hashable { case ai, history, settings }
+
+enum NBSettingsPage: Hashable {
+    case appearance, typing, gestures, polish, ai, privacy, tools, connection, server, sync
 }
 
 struct NBRootView: View {
     @StateObject private var model = NBAppModel()
+    @StateObject private var chat = NBChatModel()
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedTab: NBRootTab = .workspace
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            WorkspaceTab(model: model)
-                .tag(NBRootTab.workspace)
-                .tabItem { Label("首页", systemImage: "waveform") }
+        TabView(selection: $model.selectedTab) {
+            NBChatView(model: chat)
+                .tag(NBRootTab.ai)
+                .tabItem { Label("AI", systemImage: "sparkles") }
 
-            MemoryTab(model: model)
-                .tag(NBRootTab.memory)
-                .tabItem { Label("记忆", systemImage: "sparkles.rectangle.stack") }
+            NBHistoryTab(model: model, chat: chat)
+                .tag(NBRootTab.history)
+                .tabItem { Label("记录", systemImage: "clock") }
 
-            SettingsTab(model: model)
+            SettingsTab(model: model, chat: chat)
                 .tag(NBRootTab.settings)
-                .tabItem { Label("设置", systemImage: "slider.horizontal.3") }
+                .tabItem { Label("设置", systemImage: "gearshape") }
         }
         .tint(NBTheme.primaryInk)
         .onOpenURL { url in
             guard url.scheme?.lowercased() == "nbime" else { return }
-            let target = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
-            switch target {
-            case "missing-tools":
-                selectedTab = .workspace
-                model.openMissingToolsDeepLink = true
-            case "ai-settings", "ai":
-                selectedTab = .settings
-                model.openAISettingsDeepLink = true
-            case "settings", "config":
-                selectedTab = .settings
-            case "memory", "hotwords":
-                selectedTab = .memory
-            default:
-                selectedTab = .workspace
+            let target = url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            switch target.lowercased() {
+            case "missing-tools": model.openSettings(.tools)
+            case "ai-settings": model.openSettings(.ai)
+            case "settings", "config": model.openSettings()
+            case "memory", "hotwords": model.selectedTab = .ai; chat.showMemory()
+            default: model.selectedTab = .ai; chat.showConversation()
             }
         }
         .onAppear {
+            let model = self.model
+            let chat = self.chat
+            model.chat = chat
+            chat.onRoute = { [weak model] route in
+                guard let model else { return }
+                switch route {
+                case .history: model.historyPath = []; model.selectedTab = .history
+                case .settings: model.openSettings()
+                case .tools: model.openSettings(.tools)
+                case .appearance: model.openSettings(.appearance)
+                case .connection: model.openSettings(.connection)
+                }
+            }
+            chat.onChange = { [weak model] in model?.refreshLocalState() }
+            chat.onAcceptSuggestion = { [weak model, weak chat] suggestion in
+                let saved = model?.acceptSuggestion(suggestion) ?? false
+                chat?.refresh()
+                return saved
+            }
+            chat.onIgnoreSuggestion = { [weak chat] suggestion in
+                NBLearningStore.ignoreSuggestion(key: suggestion.key)
+                chat?.refresh()
+            }
             model.refreshLocalState()
             if ProcessInfo.processInfo.arguments.contains("--rose-dragon") {
                 model.config.keyboardSkin = .jellyDragon
             }
             model.probeServices()
             model.pushFeedbackToMac()
-            model.syncFromMac(silent: true)
+            chat.refresh()
+            chat.warning = model.warning
+        }
+        .onChange(of: model.warning) { _, warning in chat.warning = warning }
+        .onChange(of: chat.busy) { _, busy in
+            if !busy && model.pendingProbe && scenePhase == .active { model.probeServices() }
+        }
+        .onChange(of: model.selectedTab) { _, tab in
+            switch tab {
+            case .ai: chat.refresh()
+            case .history: model.history = NBHistoryStore.load()
+            case .settings: model.refreshLocalState()
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.refreshLocalState()
                 model.pushFeedbackToMac()
-                if !model.isProbing && (!model.asrConnected || model.polishOK != true) { model.probeServices() }
+                chat.refresh()
+                if model.pendingProbe || (!model.isProbing && (!model.asrConnected || model.polishOK != true)) {
+                    model.probeServices()
+                }
             } else if phase == .background {
                 model.stopProbing()
             }
         }
+        .alert("未能保存", isPresented: Binding(
+            get: { model.saveError != nil },
+            set: { if !$0 { model.saveError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: { Text(model.saveError ?? "") }
     }
 }
 
-// MARK: - 1. 首页（情绪价值输入看板 + 主角级试用输入舞台 + 二级听写日志）
+// MARK: - 听写记录
 
-private struct WorkspaceTab: View {
+private struct NBHistoryTab: View {
     @ObservedObject var model: NBAppModel
-    @State private var showDiagnostics = false
-    @State private var copiedSandbox = false
-    @FocusState private var sandboxFocused: Bool
+    let chat: NBChatModel
+    @State private var confirmClear = false
+    @State private var copied: UUID?
+    @State private var expanded = false
 
-    private var stats: (todayChars: Int, totalChars: Int, avgTotalMs: Int?) {
-        NBHistoryStore.stats(from: model.history)
-    }
-
-    private func formatMs(_ ms: Int?) -> String {
-        guard let ms else { return "--" }
-        return "\(ms)ms"
-    }
-
-    /// 估算相对手机手打（~45 字/分钟）节省的输入时间，给用户直观的情绪价值
-    private func savedTimeText(chars: Int) -> String {
-        guard chars > 0 else { return "0 分钟" }
-        let minutes = Double(chars) / 45.0 * 0.72
-        if minutes < 1.0 {
-            let secs = max(3, Int((minutes * 60).rounded()))
-            return "\(secs) 秒"
-        }
-        if minutes < 60 {
-            return String(format: "%.1f 分钟", minutes)
-        }
-        return String(format: "%.1f 小时", minutes / 60.0)
-    }
-
-    private var emotionalSubtitle: String {
-        if stats.todayChars > 0 {
-            let saved = savedTimeText(chars: stats.todayChars)
-            if let ms = stats.avgTotalMs, ms > 0 {
-                return "今天已省下约 \(saved) · 平均 \(ms)ms 上屏"
-            }
-            return "今天已为你省下约 \(saved)"
-        }
-        if stats.totalChars > 0 {
-            return "累计已说 \(stats.totalChars) 字 · 随时开口记录灵感"
-        }
-        return "随时开口，让思绪先于指尖落地"
-    }
-
-    private struct DayPoint: Identifiable {
-        let id: Int
-        let label: String
-        let chars: Int
-        let isToday: Bool
-    }
-
-    private var last7Days: [DayPoint] {
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        let weekdaySymbols = ["日", "一", "二", "三", "四", "五", "六"]
-        return (0..<7).map { offset in
-            let delta = offset - 6
-            let day = cal.date(byAdding: .day, value: delta, to: today) ?? today
-            let nextDay = cal.date(byAdding: .day, value: 1, to: day) ?? day
-            let chars = model.history
-                .filter { $0.date >= day && $0.date < nextDay }
-                .reduce(0) { $0 + $1.charCount }
-            let wd = cal.component(.weekday, from: day)
-            let label = delta == 0 ? "今" : weekdaySymbols[(wd - 1) % 7]
-            return DayPoint(id: offset, label: label, chars: chars, isToday: delta == 0)
-        }
+    private var days: [Date: [NBHistoryItem]] {
+        Dictionary(grouping: model.history) { Calendar.current.startOfDay(for: $0.date) }
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { scrollProxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    // 1. 极简顶部栏：纯图形精工 Logo + 右侧状态与同步
-                    HStack(alignment: .center, spacing: 10) {
-                        NBBrandMark()
-                        Spacer()
-
-                        Button {
-                            showDiagnostics = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(model.asrConnected && model.polishOK == true ? NBTheme.mint : NBTheme.amber)
-                                    .frame(width: 7, height: 7)
-                                Text(statusLabel)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(NBTheme.primaryInk)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(height: 32)
-                            .background(Capsule().fill(NBTheme.surface))
-                            .overlay(Capsule().strokeBorder(NBTheme.hairline, lineWidth: 0.5))
-                        }
-
-                        Button {
-                            model.syncFromMac(silent: false)
-                        } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(NBTheme.primaryInk)
-                                .frame(width: 32, height: 32)
-                                .background(Circle().fill(NBTheme.surface))
-                                .overlay(Circle().strokeBorder(NBTheme.hairline, lineWidth: 0.5))
-                        }
-                        .disabled(model.isSyncing)
-                    }
-                    .padding(.top, 8)
-
-                    if !model.syncToast.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(NBTheme.mint)
-                            Text(model.syncToast)
-                                .font(.footnote.weight(.medium))
-                            Spacer()
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(NBTheme.surface))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(NBTheme.hairline, lineWidth: 0.5))
-                    }
-
-                    // 2. 情绪价值输入看板：今日大数字 + 省时文案 + 近 7 日七彩节律足迹 + 核心指标
-                    VStack(alignment: .leading, spacing: 0) {
-                        VStack(alignment: .leading, spacing: 16) {
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text("今日语音输入")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                        Text("\(stats.todayChars)")
-                                            .font(.system(size: 42, weight: .bold, design: .rounded))
-                                            .monospacedDigit()
-                                            .tracking(-1.2)
-                                        Text("字")
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Text(emotionalSubtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(model.config.polishProvider.shortTag)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(NBTheme.surfaceSubtle))
-                            }
-
-                            // 近 7 日声音足迹柱状图（每天使用不同的克制纯色，结构清晰、无彩虹堆砌）
-                            let days = last7Days
-                            let peak = max(1, days.map(\.chars).max() ?? 1)
-                            let dayColors: [Color] = [
-                                Color(red: 0.28, green: 0.56, blue: 0.96), // 蓝
-                                Color(red: 0.20, green: 0.72, blue: 0.86), // 青
-                                Color(red: 0.22, green: 0.76, blue: 0.52), // 绿
-                                Color(red: 0.96, green: 0.72, blue: 0.18), // 琥珀
-                                Color(red: 0.98, green: 0.46, blue: 0.30), // 珊瑚
-                                Color(red: 0.88, green: 0.40, blue: 0.68), // 莓粉
-                                Color(red: 0.54, green: 0.44, blue: 0.94)  // 靛紫
-                            ]
-                            HStack(alignment: .bottom, spacing: 10) {
-                                ForEach(days) { day in
-                                    VStack(spacing: 6) {
-                                        GeometryReader { geo in
-                                            let ratio = day.chars > 0 ? max(0.18, CGFloat(day.chars) / CGFloat(peak)) : 0.12
-                                            let barH = max(5, geo.size.height * ratio)
-                                            let barColor = dayColors[day.id % dayColors.count]
-                                            VStack {
-                                                Spacer(minLength: 0)
-                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                    .fill(day.chars > 0 ? barColor.opacity(day.isToday ? 0.92 : 0.68) : NBTheme.surfaceSubtle)
-                                                    .frame(height: barH)
-                                            }
-                                        }
-                                        .frame(height: 38)
-
-                                        Text(day.label)
-                                            .font(.system(size: 10, weight: day.isToday ? .semibold : .regular))
-                                            .foregroundStyle(day.isToday ? NBTheme.primaryInk : .secondary)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                }
-                            }
-                            .padding(.top, 2)
-
-                            Divider().opacity(0.32)
-
-                            // 严格左对齐 3 等分指标条
-                            HStack(alignment: .top, spacing: 0) {
-                                MetricColumn(title: "累计字数", value: "\(stats.totalChars)")
-                                MetricColumn(title: "平均耗时", value: formatMs(stats.avgTotalMs))
-                                MetricColumn(title: "累计省时", value: savedTimeText(chars: stats.totalChars))
+        NavigationStack(path: $model.historyPath) {
+            List {
+                if !model.history.isEmpty {
+                    Section { stats }
+                    let groups = days
+                    ForEach(groups.keys.sorted(by: >), id: \.self) { date in
+                        Section(dayTitle(date)) {
+                            ForEach(groups[date] ?? []) { item in
+                                row(item)
                             }
                         }
-                        .padding(20)
-                    }
-                    .background(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(NBTheme.surface)
-                            .shadow(color: Color.black.opacity(0.035), radius: 12, x: 0, y: 4)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder(NBTheme.hairline, lineWidth: 0.5)
-                    )
-
-                    // 激活引导（仅未完成时显示）
-                    if !model.micGranted || !model.keyboardEnabled {
-                        NBCard(padding: 18, radius: 20) {
-                            VStack(alignment: .leading, spacing: 14) {
-                                Text("完成激活")
-                                    .font(.subheadline.weight(.semibold))
-                                if !model.micGranted {
-                                    HStack(alignment: .center, spacing: 12) {
-                                        Text("允许麦克风权限以在键盘内直录")
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                        Spacer()
-                                        Button("去授权") { model.requestMicPermission() }
-                                            .font(.caption.weight(.semibold))
-                                            .frame(width: 76, height: 30)
-                                            .background(Capsule().fill(NBTheme.primaryButtonBg))
-                                            .foregroundStyle(NBTheme.primaryButtonFg)
-                                    }
-                                }
-                                if !model.micGranted && !model.keyboardEnabled {
-                                    Divider().opacity(0.3)
-                                }
-                                if !model.keyboardEnabled {
-                                    HStack(alignment: .center, spacing: 12) {
-                                        Text("启用 NB 键盘并打开允许完全访问")
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                        Spacer()
-                                        Button("去开启") { model.openKeyboardSettings() }
-                                            .font(.caption.weight(.semibold))
-                                            .frame(width: 76, height: 30)
-                                            .background(Capsule().fill(NBTheme.surfaceSubtle))
-                                            .foregroundStyle(NBTheme.primaryInk)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 3. 首页视觉主角：宽敞通透的「随手试说」输入舞台
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(alignment: .center, spacing: 10) {
-                            Text("随手试说")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if !model.sandboxText.isEmpty {
-                                Button {
-                                    UIPasteboard.general.string = model.sandboxText
-                                    copiedSandbox = true
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                                        copiedSandbox = false
-                                    }
-                                } label: {
-                                    Text(copiedSandbox ? "已复制" : "复制")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(copiedSandbox ? NBTheme.mint : .secondary)
-                                }
-                                Button("清空") {
-                                    model.sandboxText = ""
-                                }
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            }
-                            if sandboxFocused {
-                                Button("完成") {
-                                    sandboxFocused = false
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(NBTheme.primaryInk)
-                            }
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 16)
-                        .padding(.bottom, 8)
-
-                        ZStack(alignment: .topLeading) {
-                            if model.sandboxText.isEmpty {
-                                Text("点这里试说，或按住右下角「✦ AI」改写与提问…")
-                                    .font(.body)
-                                    .foregroundStyle(.tertiary)
-                                    .lineSpacing(5)
-                                    .padding(.horizontal, 18)
-                                    .padding(.top, 8)
-                                    .allowsHitTesting(false)
-                            }
-                            TextEditor(text: $model.sandboxText)
-                                .font(.body)
-                                .lineSpacing(4)
-                                .scrollContentBackground(.hidden)
-                                .background(Color.clear)
-                                .padding(.horizontal, 13)
-                                .frame(minHeight: 156, maxHeight: 240)
-                                .focused($sandboxFocused)
-                        }
-
-                        Divider().opacity(0.28)
-                            .padding(.horizontal, 18)
-
-                        HStack(spacing: 14) {
-                            GestureHintPill(symbol: "←", title: "全删")
-                            GestureHintPill(symbol: "→", title: "撤销")
-                            GestureHintPill(symbol: "↵", title: "换行")
-                            Spacer()
-                            if !model.sandboxText.isEmpty {
-                                Text("\(model.sandboxText.count) 字")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 11)
-                    }
-                    .background(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(NBTheme.surface)
-                            .shadow(color: Color.black.opacity(sandboxFocused ? 0.05 : 0.035), radius: 12, x: 0, y: 4)
-                    )
-                    .overlay(
-                        NBIntelligenceGlowBorder(cornerRadius: 22, isActive: sandboxFocused)
-                    )
-                    .padding(.top, 4)
-                    .id("sandboxCard")
-
-                    // 4. 听写日志与缺失工具日志收拢为安静整洁的原生分组卡
-                    NBCard(padding: 0, radius: 22) {
-                        VStack(spacing: 0) {
-                            NavigationLink {
-                                NBHistoryDetailView(model: model)
-                            } label: {
-                                HStack(spacing: 14) {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 16, weight: .medium))
-                                        .foregroundStyle(NBTheme.primaryInk)
-                                        .frame(width: 34, height: 34)
-                                        .background(Circle().fill(NBTheme.surfaceSubtle))
-
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text("听写记录")
-                                            .font(.body.weight(.medium))
-                                            .foregroundStyle(NBTheme.primaryInk)
-                                        if let latest = model.history.first {
-                                            Text(latest.final)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-
-                                    Spacer(minLength: 8)
-
-                                    if !model.history.isEmpty {
-                                        Text("\(model.history.count)")
-                                            .font(.subheadline.monospacedDigit())
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 15)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            Divider().opacity(0.24).padding(.leading, 66)
-
-                            NavigationLink {
-                                NBMissingToolsLogView(model: model)
-                            } label: {
-                                HStack(spacing: 14) {
-                                    Image(systemName: "wrench.and.screwdriver")
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(NBTheme.primaryInk)
-                                        .frame(width: 34, height: 34)
-                                        .background(Circle().fill(NBTheme.surfaceSubtle))
-
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text("AI 未处理日志")
-                                            .font(.body.weight(.medium))
-                                            .foregroundStyle(NBTheme.primaryInk)
-                                        if let latest = model.missingToolLogs.first {
-                                            Text(latest.isUnsupportedTask ? "最近：无法处理的任务" : "最近缺「\(latest.toolTitle)」")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-
-                                    Spacer(minLength: 8)
-
-                                    if !model.missingToolLogs.isEmpty {
-                                        Text("\(model.missingToolLogs.count)")
-                                            .font(.subheadline.monospacedDigit())
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 15)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    // 聚焦时预留底部滚动行程，确保试说卡片 100% 丝滑顶到键盘上方
-                    Color.clear
-                        .frame(height: sandboxFocused ? 200 : 8)
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 20)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: sandboxFocused) { _, focused in
-                guard focused else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
-                        scrollProxy.scrollTo("sandboxCard", anchor: .top)
-                    }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.90)) {
-                        scrollProxy.scrollTo("sandboxCard", anchor: .top)
                     }
                 }
             }
+            .listSectionSpacing(16)
+            .overlay {
+                if model.history.isEmpty {
+                    ContentUnavailableView("暂无听写记录", systemImage: "clock",
+                        description: Text("听写和改稿的文字会显示在这里，可以复制，也可以引用到 AI 对话。"))
+                }
             }
-            .background(NBTheme.canvas.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showDiagnostics) {
-                DiagnosticsSheet(model: model)
-                    .presentationDetents([.medium])
+            .navigationTitle("听写记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: UUID.self) { id in
+                if let item = model.history.first(where: { $0.id == id }) {
+                    NBHistoryDetail(item: item, copied: copied == id, copy: { copy(item) }) {
+                        chat.showConversation()
+                        chat.quoteRecord(text: item.final, date: item.date)
+                        model.selectedTab = .ai
+                    }
+                } else {
+                    ContentUnavailableView("记录已移除", systemImage: "clock")
+                }
             }
-            .navigationDestination(isPresented: $model.openMissingToolsDeepLink) {
-                NBMissingToolsLogView(model: model)
+            .toolbar {
+                if !model.history.isEmpty {
+                    Button("清空") { confirmClear = true }
+                }
+            }
+            .confirmationDialog("清空听写记录？", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("确认清空", role: .destructive) {
+                    model.clearHistory()
+                    if model.history.isEmpty { chat.clearRecordQuote() }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将删除本机的 \(model.history.count) 条听写记录，包含尚未写入的原文。对话和记忆会保留。清空后无法恢复。")
             }
         }
     }
 
-    private var statusLabel: String {
-        if model.asrConnected && model.polishOK == true {
-            return model.asrLatencyMs.map { "在线 \($0)ms" } ?? "在线"
-        }
-        if model.isProbing { return "检测中" }
-        return "查看状态"
+    private func dayTitle(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) { return "今天" }
+        if Calendar.current.isDateInYesterday(date) { return "昨天" }
+        return date.formatted(date: .abbreviated, time: .omitted)
     }
-}
 
-private struct MetricColumn: View {
-    let title: String
-    let value: String
+    private var stats: some View {
+        let today = model.history.filter { Calendar.current.isDateInToday($0.date) }
+        let durations = today.compactMap(\.totalMs)
+        let average = durations.isEmpty ? "—" : "\(durations.reduce(0, +) / durations.count) ms"
+        let chars = today.reduce(0) { $0 + $1.charCount }
+        return DisclosureGroup(isExpanded: $expanded) {
+            let cal = Calendar.current
+            let groups = days
+            let summary = NBHistoryStore.stats(from: model.history)
+            LabeledContent("记录内累计", value: "\(summary.totalChars) 字")
+            LabeledContent("今日预计节省", value: "\(Int((Double(chars) * 0.96).rounded())) 秒")
+            ForEach(0..<7, id: \.self) { offset in
+                if let date = cal.date(byAdding: .day, value: -offset, to: cal.startOfDay(for: Date())) {
+                    let count = (groups[date] ?? []).reduce(0) { $0 + $1.charCount }
+                    LabeledContent(dayTitle(date), value: "\(count) 字")
+                }
+            }
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { metrics(today.count, chars, average) }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 8) { metrics(today.count, chars, average) }
+            }
+            .padding(.vertical, 5)
+        }
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(value)
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+    @ViewBuilder private func metrics(_ count: Int, _ chars: Int, _ average: String) -> some View {
+        metric("今日听写", "\(count) 次")
+        metric("听写字数", "\(chars) 字")
+        metric("平均耗时", average)
+    }
+
+    private func metric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.headline.monospacedDigit())
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
-}
 
-private struct GestureHintPill: View {
-    let symbol: String
-    let title: String
+    private func row(_ item: NBHistoryItem) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                model.historyPath.append(item.id)
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(item.date, style: .time)
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        if item.providerTag == "待确认" {
+                            Text("未写入").font(.caption.weight(.medium)).foregroundStyle(.orange)
+                        }
+                    }
+                    Text(item.final).lineLimit(3).multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .accessibilityHint("查看听写详情并引用到 AI")
+            Button { copy(item) } label: {
+                Image(systemName: copied == item.id ? "checkmark" : "doc.on.doc")
+                    .foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(copied == item.id ? "已复制" : "复制这条听写")
+        }
+        .buttonStyle(.plain)
+    }
 
-    var body: some View {
-        HStack(spacing: 4) {
-            Text(symbol)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+    private func copy(_ item: NBHistoryItem) {
+        UIPasteboard.general.string = item.final
+        copied = item.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            if copied == item.id { copied = nil }
         }
     }
 }
 
-/// Apple Intelligence 风格流动七彩边缘光效（仅在聚焦时缓缓流转，失焦时恢复极简细边）
-private struct NBIntelligenceGlowBorder: View {
-    let cornerRadius: CGFloat
-    let isActive: Bool
-    @State private var angle: Double = 0
-
-    private var spectrum: AngularGradient {
-        AngularGradient(
-            gradient: Gradient(colors: [
-                Color(red: 0.26, green: 0.57, blue: 1.00), // 蓝
-                Color(red: 0.24, green: 0.78, blue: 0.94), // 青
-                Color(red: 0.23, green: 0.79, blue: 0.48), // 绿
-                Color(red: 1.00, green: 0.81, blue: 0.16), // 暖黄
-                Color(red: 1.00, green: 0.38, blue: 0.28), // 珊瑚
-                Color(red: 0.66, green: 0.46, blue: 1.00), // 紫
-                Color(red: 0.26, green: 0.57, blue: 1.00)  // 首尾无缝闭合
-            ]),
-            center: .center,
-            angle: .degrees(angle)
-        )
-    }
+private struct NBHistoryDetail: View {
+    let item: NBHistoryItem
+    let copied: Bool
+    let copy: () -> Void
+    let quote: () -> Void
 
     var body: some View {
-        ZStack {
-            // 非聚焦时的极简发丝描边
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(NBTheme.hairline, lineWidth: 0.5)
-                .opacity(isActive ? 0 : 1)
-
-            // 聚焦时柔和外溢微光
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .stroke(spectrum, lineWidth: 3.5)
-                .blur(radius: 6)
-                .opacity(isActive ? 0.42 : 0)
-
-            // 聚焦时清晰细腻的流光边缘
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(spectrum, lineWidth: 1.6)
-                .opacity(isActive ? 0.92 : 0)
-        }
-        .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.28), value: isActive)
-        .onAppear {
-            if isActive { startRotation() }
-        }
-        .onChange(of: isActive) { _, active in
-            if active {
-                startRotation()
-            } else {
-                withAnimation(.linear(duration: 0.2)) {
-                    angle = 0
+        List {
+            Section {
+                Text(item.final).textSelection(.enabled).padding(.vertical, 8)
+            } header: {
+                Text(item.date.formatted(date: .abbreviated, time: .standard))
+            } footer: {
+                if !item.note.isEmpty { Text(item.note) }
+            }
+            Section {
+                Button(action: quote) { Label("引用到 AI", systemImage: "sparkles") }
+                Button(action: copy) { Label(copied ? "已复制" : "复制文字", systemImage: copied ? "checkmark" : "doc.on.doc") }
+            } footer: {
+                Text("引用后可以继续修改，发送前原文不会进入对话。")
+            }
+            if item.wasPolished && !item.raw.isEmpty {
+                Section("原文") { Text(item.raw).textSelection(.enabled) }
+            }
+            Section("本次听写") {
+                LabeledContent("处理方式", value: item.providerTag)
+                if let total = item.totalMs {
+                    LabeledContent(item.tailMs == nil ? "耗时" : "松手至定稿", value: "\(total + (item.tailMs ?? 0)) ms")
+                }
+                if let tail = item.tailMs { LabeledContent("收尾", value: "\(tail) ms") }
+                if let asr = item.asrMs { LabeledContent("识别", value: "\(asr) ms") }
+                if let server = item.serverMs { LabeledContent("服务端", value: "\(server) ms") }
+                if let polish = item.polishMs {
+                    LabeledContent(item.providerTag == "改稿" ? "改稿" : "润色", value: "\(polish) ms")
+                }
+                if let transfer = item.transfer {
+                    let size = ByteCountFormatter.string(fromByteCount: Int64(transfer.bytes), countStyle: .decimal)
+                    LabeledContent(transfer.transport, value: "上行约 \(size)")
+                    if transfer.recoveries > 0 { LabeledContent("重连", value: "\(transfer.recoveries) 次") }
                 }
             }
         }
-    }
-
-    private func startRotation() {
-        angle = 0
-        withAnimation(.linear(duration: 4.5).repeatForever(autoreverses: false)) {
-            angle = 360
-        }
+        .navigationTitle("听写详情")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-/// 二级页面：Agent 缺失工具需求日志（频次排行 + 触发明细 + 一键导出 Markdown 清单）
+/// 二级页面：Agent 缺失工具需求日志（频次排行 + 请求详情 + 一键导出 Markdown 清单）
 private struct NBMissingToolsLogView: View {
     @ObservedObject var model: NBAppModel
     @State private var copiedExport = false
+    @State private var confirmClear = false
 
     private var summaries: [NBMissingToolSummary] {
         NBMissingToolLogStore.summarize(model.missingToolLogs)
@@ -1178,7 +724,6 @@ private struct NBMissingToolsLogView: View {
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
         f.dateFormat = "MM-dd HH:mm"
         return f
     }()
@@ -1192,9 +737,9 @@ private struct NBMissingToolsLogView: View {
                             Image(systemName: "wrench.and.screwdriver")
                                 .font(.title3)
                                 .foregroundStyle(.tertiary)
-                            Text("暂无未处理记录")
+                            Text("还没有未处理的请求")
                                 .font(.subheadline.weight(.medium))
-                            Text("当向 AI 提出需要实时汇率、设闹钟、查天气等未接入工具，或当前无法处理的任务类型时，AI 会拒绝编造并自动记到这里。")
+                            Text("遇到暂时缺少的工具，AI 会在这里记下需求。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
@@ -1203,7 +748,7 @@ private struct NBMissingToolsLogView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
-                        NBSectionHeader(title: "类型频次排行")
+                        NBSectionHeader(title: "尚未接入的工具")
                         NBCard(padding: 0, radius: 20) {
                             VStack(spacing: 0) {
                                 ForEach(Array(summaries.enumerated()), id: \.element.id) { idx, item in
@@ -1233,7 +778,7 @@ private struct NBMissingToolsLogView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                        NBSectionHeader(title: "触发明细")
+                        NBSectionHeader(title: "请求详情")
                         NBCard(padding: 0, radius: 20) {
                             LazyVStack(spacing: 0) {
                                 ForEach(Array(model.missingToolLogs.enumerated()), id: \.element.id) { idx, item in
@@ -1285,12 +830,18 @@ private struct NBMissingToolsLogView: View {
                     }
                     .font(.subheadline)
                     Button("清空") {
-                        model.clearMissingToolLogs()
+                        confirmClear = true
                     }
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 }
             }
+        }
+        .confirmationDialog("清空 AI 未处理日志？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("确认清空", role: .destructive) { model.clearMissingToolLogs() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除本机的未处理请求，已保存的记忆不受影响。清空后无法恢复。")
         }
         .onAppear {
             model.missingToolLogs = NBMissingToolLogStore.load()
@@ -1298,711 +849,165 @@ private struct NBMissingToolsLogView: View {
     }
 }
 
-/// 二级页面：完整听写与改稿日志（精密等宽耗时 + 一键复制 + 清空）
-private struct NBHistoryDetailView: View {
-    @ObservedObject var model: NBAppModel
-    @State private var copiedId: UUID?
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if model.history.isEmpty {
-                    NBCard(padding: 28, radius: 20) {
-                        VStack(spacing: 10) {
-                            Image(systemName: "text.alignleft")
-                                .font(.title3)
-                                .foregroundStyle(.tertiary)
-                            Text("暂无听写日志")
-                                .font(.subheadline.weight(.medium))
-                            Text("使用 NB 键盘说话或改稿后，这里将记录每轮正文与毫秒耗时")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                } else {
-                    NBCard(padding: 0, radius: 20) {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(model.history.enumerated()), id: \.element.id) { idx, item in
-                                if idx > 0 {
-                                    Divider()
-                                        .opacity(0.32)
-                                        .padding(.leading, 16)
-                                }
-                                LogEntryRow(item: item, isCopied: copiedId == item.id) {
-                                    UIPasteboard.general.string = item.final
-                                    copiedId = item.id
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
-        }
-        .background(NBTheme.canvas.ignoresSafeArea())
-        .navigationTitle("听写日志")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if !model.history.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("清空") {
-                        model.clearHistory()
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-}
-
-private struct DiagnosticsSheet: View {
-    @ObservedObject var model: NBAppModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 16) {
-                NBCard(padding: 18, radius: 18) {
-                    VStack(spacing: 14) {
-                        DiagRow(title: "麦克风权限", ok: model.micGranted, detail: model.micGranted ? "已授权" : "未授权")
-                        Divider().opacity(0.3)
-                        DiagRow(title: "NB 系统键盘", ok: model.keyboardEnabled, detail: model.keyboardEnabled ? "已启用" : "未启用")
-                        Divider().opacity(0.3)
-                        DiagRow(
-                            title: "语音识别 (WS)",
-                            ok: model.asrConnected,
-                            detail: model.asrConnected ? (model.asrLatencyMs.map { "在线 · \($0)ms" } ?? "在线") : (model.isProbing ? "检测中…" : "未连接")
-                        )
-                        Divider().opacity(0.3)
-                        DiagRow(
-                            title: "润色（\(model.config.polishProvider.title)）",
-                            ok: model.polishOK == true,
-                            detail: model.polishOK == true ? "就绪" : (model.polishOK == nil ? "检测中…" : "未连接")
-                        )
-                    }
-                }
-
-                Button {
-                    model.probeServices()
-                } label: {
-                    Text(model.isProbing ? "正在检测…" : "重新检测连接")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(NBTheme.primaryButtonBg))
-                        .foregroundStyle(NBTheme.primaryButtonFg)
-                }
-                .disabled(model.isProbing)
-
-                Spacer()
-            }
-            .padding(20)
-            .background(NBTheme.canvas.ignoresSafeArea())
-            .navigationTitle("连接与权限状态")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-private struct DiagRow: View {
-    let title: String
-    let ok: Bool
-    let detail: String
-
-    var body: some View {
-        HStack {
-            Circle().fill(ok ? NBTheme.mint : NBTheme.amber).frame(width: 8, height: 8)
-            Text(title).font(.subheadline.weight(.medium))
-            Spacer()
-            Text(detail).font(.footnote).foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct LogEntryRow: View {
-    let item: NBHistoryItem
-    let isCopied: Bool
-    let onCopy: () -> Void
-
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
-
-    private var timingLine: String {
-        if let tail = item.tailMs, let total = item.totalMs {
-            return "松手至定稿 \(tail + total) ms"
-        }
-        if let total = item.totalMs {
-            return "\(total)ms"
-        }
-        if let asr = item.asrMs {
-            return "\(asr + (item.polishMs ?? 0))ms"
-        }
-        return ""
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // 第一行：精密等宽时间轴与耗时指标
-            HStack(alignment: .center, spacing: 8) {
-                Text(Self.timeFormatter.string(from: item.date))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-
-                Text(item.providerTag)
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.secondary)
-
-                if !timingLine.isEmpty {
-                    Text(timingLine)
-                        .font(.system(size: 11, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                Button(action: onCopy) {
-                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(isCopied ? NBTheme.mint : Color.secondary.opacity(0.6))
-                }
-                .buttonStyle(.plain)
-            }
-
-            if let asr = item.asrMs, let polish = item.polishMs {
-                let tail = item.tailMs.map { "收尾 \($0) · " } ?? ""
-                let detail = item.serverMs.map { "（服务端 \($0)）" } ?? ""
-                let action = item.providerTag == "改稿" ? "改稿" : "润色"
-                Text("\(tail)识别 \(asr)\(detail) · \(action) \(polish) ms")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let transfer = item.transfer {
-                let size = ByteCountFormatter.string(fromByteCount: Int64(transfer.bytes), countStyle: .decimal)
-                let recovery = transfer.recoveries > 0 ? " · 重连 \(transfer.recoveries) 次" : ""
-                Text("\(transfer.transport) · 语音上行约 \(size)\(recovery)")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // 第二行：干净最终正文
-            Text(item.final)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            // 第三行（仅润色有改写时）：极淡无框副注，绝不套评论框
-            if item.wasPolished {
-                Text("原 · \(item.raw)")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(2)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-    }
-}
-
-// MARK: - 2. 记忆页（对齐桌面端 0.4.0：纯个人记忆两卡结构，无手动热词规则）
-
-private struct MemoryTab: View {
-    @ObservedObject var model: NBAppModel
-    @State private var isEditing = false
-    @State private var editingRule: NBSceneRule?
-    @State private var showingNewRule = false
-
-    private var sanitizedText: String { NBMemoryStore.sanitize(model.memoryText) }
-    private var charCount: Int { sanitizedText.count }
-
-    private static let syncFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "MM-dd HH:mm"
-        return f
-    }()
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    HStack {
-                        Text("记忆")
-                            .font(.system(size: 28, weight: .bold))
-                            .tracking(-0.5)
-                        Spacer()
-                        Button(isEditing ? "完成" : "编辑") {
-                            if isEditing { model.saveMemory() }
-                            isEditing.toggle()
-                        }
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 13)
-                        .frame(height: 32)
-                        .background(Capsule().fill(isEditing ? NBTheme.primaryButtonBg : NBTheme.surface))
-                        .foregroundStyle(isEditing ? NBTheme.primaryButtonFg : NBTheme.primaryInk)
-                        .overlay(Capsule().strokeBorder(NBTheme.hairline, lineWidth: isEditing ? 0 : 0.5))
-                    }
-                    .padding(.top, 8)
-
-                    // 改稿自学习建议卡（仅在有新发现时克制浮现，一键采纳写入 memory.md 并回传 Mac）
-                    if !model.suggestions.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            NBSectionHeader(title: "从最近改稿中发现")
-                            NBCard(padding: 0, radius: 20) {
-                                VStack(spacing: 0) {
-                                    ForEach(Array(model.suggestions.enumerated()), id: \.element.id) { idx, item in
-                                        if idx > 0 {
-                                            Divider().opacity(0.28).padding(.leading, 16)
-                                        }
-                                        HStack(spacing: 10) {
-                                            HStack(spacing: 6) {
-                                                Text(item.wrong)
-                                                    .font(.subheadline)
-                                                    .foregroundStyle(.secondary)
-                                                    .strikethrough(true, color: .secondary.opacity(0.5))
-                                                Image(systemName: "arrow.right")
-                                                    .font(.system(size: 10, weight: .semibold))
-                                                    .foregroundStyle(.tertiary)
-                                                Text(item.right)
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(NBTheme.primaryInk)
-                                            }
-                                            .lineLimit(1)
-
-                                            Spacer(minLength: 6)
-
-                                            Button("忽略") {
-                                                withAnimation(.easeOut(duration: 0.2)) {
-                                                    model.ignoreSuggestion(item)
-                                                }
-                                            }
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.secondary)
-
-                                            Button("采纳") {
-                                                withAnimation(.easeOut(duration: 0.2)) {
-                                                    model.acceptSuggestion(item)
-                                                }
-                                            }
-                                            .font(.caption.weight(.semibold))
-                                            .padding(.horizontal, 11)
-                                            .frame(height: 28)
-                                            .background(Capsule().fill(NBTheme.primaryButtonBg))
-                                            .foregroundStyle(NBTheme.primaryButtonFg)
-                                        }
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 12)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 输入习惯（自然语言展示，点进去可按住说话让 AI 直接调整策略）
-                    VStack(alignment: .leading, spacing: 12) {
-                        NBSectionHeader(title: "输入习惯", trailing: "新增") {
-                            showingNewRule = true
-                        }
-                        if model.sceneRules.isEmpty {
-                            Button {
-                                showingNewRule = true
-                            } label: {
-                                NBCard(padding: 20, radius: 22) {
-                                    HStack(spacing: 14) {
-                                        Image(systemName: "sparkles")
-                                            .font(.system(size: 18, weight: .semibold))
-                                            .foregroundStyle(Color(red: 0.44, green: 0.36, blue: 0.96))
-                                            .frame(width: 40, height: 40)
-                                            .background(Circle().fill(Color(red: 0.44, green: 0.36, blue: 0.96).opacity(0.11)))
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text("教输入法记住你的格式")
-                                                .font(.body.weight(.semibold))
-                                                .foregroundStyle(NBTheme.primaryInk)
-                                            Text("按住说一句话，AI 自动生成策略")
-                                                .font(.footnote)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            NBCard(padding: 0, radius: 22) {
-                                VStack(spacing: 0) {
-                                    ForEach(Array(model.sceneRules.enumerated()), id: \.element.id) { idx, rule in
-                                        if idx > 0 {
-                                            Divider().opacity(0.24).padding(.leading, 18)
-                                        }
-                                        VStack(alignment: .leading, spacing: 10) {
-                                            HStack(alignment: .center, spacing: 10) {
-                                                Button {
-                                                    editingRule = rule
-                                                } label: {
-                                                    HStack(spacing: 8) {
-                                                        Image(systemName: "sparkles")
-                                                            .font(.system(size: 13, weight: .semibold))
-                                                            .foregroundStyle(rule.enabled ? Color(red: 0.44, green: 0.36, blue: 0.96) : .secondary)
-                                                        Text(rule.name)
-                                                            .font(.body.weight(.semibold))
-                                                            .foregroundStyle(NBTheme.primaryInk)
-                                                    }
-                                                }
-                                                .buttonStyle(.plain)
-
-                                                Spacer()
-
-                                                Toggle("", isOn: Binding(
-                                                    get: { rule.enabled },
-                                                    set: { _ in model.toggleSceneRule(rule) }
-                                                ))
-                                                .labelsHidden()
-                                                .tint(Color(red: 0.44, green: 0.36, blue: 0.96))
-                                            }
-
-                                            Button {
-                                                editingRule = rule
-                                            } label: {
-                                                VStack(alignment: .leading, spacing: 8) {
-                                                    if !rule.cleanTrigger.isEmpty {
-                                                        Text("\(rule.cleanTrigger) →")
-                                                            .font(.subheadline)
-                                                            .foregroundStyle(.secondary)
-                                                            .lineLimit(1)
-                                                    }
-                                                    let preview = rule.exampleOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                                    if !preview.isEmpty {
-                                                        Text(preview)
-                                                            .font(.subheadline.weight(.medium))
-                                                            .foregroundStyle(NBTheme.primaryInk)
-                                                            .lineLimit(2)
-                                                            .padding(.horizontal, 12)
-                                                            .padding(.vertical, 9)
-                                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                                            .background(
-                                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                                    .fill(NBTheme.surfaceSubtle)
-                                                            )
-                                                    }
-                                                }
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                        .padding(.horizontal, 18)
-                                        .padding(.vertical, 16)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 上卡：当前记忆（透明只读展示 / 点击编辑热生效）
-                    NBCard(padding: 18, radius: 20) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text("当前记忆")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Text("\(charCount) / \(NBMemoryStore.maxChars) 字")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(NBTheme.surfaceSubtle)
-                                    Capsule()
-                                        .fill(NBTheme.primaryInk)
-                                        .frame(width: geo.size.width * min(1, CGFloat(charCount) / CGFloat(NBMemoryStore.maxChars)))
-                                }
-                            }
-                            .frame(height: 4)
-
-                            if isEditing {
-                                TextEditor(text: $model.memoryText)
-                                    .font(.subheadline)
-                                    .frame(minHeight: 260)
-                                    .scrollContentBackground(.hidden)
-                                    .onChange(of: model.memoryText) { _, _ in model.saveMemory() }
-                            } else if sanitizedText.isEmpty {
-                                Text("暂无个人记忆，点下方「同步最新记忆」从 Mac 拉取。")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.vertical, 12)
-                            } else {
-                                Text(sanitizedText)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.primary)
-                                    .lineSpacing(5)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
-
-                    // 下卡：与桌面端 Agent 同步
-                    NBCard(padding: 18, radius: 20) {
-                        HStack(alignment: .center, spacing: 14) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("与 Mac 同步记忆")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(syncSubtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button {
-                                model.syncFromMac(silent: false)
-                            } label: {
-                                Text(model.isSyncing ? "同步中" : "同步")
-                                    .font(.caption.weight(.semibold))
-                                    .frame(width: 68, height: 32)
-                                    .background(Capsule().fill(NBTheme.primaryButtonBg))
-                                    .foregroundStyle(NBTheme.primaryButtonFg)
-                            }
-                            .disabled(model.isSyncing)
-                        }
-                    }
-
-                    Text("个人记忆由桌面端 Agent 定期迭代，同步到本机后下次听写立即生效。")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 4)
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 28)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(NBTheme.canvas.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .sheet(item: $editingRule) { rule in
-                NBHabitStrategySheet(
-                    rule: rule,
-                    config: model.config,
-                    onSave: { updated in
-                        model.saveSceneRule(updated)
-                        editingRule = nil
-                    },
-                    onDelete: {
-                        model.deleteSceneRule(id: rule.id)
-                        editingRule = nil
-                    }
-                )
-            }
-            .sheet(isPresented: $showingNewRule) {
-                NBHabitStrategySheet(
-                    rule: nil,
-                    config: model.config,
-                    onSave: { created in
-                        model.saveSceneRule(created)
-                        showingNewRule = false
-                    },
-                    onDelete: nil
-                )
-            }
-        }
-    }
-
-    private var syncSubtitle: String {
-        if let dt = model.config.lastSyncedAt {
-            return "上次同步：\(Self.syncFormatter.string(from: dt))"
-        }
-        return "从桌面端拉取最新 memory.md"
-    }
-}
-
-// MARK: - 3. 设置页（原生移动空气感 + 减法去噪 + 大触控区）
+// MARK: - 设置
 
 private struct SettingsTab: View {
     @ObservedObject var model: NBAppModel
+    let chat: NBChatModel
 
     private var aiSummaryDetail: String {
         switch NBAIClient.resolveRoute(config: model.config) {
-        case .direct(_, _, let modelName):
-            return modelName == "deepseek-flash" ? "V4 Flash" : modelName
-        case .serverProxy:
-            return "内置 V4 Flash"
-        case .unconfigured:
-            return "未配置"
+        case .direct(_, _, let modelName): return modelName
+        case .serverProxy: return "内置 V4 Flash"
+        case .unconfigured: return "未配置"
         }
     }
 
-    private var cloudCardSubtitle: String {
-        switch NBAIClient.resolveRoute(config: model.config) {
-        case .direct(_, _, let modelName):
-            return modelName
-        case .serverProxy:
-            return "内置 V4 Flash"
-        case .unconfigured:
-            return "待配置"
-        }
+    private var skinName: String {
+        model.config.activeSkin == .default
+            ? (model.config.activeDefaultSkinStyle.matchedPreset?.title ?? "自定义")
+            : model.config.activeSkin.shortName
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    Text("设置")
-                        .font(.system(size: 30, weight: .bold))
-                        .tracking(-0.6)
-                        .padding(.top, 10)
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("润色模式")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 4)
-                            Spacer()
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(model.polishOK == true ? NBTheme.mint : (model.polishOK == false ? NBTheme.amber : .gray))
-                                    .frame(width: 7, height: 7)
-                                Text(model.polishOK == true ? "就绪" : (model.polishOK == false ? "未连接" : "检测中"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        HStack(spacing: 12) {
-                            ProviderCard(
-                                title: "本地离线",
-                                subtitle: "显卡机推理",
-                                icon: "cpu",
-                                selected: model.config.polishProvider == .local
-                            ) {
-                                model.config.polishProvider = .local
-                                model.probeServices()
-                            }
-
-                            ProviderCard(
-                                title: "云端智能",
-                                subtitle: cloudCardSubtitle,
-                                icon: "sparkles",
-                                selected: model.config.polishProvider == .flash
-                            ) {
-                                model.config.polishProvider = .flash
-                                model.probeServices()
-                            }
-                        }
-                    }
-
-                    // 第一组：常用体验
-                    NBCard(padding: 0, radius: 22) {
-                        VStack(spacing: 0) {
-                            NavigationLink {
-                                NBAISettingsView(model: model)
-                            } label: {
-                                SettingsNavRow(
-                                    icon: "sparkles",
-                                    title: "云端模型",
-                                    detail: aiSummaryDetail
-                                )
-                            }
-                            .buttonStyle(.plain)
-
-                            Divider().opacity(0.24).padding(.leading, 66)
-
-                            NavigationLink {
-                                NBSkinCenterView(model: model)
-                            } label: {
-                                SettingsNavRow(
-                                    icon: "paintpalette",
-                                    title: "键盘外观",
-                                    detail: model.config.activeSkin == .default
-                                        ? (model.config.activeDefaultSkinStyle.matchedPreset?.title ?? "自定义")
-                                        : model.config.activeSkin.shortName
-                                )
-                            }
-                            .buttonStyle(.plain)
-
-                            Divider().opacity(0.24).padding(.leading, 66)
-
-                            NavigationLink {
-                                NBGestureSettingsView(model: model)
-                            } label: {
-                                SettingsNavRow(
-                                    icon: "hand.draw",
-                                    title: "快捷手势",
-                                    detail: "\(model.config.enabledGestureCount) 项"
-                                )
-                            }
-                            .buttonStyle(.plain)
-
-                            Divider().opacity(0.24).padding(.leading, 66)
-
-                            NavigationLink {
-                                NBTypingKeyboardSettingsView(model: model)
-                            } label: {
-                                SettingsNavRow(
-                                    icon: "keyboard",
-                                    title: "打字键盘",
-                                    detail: model.config.activeTypingLayout.shortLabel
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    // 第二组：细节与连接
-                    NBCard(padding: 0, radius: 22) {
-                        VStack(spacing: 0) {
-                            NavigationLink {
-                                NBInputExperienceSettingsView(model: model)
-                            } label: {
-                                SettingsNavRow(
-                                    icon: "slider.horizontal.3",
-                                    title: "润色与反馈",
-                                    detail: model.config.polishClean.title
-                                )
-                            }
-                            .buttonStyle(.plain)
-
-                            Divider().opacity(0.24).padding(.leading, 66)
-
-                            NavigationLink {
-                                NBServerSettingsView(model: model)
-                            } label: {
-                                SettingsNavRow(
-                                    icon: "network",
-                                    title: "服务连接",
-                                    detail: model.config.usesGateway ? "加密远程" : (model.config.usesSSH ? "加密远程" : model.config.serverHost)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+        NavigationStack(path: $model.settingsPath) {
+            List {
+                Section("输入") {
+                    link(.appearance, "键盘外观", "paintpalette", skinName)
+                    link(.typing, "打字键盘", "keyboard", model.config.activeTypingLayout.shortLabel)
+                    link(.gestures, "快捷手势", "hand.draw", "\(model.config.enabledGestureCount) 项")
+                    link(.polish, "润色与反馈", "waveform", model.config.polishProvider.title)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 32)
+                Section("AI") {
+                    link(.ai, "云端模型", "sparkles", aiSummaryDetail)
+                    link(.privacy, "记忆与隐私", "book")
+                    link(.tools, "AI 未处理日志", "list.bullet.rectangle",
+                         model.missingToolLogs.isEmpty ? "" : "\(model.missingToolLogs.count)")
+                }
+                Section("设备") {
+                    link(.connection, "连接与权限", "link", model.status)
+                    link(.sync, "与 Mac 同步", "arrow.triangle.2.circlepath")
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .background(NBTheme.canvas.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: $model.openAISettingsDeepLink) {
-                NBAISettingsView(model: model)
+            .listSectionSpacing(18)
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { model.settingsPath.append(.connection) } label: {
+                        HStack(spacing: 6) {
+                            Circle().fill(model.warning == nil ? (model.isProbing ? Color.secondary : NBTheme.mint) : NBTheme.amber)
+                                .frame(width: 7, height: 7)
+                            Text(model.status).font(.subheadline)
+                        }
+                    }
+                    .accessibilityLabel("连接与权限，\(model.status)")
+                }
+            }
+            .navigationDestination(for: NBSettingsPage.self) { page in
+                switch page {
+                case .appearance: NBSkinCenterView(model: model)
+                case .typing: NBTypingKeyboardSettingsView(model: model)
+                case .gestures: NBGestureSettingsView(model: model)
+                case .polish: NBInputExperienceSettingsView(model: model)
+                case .ai: NBAISettingsView(model: model)
+                case .privacy: privacy
+                case .tools: NBMissingToolsLogView(model: model)
+                case .connection: NBConnectionView(model: model)
+                case .server: NBServerSettingsView(model: model)
+                case .sync: NBProfileSyncView(model: model, chat: chat)
+                }
             }
         }
+    }
+
+    private func link(_ destination: NBSettingsPage, _ title: String, _ icon: String, _ detail: String = "") -> some View {
+        NavigationLink(value: destination) {
+            LabeledContent {
+                if !detail.isEmpty {
+                    Text(detail).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                }
+            } label: {
+                Label(title, systemImage: icon).layoutPriority(1)
+            }
+            .frame(minHeight: 32)
+        }
+    }
+
+    private var privacy: some View {
+        List {
+            Section {
+                Toggle("听写自动套用输入习惯", isOn: $model.config.activeAISceneRulesEnabled)
+                Toggle("参考剪贴板内容", isOn: $model.config.activeAIIncludeClipboard)
+            } header: {
+                Text("输入时")
+            } footer: {
+                Text("关闭自动套用后，已保存的习惯仍会保留。开启剪贴板参考后，键盘会将剪贴板文字作为上下文发给 AI。")
+            }
+            Section {
+                Button {
+                    chat.showMemory()
+                    model.selectedTab = .ai
+                } label: {
+                    Label("查看全部记忆", systemImage: "book")
+                }
+                link(.sync, "与 Mac 同步", "arrow.triangle.2.circlepath")
+            } footer: {
+                Text("对话记录保存在本机。发送消息时，当前 AI 服务会收到近期对话、引用和记忆。局域网直连时，改稿反馈和已采纳的纠错建议可能回传至 Mac。")
+            }
+        }
+        .navigationTitle("记忆与隐私")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct NBConnectionView: View {
+    @ObservedObject var model: NBAppModel
+
+    var body: some View {
+        List {
+            Section {
+                if model.keyboardEnabled {
+                    LabeledContent("NB 键盘", value: "已启用")
+                    Button { model.openKeyboardSettings() } label: {
+                        LabeledContent("允许完全访问", value: "前往设置检查")
+                    }
+                } else {
+                    Button { model.openKeyboardSettings() } label: {
+                        LabeledContent("NB 键盘", value: "去开启")
+                    }
+                    LabeledContent("允许完全访问", value: "需先启用键盘")
+                }
+                if model.micPermission == .granted {
+                    LabeledContent("麦克风", value: "已允许")
+                } else {
+                    Button {
+                        if model.micPermission == .denied { model.openKeyboardSettings() }
+                        else { model.requestMicPermission() }
+                    } label: {
+                        LabeledContent("麦克风", value: model.micPermission == .denied ? "去设置" : "去授权")
+                    }
+                }
+            } header: {
+                Text("键盘与听写")
+            } footer: {
+                Text("在系统设置的「键盘」中启用 NB 键盘并打开「允许完全访问」，权限状态由键盘检查。麦克风用于听写，你随时可以打字和 AI 对话。")
+            }
+            Section("听写服务") {
+                NavigationLink(value: NBSettingsPage.server) {
+                    LabeledContent("服务连接", value: model.serviceName)
+                }
+                LabeledContent("语音识别", value: model.asrConnected
+                    ? model.asrLatencyMs.map { "在线 · \($0) ms" } ?? "在线"
+                    : (model.isProbing ? "检测中…" : "未连接"))
+                LabeledContent("润色（\(model.config.polishProvider.title)）", value: model.polishOK == true
+                    ? "就绪" : (model.isProbing ? "检测中…" : "未连接"))
+                Button(model.isProbing ? "检测中…" : "重新检测连接") { model.probeServices() }
+                    .disabled(model.isProbing)
+            }
+        }
+        .navigationTitle("连接与权限")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -2010,24 +1015,66 @@ private struct SettingsTab: View {
 private struct NBAISettingsView: View {
     @ObservedObject var model: NBAppModel
     @State private var showKey = false
+    @State private var custom = false
+    @State private var address = ""
+    @State private var name = ""
+    @State private var secret = ""
+    @State private var usingStoredKey = false
+    @State private var dirty = false
+    @State private var confirmRemoval = false
+    @State private var initialized = false
 
-    private var isCustomMode: Bool {
-        switch model.config.activeAIProviderMode {
-        case .direct:
-            return true
-        case .serverProxy:
-            return false
-        case .auto:
-            return !model.aiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+    private var canSave: Bool {
+        guard let url = NBAIClient.buildDirectCompletionsURL(base: address),
+              ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              url.host?.isEmpty == false else { return false }
+        return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func selectCustom(_ custom: Bool) {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-            model.config.activeAIProviderMode = custom ? .direct : .serverProxy
-            model.aiTestOK = nil
-            model.aiTestDetail = ""
+    private func selectCustom(_ useCustom: Bool) {
+        custom = useCustom
+        if !custom {
+            model.config.activeAIProviderMode = .serverProxy
+            model.probeServices()
+            showKey = false
         }
+        dirty = useCustom
+        model.aiTestOK = nil
+        model.aiTestDetail = ""
+    }
+
+    private func applyCustom() {
+        guard canSave else { return }
+        let key = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        let old = NBAISecretStore.loadAPIKey()
+        if old != key {
+            NBAISecretStore.saveAPIKey(key)
+            guard NBAISecretStore.loadAPIKey() == key else {
+                NBAISecretStore.saveAPIKey(old)
+                model.saveError = "密钥保存失败，请重试。"
+                return
+            }
+        }
+        var config = NBConfig.load()
+        config.activeAIBaseURL = address
+        config.activeAIModel = name
+        config.activeAIProviderMode = .direct
+        model.config = config
+        usingStoredKey = true
+        dirty = false
+        showKey = false
+        model.aiTestDetail = "已使用自定义接口"
+        model.aiTestOK = nil
+        model.probeServices()
+    }
+
+    private func edit(_ binding: Binding<String>) -> Binding<String> {
+        Binding(get: { binding.wrappedValue }, set: { value in
+            binding.wrappedValue = value
+            dirty = true
+            model.aiTestDetail = ""
+        })
     }
 
     var body: some View {
@@ -2040,7 +1087,7 @@ private struct NBAISettingsView: View {
                             title: "内置 V4 Flash",
                             subtitle: "免配密钥 · 开箱可用",
                             icon: "sparkles",
-                            selected: !isCustomMode
+                            selected: !custom
                         ) {
                             selectCustom(false)
                         }
@@ -2049,23 +1096,34 @@ private struct NBAISettingsView: View {
                             title: "自定义接口",
                             subtitle: "OpenAI 兼容",
                             icon: "key",
-                            selected: isCustomMode
+                            selected: custom
                         ) {
                             selectCustom(true)
                         }
                     }
                 }
 
-                if isCustomMode {
+                if custom {
                     VStack(alignment: .leading, spacing: 12) {
                         NBSectionHeader(title: "接口信息")
                         NBCard(padding: 0, radius: 22) {
                             VStack(spacing: 0) {
-                                FieldRow(label: "接口地址", text: $model.config.activeAIBaseURL)
+                                FieldRow(label: "接口地址", text: edit($address))
+                                    .onChange(of: address) { old, new in
+                                        // 切换服务商时不要把之前存的密钥带给新主机。
+                                        guard usingStoredKey, !old.isEmpty, old != new else { return }
+                                        let previous = URLComponents(string: old)
+                                        let next = URLComponents(string: new)
+                                        if previous?.host != next?.host || previous?.scheme != next?.scheme || previous?.port != next?.port {
+                                            secret = ""
+                                            usingStoredKey = false
+                                            showKey = false
+                                        }
+                                    }
                                     .padding(.horizontal, 18)
                                     .frame(minHeight: 54)
                                 Divider().opacity(0.24).padding(.leading, 18)
-                                FieldRow(label: "模型名", text: $model.config.activeAIModel)
+                                FieldRow(label: "模型名", text: edit($name))
                                     .padding(.horizontal, 18)
                                     .frame(minHeight: 54)
                                 Divider().opacity(0.24).padding(.leading, 18)
@@ -2076,18 +1134,15 @@ private struct NBAISettingsView: View {
                                     Spacer()
                                     Group {
                                         if showKey {
-                                            TextField("sk-...", text: $model.aiAPIKey)
+                                            TextField("sk-...", text: edit($secret))
                                         } else {
-                                            SecureField("sk-...", text: $model.aiAPIKey)
+                                            SecureField("sk-...", text: edit($secret))
                                         }
                                     }
                                     .font(.subheadline.monospaced())
                                     .multilineTextAlignment(.trailing)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
-                                    .onChange(of: model.aiAPIKey) { _, _ in
-                                        model.saveAIAPIKey()
-                                    }
 
                                     Button {
                                         showKey.toggle()
@@ -2103,25 +1158,30 @@ private struct NBAISettingsView: View {
                                 .frame(minHeight: 54)
                             }
                         }
-                    }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    NBSectionHeader(title: "智能配合")
-                    NBCard(padding: 0, radius: 22) {
-                        VStack(spacing: 0) {
-                            Toggle("参考剪贴板内容", isOn: $model.config.activeAIIncludeClipboard)
-                                .padding(.horizontal, 18)
-                                .frame(minHeight: 54)
-                            Divider().opacity(0.24).padding(.leading, 18)
-                            Toggle("听写自动套用输入习惯", isOn: $model.config.activeAISceneRulesEnabled)
-                                .padding(.horizontal, 18)
-                                .frame(minHeight: 54)
+                        if dirty {
+                            Text("保存前继续使用原来的模型。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            Button("保存并使用自定义接口") { applyCustom() }
+                                .buttonStyle(.borderedProminent).disabled(!canSave || model.isTestingAI)
                         }
-                        .font(.body)
-                        .tint(Color(red: 0.44, green: 0.36, blue: 0.96))
+                        if NBAISecretStore.hasAPIKey {
+                            Button("移除已存密钥", role: .destructive) { confirmRemoval = true }
+                                .font(.subheadline)
+                                .confirmationDialog("移除已存密钥并切换到内置服务？", isPresented: $confirmRemoval, titleVisibility: .visible) {
+                                    Button("移除密钥", role: .destructive) {
+                                        NBAISecretStore.saveAPIKey("")
+                                        if NBAISecretStore.hasAPIKey {
+                                            model.saveError = "密钥未能移除。"
+                                        } else {
+                                            secret = ""
+                                            selectCustom(false)
+                                        }
+                                    }
+                                    Button("取消", role: .cancel) {}
+                                }
+                        }
                     }
+                    .transition(.opacity)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -2135,7 +1195,7 @@ private struct NBAISettingsView: View {
                             .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(NBTheme.primaryButtonBg))
                             .foregroundStyle(NBTheme.primaryButtonFg)
                     }
-                    .disabled(model.isTestingAI)
+                    .disabled(model.isTestingAI || (custom && dirty))
 
                     if !model.aiTestDetail.isEmpty {
                         HStack(spacing: 8) {
@@ -2156,42 +1216,20 @@ private struct NBAISettingsView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(NBTheme.canvas.ignoresSafeArea())
+        .onAppear {
+            guard !initialized else { return }
+            initialized = true
+            address = model.config.activeAIBaseURL
+            name = model.config.activeAIModel
+            secret = NBAISecretStore.loadAPIKey()
+            usingStoredKey = !secret.isEmpty
+            let mode = model.config.activeAIProviderMode
+            custom = mode == .direct || (mode == .auto && !secret.isEmpty)
+            dirty = custom && !canSave
+        }
+        .onDisappear { showKey = false }
         .navigationTitle("云端模型")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct SettingsNavRow: View {
-    let icon: String
-    let title: String
-    let detail: String
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(NBTheme.primaryInk)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(NBTheme.surfaceSubtle))
-
-            Text(title)
-                .font(.body.weight(.medium))
-                .foregroundStyle(NBTheme.primaryInk)
-
-            Spacer(minLength: 8)
-
-            Text(detail)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 15)
-        .contentShape(Rectangle())
     }
 }
 
@@ -3105,6 +2143,21 @@ private struct NBInputExperienceSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 12) {
+                    NBSectionHeader(title: "润色模式")
+                    Picker("润色模式", selection: $model.config.polishProvider) {
+                        ForEach(NBPolishProvider.allCases, id: \.self) { provider in
+                            Text(provider.title).tag(provider)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: model.config.polishProvider) { _, _ in model.probeServices() }
+                    Text(model.config.polishProvider == .local
+                         ? "由显卡机上的 Q4 处理。"
+                         : "与 AI 对话共用「云端模型」中的配置。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
                     NBSectionHeader(title: "润色力度")
                     NBCard(padding: 0, radius: 22) {
                         VStack(spacing: 0) {
@@ -3218,7 +2271,7 @@ private struct NBServerSettingsView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(NBTheme.canvas.ignoresSafeArea())
-        .navigationTitle("服务端连接")
+        .navigationTitle("服务连接")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -3258,7 +2311,7 @@ private struct NBGestureSettingsView: View {
             .padding(.bottom, 32)
         }
         .background(NBTheme.canvas.ignoresSafeArea())
-        .navigationTitle("手势与法术")
+        .navigationTitle("快捷手势")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

@@ -1,5 +1,5 @@
-// 菜单栏：图标本身就是状态（平时单色 NB，说话时声波变红，识别中声波轮流亮，连不上 / 暂停时变灰）。
-// 菜单参考微信输入法，只放每天会碰的东西（design/mockup.html 第 3 节）。
+// 菜单栏用四段音波组成 N，右侧符号表示听写或需留意的状态。
+// 左右键共用一份菜单；重输必须沿用打开菜单前捕获的编辑器。
 
 import Cocoa
 
@@ -9,13 +9,57 @@ final class MenuBar: NSObject, NSMenuDelegate {
         case offline            // 连不上
         case noLocalNetwork     // 连不上，因为没允许访问本地网络
         case needsAccess        // 没有辅助功能权限
+        case needsMicrophone
         case paused
+
+        var title: String {
+            switch self {
+            case .ready: return "已连接 ITX"
+            case .offline: return "连接中断"
+            case .noLocalNetwork: return "需要本地网络权限"
+            case .needsAccess: return "需要辅助功能权限"
+            case .needsMicrophone: return "需要麦克风权限"
+            case .paused: return "已暂停"
+            }
+        }
+
+        var color: NSColor { self == .ready ? UI.green : self == .paused ? .secondaryLabelColor : UI.orange }
+
+        var detail: String? {
+            switch self {
+            case .ready: return nil
+            case .offline: return "正在尝试重新连接"
+            case .noLocalNetwork: return "请允许 NB 输入法访问本地网络"
+            case .needsAccess: return "请检查辅助功能权限"
+            case .needsMicrophone: return "请允许 NB 输入法使用麦克风"
+            case .paused: return "听写已暂停，仍可查看记录"
+            }
+        }
     }
 
     struct State: Equatable {
         var status = Status.offline
         var recording = false
         var thinking = false
+
+        // 断线时仍有可能在收音。后台任务不能盖住暂停和需要用户操作的状态。
+        func glyph(level: Int, frame: Int?) -> Glyph.MenuState {
+            if recording { return .recording(level) }
+            switch status {
+            case .ready: return thinking ? .thinking(frame) : .normal
+            case .paused: return .paused
+            case .offline: return .offline
+            case .noLocalNetwork, .needsAccess, .needsMicrophone: return .permission
+            }
+        }
+
+        var description: String {
+            var parts = ["NB 输入法"]
+            if recording { parts.append("正在听写") }
+            else if thinking { parts.append("正在处理文字") }
+            if status != .ready || parts.count == 1 { parts.append(status.title) }
+            return parts.joined(separator: " · ")
+        }
     }
 
     var onPause: (() -> Void)?
@@ -28,7 +72,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
     var retypeIsCurrent: ((HistoryEntry) -> (() -> Bool))?
     var anchorForRetype: (PasteFocus?) -> PasteFocus? = { $0 }
     var preferredRecovery: UUID?
-    var onTune: (() -> Void)?
+    var onAI: (() -> Void)?
+    var onHistory: (() -> Void)?
+    var onCorrect: ((HistoryEntry) -> Void)?
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
@@ -36,11 +82,16 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private var state = State()
     private var spin: Timer?
     private var spinFrame = 0
+    private var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    private var level = 0
+    private var lastLevelUpdate: TimeInterval = 0
+    private var displayed: Glyph.MenuState?
+    private var images: [Glyph.MenuState: NSImage] = [:]
+    private var menuAppearance: NSKeyValueObservation?
     private var tracking = false
     private var preparedForOpen = false
     private let recentEntries: () -> [HistoryEntry]
     private let hotkeys: () -> [UInt16]
-    private let tuningHint: () -> (text: String, due: Bool)?
     private let retypeAction: RetypeAction
     private let copy: (String) -> Void
     private let captureDestination: () -> PasteFocus?
@@ -49,26 +100,11 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     init(recentEntries: @escaping () -> [HistoryEntry] = { History.items },
          hotkeys: @escaping () -> [UInt16] = { Settings.current.hotkeyCodes },
-         editedCount: (() -> Int)? = nil,
-         tuningHint: (() -> (text: String, due: Bool)?)? = nil,
          retypeAction: RetypeAction = RetypeAction(),
          captureDestination: @escaping () -> PasteFocus? = { PasteFocus.capture(app: NSWorkspace.shared.frontmostApplication, beforeMenu: true) },
          copy: @escaping (String) -> Void = Paster.copy) {
         self.recentEntries = recentEntries
         self.hotkeys = hotkeys
-        if let tuningHint {
-            self.tuningHint = tuningHint
-        } else if let editedCount {
-            self.tuningHint = {
-                let n = editedCount()
-                return n > 0 ? ("已攒 \(n) 处改字", n >= 15) : nil
-            }
-        } else {
-            self.tuningHint = {
-                let st = Tuning.status()
-                return st.menuHint.map { ($0, st.isDue) }
-            }
-        }
         self.captureDestination = captureDestination
         self.retypeAction = retypeAction
         self.copy = copy
@@ -78,30 +114,80 @@ final class MenuBar: NSObject, NSMenuDelegate {
         statusItem.button?.target = self
         statusItem.button?.action = #selector(openStatusMenu)
         statusItem.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        statusItem.button?.toolTip = "NB 输入法"
+        // 菜单栏可以与 App 窗口深浅不同。静音或减少动态时也要及时换色。
+        menuAppearance = statusItem.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            guard let self else { return }
+            self.images = self.images.filter { $0.key.isTemplate }
+            if self.state.recording {
+                self.displayed = nil
+                self.display(.recording(self.level))
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         update(state)
     }
 
+    deinit {
+        spin?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    @objc private func displayOptionsChanged() {
+        reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        update(state)
+    }
+
+    private func display(_ glyph: Glyph.MenuState) {
+        guard displayed != glyph, let button = statusItem.button else { return }
+        let image = images[glyph] ?? Glyph.menuBarImage(glyph,
+            dark: button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        images[glyph] = image
+        button.image = image
+        displayed = glyph
+    }
+
+    // 复用录音路径已有的音量；不增加音频采集或计时器。静音时保留红点。
+    func updateLevel(_ value: Float, at now: TimeInterval) {
+        guard state.recording, !reduceMotion, now - lastLevelUpdate >= 0.1 else { return }
+        lastLevelUpdate = now
+        let next = value > 0.65 ? 3 : value > 0.35 ? 2 : value > 0.08 ? 1 : 0
+        guard level != next else { return }
+        level = next
+        display(.recording(level))
+    }
+
     func update(_ s: State) {
+        if s.recording != state.recording || reduceMotion {
+            level = 0
+            lastLevelUpdate = 0
+        }
         state = s
-        if s.thinking && !s.recording {
+        let glyph = s.glyph(level: level, frame: reduceMotion ? nil : spinFrame)
+        if case .thinking(.some) = glyph {
             if spin == nil {
-                let t = Timer(timeInterval: 0.35, repeats: true) { [weak self] _ in
-                    guard let self else { return }
-                    self.spinFrame += 1
-                    self.statusItem.button?.image = Glyph.menuBarImage(.thinking(self.spinFrame))
+                let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
+                    guard let self, self.spin === timer else { timer.invalidate(); return }
+                    self.spinFrame = (self.spinFrame + 1) % Glyph.sweepFrames
+                    self.display(.thinking(self.spinFrame))
                 }
-                RunLoop.main.add(t, forMode: .common)
+                t.tolerance = 0.03
                 spin = t
+                RunLoop.main.add(t, forMode: .common)
             }
         } else {
             spin?.invalidate()
             spin = nil
+            spinFrame = 0
         }
-        let glyph: Glyph.MenuState = s.recording ? .recording : s.thinking ? .thinking(spinFrame) : s.status == .ready ? .normal : .dimmed
-        statusItem.button?.image = Glyph.menuBarImage(glyph)
-        header.status = s.status
-        // 只在打开时重建菜单。扫描改字记录不应阻塞录音或投递。
+        display(glyph)
+        let description = s.description
+        if let button = statusItem.button, button.toolTip != description {
+            button.toolTip = description
+            button.setAccessibilityLabel(description)
+        }
+        if header.status != s.status { header.status = s.status }
+        // 只在打开时重建菜单，避免打断投递或重置目标。
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -166,81 +252,80 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let head = NSMenuItem()
         head.view = headerView
         targetMenu.addItem(head)
+        switch state.status {
+        case .offline:
+            targetMenu.addItem(item("重新连接", "", symbol: "arrow.clockwise") { [weak self] in self?.onReconnect?() })
+        case .noLocalNetwork:
+            targetMenu.addItem(item("打开本地网络权限…", "", symbol: "network") { [weak self] in self?.onLocalNetwork?() })
+            targetMenu.addItem(item("重新连接", "", symbol: "arrow.clockwise") { [weak self] in self?.onReconnect?() })
+        case .needsAccess, .needsMicrophone:
+            let title = state.status == .needsAccess ? "检查辅助功能权限…" : "检查麦克风权限…"
+            targetMenu.addItem(item(title, "", symbol: "lock") { [weak self] in self?.onAccess?() })
+        default: break
+        }
         targetMenu.addItem(.separator())
 
-        // 最近识别：二级菜单列最近 5 条，点一下复制；最新一条直接摆在外面，点一下重新输入到当前输入框
         let entries = recentEntries()
-        let recent = Array(entries.prefix(5))
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-        for e in recent {
-            sub.addItem(recentLine(e.text, width: e.delivery.copyHint == nil ? 300 : 200,
-                                   hint: e.delivery.copyHint, enabled: e.delivery != .waiting) { [copy] in copy(e.text) })
+        if let last = entries.first {
+            // 失败句可能早已不在最近五条内。保留单独恢复入口，纠正仍引用真正的上一句。
+            let recovery = entries.first { $0.id == preferredRecovery && $0.needsPasteRecovery }
+                ?? entries.first(where: \.needsPasteRecovery)
+            if let recovery {
+                if regularDestination?.native != nil || recoveryEditor != nil {
+                    targetMenu.addItem(retypeLine(recovery, hint: "重新输入未写入的文字", editor: recoveryEditor))
+                }
+                targetMenu.addItem(recentLine(recovery.text, width: 162, hint: "复制未写入的文字") { [copy] in copy(recovery.text) })
+            }
+            if last.id != recovery?.id {
+                if regularDestination?.native != nil && last.delivery.canRetype {
+                    targetMenu.addItem(retypeLine(last, hint: "重新输入上一句"))
+                } else {
+                    targetMenu.addItem(recentLine(last.text, width: 184, hint: last.delivery.copyHint ?? "复制上一句",
+                                                  enabled: last.delivery != .waiting) { [copy] in copy(last.text) })
+                }
+            }
+            let correct = item("纠正上一句…", "", symbol: "pencil") { [weak self] in self?.onCorrect?(last) }
+            correct.isEnabled = last.delivery != .waiting
+            correct.toolTip = correct.isEnabled ? "引用到 AI 对话，确认后再发送" : "正在等待输入"
+            targetMenu.addItem(correct)
+
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            for e in entries.prefix(5) {
+                let hint = e.needsPasteRecovery ? "未写入 · 复制" : e.delivery.copyHint ?? "复制"
+                sub.addItem(recentLine(e.text, width: 184, hint: hint, enabled: e.delivery != .waiting) { [copy] in copy(e.text) })
+            }
+            sub.addItem(.separator())
+            sub.addItem(item("查看全部记录", "", symbol: "list.bullet") { [weak self] in self?.onHistory?() })
+            let recent = NSMenuItem(title: "最近记录", action: nil, keyEquivalent: "")
+            recent.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
+            recent.submenu = sub
+            targetMenu.addItem(recent)
+            targetMenu.addItem(.separator())
         }
-        if recent.isEmpty {
-            let none = NSMenuItem(title: "还没有记录", action: nil, keyEquivalent: "")
-            none.isEnabled = false
-            sub.addItem(none)
-        }
-        let recentItem = NSMenuItem(title: "最近识别", action: nil, keyEquivalent: "")
-        recentItem.submenu = sub
-        targetMenu.addItem(recentItem)
         if let id = Paster.recoveryID {
-            let restore = item("找回上次输入前的剪贴板", "") {
+            let restore = item("找回输入前的剪贴板", "", symbol: "arrow.uturn.backward") {
                 if !Paster.recover(id) { NSSound.beep() }
             }
             restore.toolTip = "用输入前的内容替换当前剪贴板。两分钟内可找回一次。"
             targetMenu.addItem(restore)
+            targetMenu.addItem(.separator())
         }
-        let recovery = entries.first { $0.id == preferredRecovery && $0.needsPasteRecovery }
-            ?? entries.first(where: \.needsPasteRecovery)
-        if let recovery {
-            if regularDestination?.native != nil || recoveryEditor != nil {
-                targetMenu.addItem(retypeLine(recovery, hint: "重新输入未发送结果", editor: recoveryEditor))
-            }
-            targetMenu.addItem(recentLine(recovery.text, width: 200, hint: "复制未发送结果") { [copy] in copy(recovery.text) })
-        }
-        if let last = recent.first, last.id != recovery?.id {
-            if regularDestination?.native != nil && last.delivery.canRetype {
-                targetMenu.addItem(retypeLine(last, hint: "重新输入"))
-            } else {
-                targetMenu.addItem(recentLine(last.text, width: 200, hint: last.delivery.copyHint ?? "复制本句", enabled: last.delivery != .waiting) { [copy] in copy(last.text) })
-            }
-        }
+        targetMenu.addItem(item("打开 AI", "", symbol: "sparkles") { [weak self] in self?.onAI?() })
+        targetMenu.addItem(item("设置…", ",", symbol: "slider.horizontal.3") { [weak self] in self?.onSettings?() })
         targetMenu.addItem(.separator())
-
-        switch state.status {
-        case .offline:
-            targetMenu.addItem(item("重新连接", "") { [weak self] in self?.onReconnect?() })
-        case .noLocalNetwork:
-            targetMenu.addItem(item("打开本地网络权限…", "") { [weak self] in self?.onLocalNetwork?() })
-            targetMenu.addItem(item("重新连接", "") { [weak self] in self?.onReconnect?() })
-        case .needsAccess:
-            targetMenu.addItem(item("打开辅助功能权限…", "") { [weak self] in self?.onAccess?() })
-        default:
-            break
-        }
-        let pause = item("暂停语音输入", "") { [weak self] in self?.onPause?() }
-        pause.state = state.status == .paused ? .on : .off
-        targetMenu.addItem(pause)
-        // 与 Agent 更新记忆：达到节奏时高亮提醒，点一下直接复制提示词
-        let tune = item("与 Agent 更新记忆…", "") { [weak self] in self?.onTune?() }
-        if let badge = tuningHint() {
-            let color: NSColor = badge.due
-                ? UI.dynamic(light: NSColor(hex: 0x1A73E8), dark: NSColor(hex: 0x669DF6))
-                : .tertiaryLabelColor
-            hint(tune, badge.text, at: 268, color: color, bold: badge.due)
-        }
-        tune.toolTip = "复制一段提示词粘给你的 Agent：它会读本机改字记录、词库和配置，帮你一起迭代输入法"
-        targetMenu.addItem(tune)
-        targetMenu.addItem(item("设置…", ",") { [weak self] in self?.onSettings?() })
-        targetMenu.addItem(.separator())
-        let quit = NSMenuItem(title: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let paused = state.status == .paused
+        targetMenu.addItem(item(paused ? "恢复语音输入" : "暂停语音输入", "", symbol: paused ? "waveform" : "pause") {
+            [weak self] in self?.onPause?()
+        })
+        let quit = NSMenuItem(title: "退出 NB 输入法", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
         targetMenu.addItem(quit)
     }
 
-    private func item(_ title: String, _ key: String, _ f: @escaping () -> Void) -> NSMenuItem {
+    private func item(_ title: String, _ key: String, symbol: String? = nil, _ f: @escaping () -> Void) -> NSMenuItem {
         let m = ClosureMenuItem(title: title, action: #selector(ClosureMenuItem.run), keyEquivalent: key)
+        if let symbol { m.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
         m.target = m
         m.f = f
         return m
@@ -248,7 +333,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     private func retypeLine(_ entry: HistoryEntry, hint: String, editor: NativeTextDelivery? = nil) -> NSMenuItem {
         let beforeMenu = regularDestination
-        return recentLine(entry.text, width: 200, hint: hint) { [weak self] in
+        return recentLine(entry.text, width: 162, hint: hint) { [weak self] in
             guard let self else { return }
             // 菜单自己的点击和键盘选择已结束。从这里起，新的操作须使重输失效。
             let destination = self.anchorForRetype(beforeMenu)
@@ -269,7 +354,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
     /// 「“提个 bug，我一说 ClawChat，它就…”      重新输入」
     private func recentLine(_ text: String, width: CGFloat, hint: String? = nil, enabled: Bool = true, _ f: @escaping () -> Void) -> NSMenuItem {
         let font = NSFont.menuFont(ofSize: 0)
-        var shown = text.replacingOccurrences(of: "\n", with: " ")
+        // 先截取开头，避免长篇听写每删一字就重新测量整段。
+        var shown = String(text.prefix(96)).replacingOccurrences(of: "\n", with: " ")
+        if shown.utf8.count < text.utf8.count { shown += "…" }
         let fits = { (s: String) in ("“\(s)”" as NSString).size(withAttributes: [.font: font]).width <= width }
         if !fits(shown) {
             while !shown.isEmpty, !fits(shown + "…") { shown.removeLast() }
@@ -286,13 +373,13 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     /// 标题右边靠右放一段提示小字
-    private func hint(_ m: NSMenuItem, _ hint: String, at x: CGFloat, color: NSColor = .tertiaryLabelColor, bold: Bool = false) {
+    private func hint(_ m: NSMenuItem, _ hint: String, at x: CGFloat) {
         let ps = NSMutableParagraphStyle()
         ps.tabStops = [NSTextTab(textAlignment: .right, location: x)]
         let s = NSMutableAttributedString(string: m.title, attributes: [.font: NSFont.menuFont(ofSize: 0), .paragraphStyle: ps])
-        let font = bold ? NSFont.systemFont(ofSize: 11.5, weight: .medium) : NSFont.menuFont(ofSize: 12)
+        let font = NSFont.menuFont(ofSize: 12)
         s.append(NSAttributedString(string: "\t" + hint, attributes: [
-            .font: font, .foregroundColor: color, .paragraphStyle: ps,
+            .font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: ps,
         ]))
         m.attributedTitle = s
     }
@@ -308,8 +395,15 @@ private final class ClosureMenuItem: NSMenuItem {
 
 /// 菜单第一行：连接状态 + 当前快捷键（设了两个就都列出来）
 private final class MenuHeader: NSView {
-    var status = MenuBar.Status.offline { didSet { needsDisplay = true } }
-    var hotkeys: [String] = [] { didSet { needsDisplay = true } }
+    var status = MenuBar.Status.offline { didSet { refreshLabel() } }
+    var hotkeys: [String] = [] { didSet { refreshLabel() } }
+
+    private func refreshLabel() {
+        needsDisplay = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(status.title + "，" + (status.detail ?? "按住 " + hotkeys.joined(separator: " 或 ") + " 说话"))
+    }
 
     init() { super.init(frame: NSRect(x: 0, y: 0, width: 284, height: 52)) }
     required init?(coder: NSCoder) { fatalError() }
@@ -317,15 +411,7 @@ private final class MenuHeader: NSView {
     override var isFlipped: Bool { true }
 
     override func draw(_ dirty: NSRect) {
-        let (color, title): (NSColor, String) = {
-            switch status {
-            case .ready: return (UI.green, "已连接 ITX")
-            case .offline: return (UI.orange, "连不上 ITX · 正在重试")
-            case .noLocalNetwork: return (UI.orange, "连不上 ITX · 本地网络没允许")
-            case .needsAccess: return (UI.orange, "需要打开辅助功能权限")
-            case .paused: return (.tertiaryLabelColor, "已暂停语音输入")
-            }
-        }()
+        let (color, title) = (status.color, status.title)
         let x: CGFloat = 14
         color.setFill()
         NSBezierPath(ovalIn: NSRect(x: x, y: 12.5, width: 7, height: 7)).fill()
@@ -333,6 +419,10 @@ private final class MenuHeader: NSView {
         (title as NSString).draw(at: NSPoint(x: x + 15, y: 7), withAttributes: bold)
 
         let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor]
+        if let detail = status.detail {
+            (detail as NSString).draw(at: NSPoint(x: x + 15, y: 28), withAttributes: small)
+            return
+        }
         let line = NSMutableAttributedString(string: "按住 ", attributes: small)
         for (i, hotkey) in hotkeys.enumerated() {
             if i > 0 { line.append(NSAttributedString(string: " 或 ", attributes: small)) }

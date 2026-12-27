@@ -22,7 +22,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private let deliveryOrder = DictationDeliveryOrder()
     private lazy var capsule = Capsule()
     private var menuBar: MenuBar?
-    private lazy var settingsWindow = SettingsWindow(host: self)
+    @MainActor private lazy var settingsWindow = SettingsWindow(host: self)
     private lazy var onboarding = Onboarding()
     private let edits = EditWatcher()
 
@@ -205,6 +205,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             self.cancelRecording("组合键")
         }
         onboarding.onDone = { [weak self] in self?.refreshStatus() }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) {
+            [weak self] _ in self?.refreshStatus()
+        }
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             self?.settingsChanged()
         }
@@ -219,6 +222,12 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             onboarding.show()
         }
         waitForAccessibility(first: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard demo == nil else { return true }
+        openWindow(.ai)
+        return false
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -727,6 +736,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             else { capsule.hide() }
         }
         capsule.setLevel(v)
+        menuBar?.updateLevel(v, at: now)
         pending += samples
         if phase != .holding, pending.count >= 1600 { flush() }
     }
@@ -1339,23 +1349,39 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     // MARK: 菜单栏
 
+    private func toggleVoiceInput() {
+        hotkey.paused.toggle()
+        if hotkey.paused {
+            previousSentence.clear()
+            dismissPendingProposal()
+            cancelPendingEdit()
+        }
+        Log.w(hotkey.paused ? "暂停语音输入" : "恢复语音输入")
+        if hotkey.paused, phase != .idle { cancelRecording("暂停") }
+        refreshStatus()
+    }
+
+    func resumeVoiceInput() {
+        if hotkey.paused { toggleVoiceInput() }
+    }
+
+    // 菜单和演示入口都由 AppKit 主线程调用。输入链路本身不要求切换执行器。
+    private func openWindow(_ tab: SettingsWindow.Tab, quoting entry: HistoryEntry? = nil) {
+        MainActor.assumeIsolated {
+            if let entry { settingsWindow.quote(entry) }
+            else { settingsWindow.show(tab) }
+        }
+    }
+
     private func setupMenuBar() {
         let m = MenuBar()
         m.anchorForRetype = { [weak self] in self?.anchored($0) }
-        m.onPause = { [weak self] in
-            guard let self else { return }
-            self.hotkey.paused.toggle()
-            if self.hotkey.paused {
-                self.previousSentence.clear()
-                self.dismissPendingProposal()
-                self.cancelPendingEdit()
-            }
-            Log.w(self.hotkey.paused ? "暂停语音输入" : "恢复语音输入")
-            if self.hotkey.paused, self.phase != .idle { self.cancelRecording("暂停") }
-            self.refreshStatus()
-        }
+        m.onPause = { [weak self] in self?.toggleVoiceInput() }
         m.onReconnect = { [weak self] in self?.connect() }
-        m.onSettings = { [weak self] in self?.settingsWindow.show() }
+        m.onSettings = { [weak self] in self?.openWindow(.settings) }
+        m.onHistory = { [weak self] in self?.openWindow(.history) }
+        m.onAI = { [weak self] in self?.openWindow(.ai) }
+        m.onCorrect = { [weak self] entry in self?.openWindow(.ai, quoting: entry) }
         m.retypeIsCurrent = { [weak self] entry in
             guard let self, self.phase == .idle, !self.deliveryOrder.contains(entry.id), !self.pasteFlow.contains(entry.id) else { return { false } }
             let owner = UUID()
@@ -1378,11 +1404,6 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             self.capsule.updatePasteFeedback(.targetChanged, isCurrent: true)
             self.refreshStatus()
         }
-        m.onTune = { [weak self] in
-            Paster.copy(Tuning.prompt())
-            Log.w("复制了调优提示词")
-            self?.capsule.show(.note("wand.and.stars", "提示词已复制 · 粘给你的 Agent"), for: 2.5)
-        }
         m.onAccess = { [weak self] in self?.onboarding.show() }
         m.onLocalNetwork = {
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!)
@@ -1391,13 +1412,24 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         refreshStatus()
     }
 
+    var voiceStatus: MenuBar.Status {
+        if hotkey.paused { return .paused }
+        if !hotkey.installed && !(demo != nil && AXIsProcessTrusted()) { return .needsAccess }
+        if demo == nil && !Onboarding.micOK { return .needsMicrophone }
+        if client.connected { return .ready }
+        return localNetworkBlocked ? .noLocalNetwork : .offline
+    }
+
+    private var lastVoiceStatus: MenuBar.Status?
+
     private func refreshStatus() {
         guard let menuBar else { return }
         var st = MenuBar.State()
-        // 截图用的那份不装热键（免得和正在用的那份抢），有权限就当装好了
-        let hotkeyReady = hotkey.installed || (demo != nil && AXIsProcessTrusted())
-        st.status = hotkey.paused ? .paused : !hotkeyReady ? .needsAccess : client.connected ? .ready
-            : localNetworkBlocked ? .noLocalNetwork : .offline
+        st.status = voiceStatus
+        if lastVoiceStatus != st.status {
+            lastVoiceStatus = st.status
+            NotificationCenter.default.post(name: .voiceStatusChanged, object: nil)
+        }
         st.recording = phase == .recording || phase == .finishing
         st.thinking = !releasedAt.isEmpty || polishing > 0 || pasteFlow.isBusy
         menuBar.update(st)
@@ -1592,7 +1624,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         case "menu": DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.menuBar?.popUp() }
         default:
             if what.hasPrefix("settings:"), let i = Int(what.dropFirst(9)), let tab = SettingsWindow.Tab(rawValue: i) {
-                settingsWindow.show(tab)
+                openWindow(tab)
             }
         }
     }

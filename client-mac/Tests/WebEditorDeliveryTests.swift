@@ -122,13 +122,13 @@ import WebKit
 
         _ = js("selectOriginal()")
         let entry = HistoryEntry(text: sample, date: Date(), seconds: 0, app: "fixture", delivery: .notSent)
-        let bar = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, editedCount: { 0 },
+        let bar = MenuBar(recentEntries: { [entry] }, hotkeys: { [] },
                           retypeAction: RetypeAction(observe: { _ in nil }), captureDestination: { target },
                           copy: { _ in fatalError("retype changed the clipboard") })
         var repeated: [PasteStatus]?
         bar.onRetype = { entry, _, destination in repeated = deliver(entry.text, to: destination) }
         let menu = bar.contextMenu()
-        let retry = menu.items.first { $0.attributedTitle?.string.contains("重新输入未发送结果") == true }
+        let retry = menu.items.first { $0.attributedTitle?.string.contains("重新输入未写入的文字") == true }
         if let retry { menu.performActionForItem(at: menu.index(of: retry)) }
         check(wait(2, until: { repeated != nil }) && repeated == [.posted, .observed], "explicit menu retype confirmed")
         check(exact() && posted == 2, "each action replaced its selection exactly once")

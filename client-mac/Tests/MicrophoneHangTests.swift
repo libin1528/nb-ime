@@ -62,7 +62,7 @@ private final class QuitProbe: NSObject, NSApplicationDelegate {
     let gates: Gates
     let capture: MicrophoneCapture
     let controller: AppController
-    let bar = MenuBar(recentEntries: { [] }, hotkeys: { [61] }, editedCount: { 0 })
+    let bar = MenuBar(recentEntries: { [] }, hotkeys: { [61] })
     var paused = false
 
     init(gates: Gates) {
@@ -79,7 +79,7 @@ private final class QuitProbe: NSObject, NSApplicationDelegate {
             self.bar.onPause = { self.paused = true }
             self.bar.menuWillOpen(self.bar.menu)
             self.bar.menuNeedsUpdate(self.bar.menu)
-            for title in ["暂停语音输入", "退出"] {
+            for title in ["暂停语音输入", "退出 NB 输入法"] {
                 self.bar.menu.performActionForItem(at: self.bar.menu.indexOfItem(withTitle: title))
             }
         }

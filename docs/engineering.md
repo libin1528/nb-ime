@@ -11,7 +11,7 @@
 
 ## Customize the clients
 
-Mac uses the [voice waveform](../client-mac/Sources/VoiceStaff.swift) by default. [Appearance settings](../client-mac/Sources/AppearancePane.swift) also offer Antigravity, AI Glow, Frosted Glass and Minimal Flat. The [capsule](../client-mac/Sources/Capsule.swift) can sit at the bottom of the screen or near the insertion point. The [AI panel](../client-ios/Keyboard/NBAIPanelView.swift), [habit editor](../client-ios/App/NBHabitStrategyView.swift), [typing keyboard](../client-ios/Keyboard/NBTypingKeyboardView.swift) and [gesture recognizer](../client-ios/Keyboard/NBCanvasGesture.swift) are useful entry points on iPhone.
+Mac uses the [voice waveform](../client-mac/Sources/VoiceStaff.swift) by default. [Appearance settings](../client-mac/Sources/AppearancePane.swift) also offer Antigravity, AI Glow, Frosted Glass and Minimal Flat. The [capsule](../client-mac/Sources/Capsule.swift) can sit at the bottom of the screen or near the insertion point. The [AI panel](../client-ios/Keyboard/NBAIPanelView.swift), [shared AI conversation](../client-mac/Sources/NBChatView.swift), [profile import preview](../client-ios/App/NBProfileSyncView.swift), [typing keyboard](../client-ios/Keyboard/NBTypingKeyboardView.swift) and [gesture recognizer](../client-ios/Keyboard/NBCanvasGesture.swift) are useful entry points on iPhone.
 
 ## Mac diagnostics
 

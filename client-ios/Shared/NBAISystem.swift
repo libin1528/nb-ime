@@ -1121,6 +1121,14 @@ final class NBAIClient {
 
     // MARK: - 底层请求发送
 
+    func chat(_ messages: [[String: String]], completion: @escaping (Result<String, Error>) -> Void) {
+        let config = NBConfig.load()
+        prepareRoute(config: config) { [self] route in
+            sendChatCompletion(route: route, config: config, messages: messages, temperature: 0.2,
+                               maxTokens: 2048, expectJSON: true, timeoutSeconds: 24, completion: completion)
+        }
+    }
+
     private func sendChatCompletion(
         route: Route,
         config: NBConfig,

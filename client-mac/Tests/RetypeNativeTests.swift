@@ -63,7 +63,7 @@ import Cocoa
         var copied: [String] = [], retried = 0
         let entry = HistoryEntry(text: text, date: Date(), seconds: 0, app: "fixture", delivery: .notSent)
         let action = RetypeAction(observe: { beforeMenu in observe(beforeMenu: beforeMenu) })
-        let bar = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, editedCount: { 0 }, retypeAction: action,
+        let bar = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, retypeAction: action,
                           captureDestination: { nil }, copy: { value in
                               copied.append(value); pb.clearContents(); pb.setString(value, forType: .string)
                           })

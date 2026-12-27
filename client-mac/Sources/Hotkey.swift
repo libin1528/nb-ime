@@ -148,7 +148,7 @@ final class Hotkey {
 
     /// 键帽上的字：「⌥ 左 Option」
     static func keyLabel(_ code: UInt16) -> String {
-        let glyph: [UInt16: String] = [61: "⌥", 58: "⌥", 54: "⌘", 55: "⌘", 60: "⇧", 56: "⇧", 62: "⌃", 59: "⌃", 63: "fn"]
+        let glyph: [UInt16: String] = [61: "⌥", 58: "⌥", 54: "⌘", 55: "⌘", 60: "⇧", 56: "⇧", 62: "⌃", 59: "⌃"]
         return glyph[code].map { "\($0) \(keyName(code))" } ?? keyName(code)
     }
 

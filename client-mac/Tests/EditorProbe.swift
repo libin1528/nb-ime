@@ -281,11 +281,11 @@ enum EditorProbe {
             guard let active = focusField(model) else { return 1 }
             editor = active
             let entry = HistoryEntry(text: sample, date: Date(), seconds: 0, app: mode, delivery: .notSent)
-            let menu = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, editedCount: { 0 }, copy: { _ in })
+            let menu = MenuBar(recentEntries: { [entry] }, hotkeys: { [] }, copy: { _ in })
             var ok = false
             menu.onRetype = { _, valid, destination in ok = insert(destination, phase: "menu", valid: { valid?() ?? true }) }
             let popup = menu.contextMenu()
-            guard let item = popup.items.first(where: { $0.attributedTitle?.string.contains("重新输入未发送结果") == true }) else { return 1 }
+            guard let item = popup.items.first(where: { $0.attributedTitle?.string.contains("重新输入未写入的文字") == true }) else { return 1 }
             popup.performActionForItem(at: popup.index(of: item))
             wait(1.8)
             guard ok else { return 1 }

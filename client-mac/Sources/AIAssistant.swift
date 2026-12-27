@@ -18,6 +18,12 @@ enum AIAssistant {
         private static var cachedRules: [NBAISceneRule] = []
         private static var loadedOnce = false
 
+        static func invalidate() {
+            lock.lock()
+            loadedOnce = false
+            lock.unlock()
+        }
+
         static func load() -> [NBAISceneRule] {
             let mod = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
             lock.lock()
@@ -125,7 +131,8 @@ enum AIAssistant {
         }
 
         static func candidateRules(for text: String) -> [NBAISceneRule] {
-            NBAISceneRuleMatcher.candidateRules(for: text, from: load())
+            guard Settings.current.aiSceneRulesEnabled else { return [] }
+            return NBAISceneRuleMatcher.candidateRules(for: text, from: load())
         }
     }
 
@@ -325,6 +332,12 @@ enum AIAssistant {
             let ruleName = (json["rule_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             done(ruleName?.isEmpty == false ? ruleName : candidates.first?.name, output)
         }
+    }
+
+    static func chat(_ messages: [[String: String]], done: @escaping (Result<String, Error>) -> Void) {
+        let settings = Settings.current
+        send(messages: messages, temperature: 0.2, maxTokens: 2048, timeout: 24,
+             services: VoiceEdit.endpoints(settings), index: 0, settings: settings, done: done)
     }
 
     private static func send(

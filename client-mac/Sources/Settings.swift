@@ -21,6 +21,7 @@ struct Settings {
     var language = "auto"
     var restoreClipboard = true
     var stripShortTrailingPeriod = true
+    var aiSceneRulesEnabled = true
     var commaBetween = true   // 接着上一句说时，上一句末尾没标点就在这一句开头补逗号
     var hudPosition = "bottom"       // bottom 屏幕底部 / caret 跟着光标
     var capsuleSkin = CapsuleSkin.staff
@@ -98,6 +99,7 @@ struct Settings {
         if let v = j["language"] as? String { s.language = v }
         if let v = j["restoreClipboard"] as? Bool { s.restoreClipboard = v }
         if let v = j["stripShortTrailingPeriod"] as? Bool { s.stripShortTrailingPeriod = v }
+        if let v = j["aiSceneRulesEnabled"] as? Bool { s.aiSceneRulesEnabled = v }
         if let v = j["commaBetween"] as? Bool { s.commaBetween = v }
         if let v = j["hudPosition"] as? String { s.hudPosition = v }
         s.capsuleSkin = CapsuleSkin(storedValue: j["capsuleSkin"] as? String)
@@ -124,6 +126,7 @@ struct Settings {
     func save() {
         var j: [String: Any] = [
             "useGateway": useGateway, "gatewayOrigin": gatewayOrigin,
+            "aiSceneRulesEnabled": aiSceneRulesEnabled,
             "tunnelHost": tunnelHost, "serverHost": serverHost, "serverPort": serverPort,
             "localPort": localPort, "hotkeyCode": Int(hotkeyCode), "holdThreshold": holdThreshold,
             "tailSeconds": tailSeconds, "language": language, "restoreClipboard": restoreClipboard,

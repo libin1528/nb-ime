@@ -1162,7 +1162,7 @@ enum NBProfileSync {
         let updatedConfig: NBConfig
     }
 
-    static func pullFromMac(config: NBConfig, completion: @escaping (Swift.Result<Result, Error>) -> Void) {
+    static func pullFromMac(config: NBConfig, persist: Bool = true, completion: @escaping (Swift.Result<Result, Error>) -> Void) {
         guard let url = config.syncProfileURL else {
             completion(.failure(NSError(domain: "NBProfileSync", code: -1, userInfo: [NSLocalizedDescriptionKey: "未配置主机地址"])))
             return
@@ -1205,9 +1205,11 @@ enum NBProfileSync {
                 }
             }
             next.lastSyncedAt = Date()
-            if !hotwords.isEmpty { NBHotwordsStore.saveRaw(hotwords) }
-            if !memory.isEmpty { NBMemoryStore.saveRaw(memory) }
-            next.save()
+            if persist {
+                if !hotwords.isEmpty { NBHotwordsStore.saveRaw(hotwords) }
+                if !memory.isEmpty { NBMemoryStore.saveRaw(memory) }
+                next.save()
+            }
             DispatchQueue.main.async {
                 completion(.success(Result(hotwords: hotwords, memory: memory, updatedConfig: next)))
             }

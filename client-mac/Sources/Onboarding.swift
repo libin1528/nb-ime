@@ -40,11 +40,10 @@ final class Onboarding: NSObject, NSWindowDelegate {
     var nsWindow: NSWindow? { window }
 
     private func build() {
-        let icon = NSImageView(image: NSApp.applicationIconImage)
-        icon.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 64).isActive = true
-        let hero = UI.vstack([icon, UI.label("开始用 NB 输入法", size: 17, weight: .semibold), subtitle], spacing: 8, align: .centerX)
-        hero.setCustomSpacing(4, after: hero.arrangedSubviews[1])
+        let hero = UI.vstack([
+            UI.label("开始用 NB 输入法", size: 17, weight: .semibold),
+            subtitle,
+        ], spacing: 4, align: .centerX)
 
         steps = [
             StepView(1, "麦克风", "用来听你说话"),

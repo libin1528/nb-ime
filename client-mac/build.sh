@@ -10,7 +10,7 @@ cd "${0:A:h}"
 APP="$HOME/Applications/NB 输入法.app"
 mkdir -p build
 if [[ " $* " == *" --icon "* || ! -f AppIcon.icns ]]; then
-  swiftc -O Sources/Glyph.swift IconTool/main.swift -o build/make_icon
+  swiftc -O IconTool/main.swift -o build/make_icon
   build/make_icon
 fi
 swiftc -O -swift-version 5 -o build/NBIME Sources/*.swift
