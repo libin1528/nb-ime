@@ -27,7 +27,8 @@ final class KeyboardViewController: UIInputViewController {
     private let bridge = NBWebAudioBridge()
     private let asr = NBASRClient()
     private var config = NBConfig.load()
-    private var agc = NBAudioPreprocess.SoftAGC()
+    private var agc = AudioPreprocess.SoftAGC()
+    private var voiceActivity = AudioPreprocess.VoiceActivity()
     private var tail = AdaptiveTail()
 
     private var phase: CanvasPhase = .idle
@@ -82,6 +83,7 @@ final class KeyboardViewController: UIInputViewController {
     private var undoStack: [UndoAction] = []
     private var deleteRepeatTimer: Timer?
     private var feedbackResetWorkItem: DispatchWorkItem?
+    private var proposalNoticeReset: DispatchWorkItem?
 
     // UI 元素
     private let azerothBackdrop = NBMurlocView()
@@ -202,6 +204,7 @@ final class KeyboardViewController: UIInputViewController {
         aiToastBubble.dismiss(animated: false)
         feedbackResetWorkItem?.cancel()
         feedbackResetWorkItem = nil
+        clearProposalNotice()
         pendingFinalTaskId = nil
         preRollSamples.removeAll()
         haloView.fadeOutTrail()
@@ -1096,6 +1099,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func hideMemoryProposal(animated: Bool) {
         pendingProposal = nil
+        clearProposalNotice()
         memoryProposalView.setVoiceStatus(nil)
         let hideTopBar = aiToastBubble.isShowing
         voiceTopBar.alpha = hideTopBar ? 0 : 1
@@ -1169,10 +1173,7 @@ final class KeyboardViewController: UIInputViewController {
         editTouchStartPoint = event?.allTouches?.first?.location(in: view)
             ?? sender.convert(CGPoint(x: sender.bounds.midX, y: sender.bounds.midY), to: view)
 
-        preRollSamples.removeAll()
-        maxLevelInSession = 0
-        agc.reset()
-        tail.reset()
+        resetVoiceInput()
 
         recordingIntent = .aiCommand(snapshot: snapshot)
         mainVoiceStringRibbon.isAITone = true
@@ -1565,8 +1566,10 @@ final class KeyboardViewController: UIInputViewController {
         invitePromptView.showStatus(msg, icon: icon, color: .label, alpha: 0.90)
 
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.phase == .idle else { return }
+            guard let self else { return }
             self.feedbackResetWorkItem = nil
+            // 若提示在手势判别期间过期，回到 idle 时也能正常恢复提示和剪贴板入口。
+            guard self.phase == .idle else { return }
             self.invitePromptView.showIdleInvite()
             self.updateVoiceClipboardVisibility()
         }
@@ -1681,6 +1684,47 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - 音频桥与 ASR 链路
 
+    /// 三个入口都在开始采集前重置，包括先进入手势判别期的语音画布。
+    private func resetVoiceInput() {
+        preRollSamples.removeAll()
+        maxLevelInSession = 0
+        voiceActivity.reset()
+        agc.reset()
+        tail.reset()
+        clearProposalNotice()
+    }
+
+    private func clearProposalNotice() {
+        guard let reset = proposalNoticeReset else { return }
+        reset.cancel()
+        proposalNoticeReset = nil
+        memoryProposalView.setVoiceStatus(nil)
+    }
+
+    private func finishWithoutSpeech(_ message: String) {
+        deliveryID = nil
+        transition(to: .idle)
+        setPreview("", isMuted: true)
+        if isTypingMode {
+            showTypingNotice(message)
+        } else if isMemoryProposalVisible {
+            memoryProposalView.setVoiceStatus(message, isError: true)
+            let reset = DispatchWorkItem { [weak self] in
+                guard let self, self.phase == .idle, self.isMemoryProposalVisible else { return }
+                self.proposalNoticeReset = nil
+                self.memoryProposalView.setVoiceStatus(nil)
+            }
+            proposalNoticeReset = reset
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: reset)
+        } else {
+            flashCanvasFeedback(message, icon: nil)
+        }
+    }
+
+    private func prepareAudio(_ samples: [Float]) -> [Float] {
+        agc.process(samples, quietSpeech: voiceActivity.containsQuietSpeech(inLast: samples.count))
+    }
+
     @objc private func cancelPendingVoice() {
         guard phase == .processing, currentTaskId != nil, waitingForNetwork else { return }
         cancelListening(silent: false)
@@ -1710,10 +1754,13 @@ final class KeyboardViewController: UIInputViewController {
                 self.memoryProposalView.setVoiceStatus("正在听…")
             }
         }
-        bridge.onAudioChunk = { [weak self] rawSamples, level in
-            guard let self else { return }
-            if level > self.maxLevelInSession { self.maxLevelInSession = level }
-            self.tail.observe(level: level, at: Date().timeIntervalSinceReferenceDate)
+        bridge.onAudioChunk = { [weak self] rawSamples, rawLevel in
+            guard let self, self.phase == .arming || self.currentTaskId != nil else { return }
+            // 显示用电平不参与阈值判断。尾音和增益只参考最近短窗的轻声证据。
+            let level = self.voiceActivity.observe(rawSamples, level: rawLevel)
+            if rawLevel > self.maxLevelInSession { self.maxLevelInSession = rawLevel }
+            self.tail.observe(level: rawLevel, at: Date().timeIntervalSinceReferenceDate,
+                              quietSpeech: self.voiceActivity.recentQuietSpeech)
 
             if self.phase == .arming {
                 self.preRollSamples.append(contentsOf: rawSamples)
@@ -1732,7 +1779,7 @@ final class KeyboardViewController: UIInputViewController {
             } else if self.config.activeSkin == .default {
                 self.mainVoiceStringRibbon.targetLevel = CGFloat(self.phase == .cancelling ? 0.04 : level)
             }
-            let processed = self.agc.process(rawSamples)
+            let processed = self.prepareAudio(rawSamples)
             self.asr.sendAudioChunk(
                 taskId: taskId,
                 samples: processed,
@@ -1824,10 +1871,7 @@ final class KeyboardViewController: UIInputViewController {
         touchDownAt = Date()
         touchStartPoint = pt
         gesturePoints = [pt]
-        preRollSamples.removeAll()
-        maxLevelInSession = 0
-        agc.reset()
-        tail.reset()
+        resetVoiceInput()
         recordingIntent = .dictate
         haloView.isEditingTone = false
         mainVoiceStringRibbon.isAITone = false
@@ -1980,7 +2024,7 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         if !preRollSamples.isEmpty, let taskId = currentTaskId {
-            let processed = agc.process(preRollSamples)
+            let processed = prepareAudio(preRollSamples)
             preRollSamples.removeAll()
             asr.sendAudioChunk(
                 taskId: taskId,
@@ -2046,14 +2090,15 @@ final class KeyboardViewController: UIInputViewController {
     private func sendFinalFrameNow(taskId: String) {
         guard pendingFinalTaskId == taskId, currentTaskId == taskId else { return }
         pendingFinalTaskId = nil
-        guard maxLevelInSession >= AdaptiveTail.voiceThreshold else {
+        guard maxLevelInSession >= AdaptiveTail.voiceThreshold || voiceActivity.hasQuietSpeech else {
             currentTaskId = nil
             recordingIntent = .dictate
-            transition(to: .idle)
-            if isMemoryProposalVisible {
-                memoryProposalView.setVoiceStatus("未检测到人声", isError: true)
+            if !voiceActivity.hasSamples {
+                finishWithoutSpeech("未收到录音，请重试")
+            } else if !voiceActivity.hasSignal {
+                finishWithoutSpeech("没听到声音")
             } else {
-                flashCanvasFeedback("未检测到人声", icon: nil)
+                finishWithoutSpeech("声音太轻，靠近一点说")
             }
             return
         }
@@ -2095,9 +2140,7 @@ final class KeyboardViewController: UIInputViewController {
         recordingIntent = .dictate
 
         guard !raw.isEmpty else {
-            transition(to: .idle)
-            setPreview("", isMuted: true)
-            if isMemoryProposalVisible { memoryProposalView.setVoiceStatus(nil) }
+            finishWithoutSpeech("没听清，再说一次")
             return
         }
 
@@ -3550,10 +3593,7 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
             showTypingNotice("请开启「允许完全访问」")
             return
         }
-        preRollSamples.removeAll()
-        maxLevelInSession = 0
-        agc.reset()
-        tail.reset()
+        resetVoiceInput()
         recordingIntent = .dictate
         bridge.startCapture()
         promoteArmingToListening()

@@ -13,8 +13,9 @@ struct AdaptiveTail {
         lastVoiceAt = nil
     }
 
-    mutating func observe(level: Float, at time: TimeInterval) {
-        if level >= Self.voiceThreshold {
+    mutating func observe(level: Float, at time: TimeInterval, quietSpeech: Bool = false) {
+        // 全句都低于原门槛时仍等满尾音。已有正常发声时，轻声只能延长等待。
+        if level >= Self.voiceThreshold || (quietSpeech && lastVoiceAt != nil) {
             lastVoiceAt = time
         }
     }

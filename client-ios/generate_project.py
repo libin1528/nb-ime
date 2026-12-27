@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成含本地 NBTunnel 包的 NBIME.xcodeproj（含主 App、键盘扩展双 Target，并直接共享桌面端 10 个核心护栏文件）。"""
+"""生成含本地 NBTunnel 包的 NBIME.xcodeproj，主应用与键盘扩展共享桌面端核心源码。"""
 import os
 import shutil
 
@@ -44,7 +44,7 @@ core_kb_sources = []
 
 # 对话涉及本机历史与 SwiftUI，只编进主应用，不引入键盘扩展。
 CHAT_FILES = ["NBChatTypes.swift", "NBChatStore.swift", "NBChatProtocol.swift", "NBChatModel.swift", "NBChatView.swift"]
-for idx, name in enumerate(DESKTOP_CORE_FILES + CHAT_FILES, start=1):
+for idx, name in enumerate(DESKTOP_CORE_FILES + CHAT_FILES + ["AudioPreprocess.swift"], start=1):
     fid = f"F003{idx:04d}0000000000000001"
     bid_app = f"B003{idx:04d}0000000000000001"
     bid_kb = f"B004{idx:04d}0000000000000001"

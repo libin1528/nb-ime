@@ -32,6 +32,13 @@ import Foundation
         tail.reset()
         check(tail.lastVoiceAt == nil && approx(tail.waitDuration(releasedAt: 12.0, configuredTail: 0.25), 0.25),
               "reset 清除上一次的人声时间戳")
+        tail.observe(level: 0, at: 12.0, quietSpeech: true)
+        check(approx(tail.waitDuration(releasedAt: 12.5, configuredTail: 0.25), 0.25),
+              "整句都低于原门槛时仍保留完整尾音")
+        tail.observe(level: 0.25, at: 13.0)
+        tail.observe(level: 0, at: 13.3, quietSpeech: true)
+        check(approx(tail.waitDuration(releasedAt: 13.35, configuredTail: 0.25), 0.20),
+              "从正常说话变为轻声时按最近一次轻声保留尾音")
 
         print("AdaptiveTail: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

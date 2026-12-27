@@ -32,6 +32,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var startTime = 0.0
     private var pressedAt: TimeInterval = 0
     private var adaptiveTail = AdaptiveTail()
+    private var voiceActivity = AudioPreprocess.VoiceActivity()
     private var softAGC = AudioPreprocess.SoftAGC()
     private var cachedASR: [String]?
     private var inputContext = InputContext.empty { didSet { cachedASR = nil } }
@@ -45,6 +46,10 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     private var pendingProposalTimer: Timer?
     private var editShowsComparison = false
     private var peakLevel: Float = 0
+    private var heardVoice: Bool { peakLevel > 0 || voiceActivity.hasQuietSpeech }
+    private var silenceMessage: String {
+        voiceActivity.hasSignal ? "声音太轻，靠近一点说" : "没听到声音"
+    }
     private var showingMicWarning = false
     private var switchAfterRelease: InputDevice?
     private var frontApp = ""
@@ -164,13 +169,13 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
         recorder.onSamples = { [weak self] in self?.handleSamples($0) }
         recorder.onSilence = { [weak self] device in
-            guard let self, self.phase == .recording, self.peakLevel == 0 else { return }
-            Log.w("按住时未收到声音：\(device.name)")
+            guard let self, self.phase == .recording, !self.heardVoice else { return }
+            Log.w("按住时\(self.silenceMessage) · \(device.name)")
             self.showMicWarning(device)
         }
         recorder.onFailure = { [weak self] error in
             guard let self else { return }
-            let silentInput = self.phase == .recording && self.recorder.hasSamples && self.peakLevel == 0 ? self.recorder.input : nil
+            let silentInput = self.phase == .recording && self.recorder.hasSamples && !self.heardVoice ? self.recorder.input : nil
             self.cancelRecording("麦克风恢复失败")
             if let device = silentInput, !device.isBuiltIn { self.showMicWarning(device) }
             else { self.capsule.show(.note("mic.slash", error.localizedDescription), for: 3) }
@@ -413,6 +418,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         recordingTiming?.isAIMode = doubleTapAI
         startTime = Date().timeIntervalSince1970
         adaptiveTail.reset()
+        voiceActivity.reset()
         softAGC.reset()
         pending = []
         recordingConnectionLost = false
@@ -471,7 +477,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             } else {
                 self.capsule.showListening(editing: self.recordingTiming?.voiceEdit != nil, aiMode: isAI)
             }
-            self.capsule.setLevel(self.peakLevel)
+            self.capsule.setLevel(self.voiceActivity.hasQuietSpeech ? max(self.peakLevel, 0.08) : self.peakLevel)
             self.recorder.monitorSilence()
             if !isAI { self.startPreview() }
             self.flush()
@@ -596,9 +602,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         guard !recorded.isEmpty else {
             deliveryOrder.finish(timing.id, .skipped)
             previousSentence.clear()
-            timing.report("no_voice", console: testFile != nil)
-            // 从头到尾没声音（无线麦的发射器没开、休眠、离太远都会这样）：一个字节都没送，送了模型也只会抄热词表
-            Log.w("没声音 \(id.prefix(8)) 按压 \(String(format: "%.1f", hold))s 录音 \(String(format: "%.1f", secs))s 麦克风 \(mic)，不送去识别")
+            timing.report(voiceActivity.hasSignal ? "low_level" : "no_voice", console: testFile != nil)
+            let reason = silenceMessage
+            Log.w("\(reason) \(id.prefix(8)) 按压 \(String(format: "%.1f", hold))s 录音 \(String(format: "%.1f", secs))s 麦克风 \(mic)，不送去识别")
             if testFile != nil { print("RESULT 没声音"); NSApp.terminate(nil); return }
             let warn = Recorder.shouldWarnSilenceOnRelease(
                 holdSeconds: hold,
@@ -608,7 +614,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             if warn, let device = recorder.input, !device.isBuiltIn {
                 showMicWarning(device)
             } else if warn {
-                capsule.show(.note("mic.slash", "没听到声音 · \(mic)"), for: 2.6)
+                capsule.show(.note("mic.slash", "\(reason) · \(mic)"), for: 2.6)
             } else {
                 capsule.hide()
             }
@@ -725,10 +731,11 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     private func handleSamples(_ samples: [Float]) {
         guard phase != .idle else { return }
-        let v = Recorder.level(samples)
-        peakLevel = max(peakLevel, v)
+        let raw = AudioPreprocess.level(samples)
+        let v = voiceActivity.observe(samples, level: raw)
+        peakLevel = max(peakLevel, raw)
         let now = DictationTiming.now
-        adaptiveTail.observe(level: v, at: now)
+        adaptiveTail.observe(level: raw, at: now, quietSpeech: voiceActivity.recentQuietSpeech)
         if v > 0 { recordingTiming?.heardVoice(at: now) }
         if showingMicWarning, v > 0 {
             showingMicWarning = false
@@ -749,7 +756,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             if self.phase == .finishing { self.switchAfterRelease = source }
             else { self.switchToBuiltIn(from: source) }
         } : nil
-        capsule.show(.note("mic.slash", message ?? "没听到声音 · \(source.name)"),
+        capsule.show(.note("mic.slash", message ?? "\(silenceMessage) · \(source.name)"),
                      for: phase == .recording ? nil : 5, switchMicrophone: action)
     }
 
@@ -773,6 +780,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             Settings.current = settings
             if phase == .recording {
                 pending.removeAll()  // 只有从未收到声音时才提供切换，旧麦的静音不要发给识别。
+                voiceActivity.reset()
                 capsule.resumeListening()
             } else { capsule.show(.note("mic", "已切到内建麦克风"), for: 2) }
             Log.w("已切到内建麦克风：\(device.name)")
@@ -781,14 +789,17 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
 
     /// 保留音频以便重认，有声音了再连前面攒下的一起发。
     private func flush() {
-        guard !pending.isEmpty, peakLevel > 0 else { return }
+        guard !pending.isEmpty, heardVoice else { return }
         let isFirst = taskAudio[taskId] == nil
-        var samples = isFirst ? AudioPreprocess.trimLeadingSilence(pending) : pending
+        var samples = isFirst
+            ? AudioPreprocess.trimLeadingSilence(pending, firstQuietSample: voiceActivity.firstQuietSample)
+            : pending
         if isFirst, samples.count < pending.count {
             let cut = Double(pending.count - samples.count) / Double(AudioPreprocess.sampleRate)
             Log.w("裁掉前导静音 \(String(format: "%.2f", cut))s")
         }
-        samples = softAGC.process(samples)
+        samples = softAGC.process(samples, quietSpeech: voiceActivity.containsQuietSpeech(inLast: samples.count),
+                                  beforeOriginalGate: peakLevel == 0)
         taskAudio[taskId, default: []] += samples
         pending = []
         if client.usesGateway {

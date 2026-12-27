@@ -888,7 +888,7 @@ final class CapsuleView: NSView {
         }
     }
 
-    private static let quietText = "没听到声音，靠近一点说"
+    private static let quietText = "请靠近麦克风说话"
 
     private func width(_ s: String, _ f: NSFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
 

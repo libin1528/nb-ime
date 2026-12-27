@@ -63,6 +63,7 @@
 		B00300140000000000000001 /* NBChatProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300140000000000000001 /* NBChatProtocol.swift */; };
 		B00300150000000000000001 /* NBChatModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300150000000000000001 /* NBChatModel.swift */; };
 		B00300160000000000000001 /* NBChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300160000000000000001 /* NBChatView.swift */; };
+		B00300170000000000000001 /* AudioPreprocess.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300170000000000000001 /* AudioPreprocess.swift */; };
 		B00400010000000000000001 /* AdaptiveTail.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300010000000000000001 /* AdaptiveTail.swift */; };
 		B00400020000000000000001 /* DeterminerRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300020000000000000001 /* DeterminerRestart.swift */; };
 		B00400030000000000000001 /* SentenceRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300030000000000000001 /* SentenceRestart.swift */; };
@@ -74,6 +75,7 @@
 		B00400090000000000000001 /* Replace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300090000000000000001 /* Replace.swift */; };
 		B00400100000000000000001 /* PolishFidelity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300100000000000000001 /* PolishFidelity.swift */; };
 		B00400110000000000000001 /* VoiceEditCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300110000000000000001 /* VoiceEditCommand.swift */; };
+		B00400170000000000000001 /* AudioPreprocess.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00300170000000000000001 /* AudioPreprocess.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -149,6 +151,7 @@
 		F00300140000000000000001 /* NBChatProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NBChatProtocol.swift; path = "../client-mac/Sources/NBChatProtocol.swift"; sourceTree = "<group>"; };
 		F00300150000000000000001 /* NBChatModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NBChatModel.swift; path = "../client-mac/Sources/NBChatModel.swift"; sourceTree = "<group>"; };
 		F00300160000000000000001 /* NBChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NBChatView.swift; path = "../client-mac/Sources/NBChatView.swift"; sourceTree = "<group>"; };
+		F00300170000000000000001 /* AudioPreprocess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AudioPreprocess.swift; path = "../client-mac/Sources/AudioPreprocess.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 		A40000000000000000000001 = {isa = XCLocalSwiftPackageReference; relativePath = Tunnel; };
@@ -257,6 +260,7 @@
 				F00300140000000000000001 /* NBChatProtocol.swift */,
 				F00300150000000000000001 /* NBChatModel.swift */,
 				F00300160000000000000001 /* NBChatView.swift */,
+				F00300170000000000000001 /* AudioPreprocess.swift */,
 			);
 			name = DesktopCore;
 			sourceTree = "<group>";
@@ -409,6 +413,7 @@
 				B00300140000000000000001 /* NBChatProtocol.swift in Sources */,
 				B00300150000000000000001 /* NBChatModel.swift in Sources */,
 				B00300160000000000000001 /* NBChatView.swift in Sources */,
+				B00300170000000000000001 /* AudioPreprocess.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -445,6 +450,7 @@
 				B00400090000000000000001 /* Replace.swift in Sources */,
 				B00400100000000000000001 /* PolishFidelity.swift in Sources */,
 				B00400110000000000000001 /* VoiceEditCommand.swift in Sources */,
+				B00400170000000000000001 /* AudioPreprocess.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

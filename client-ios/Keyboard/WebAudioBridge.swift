@@ -23,6 +23,8 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
     private var needsReloadOnAppear = false
     private var pendingWarm = false
     private var pendingStart = false
+    // 采集轮次与麦克风热待机周期不同。上一轮松手的尾块和停止回执不能算入下一句。
+    private var captureID = 0
     private var heartbeatTimer: Timer?
     private var idleReleaseTimer: Timer?
 
@@ -96,6 +98,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
     func startCapture() {
         cancelIdleRelease()
         guard !isCapturing else { return }
+        captureID &+= 1
         if needsReloadOnAppear {
             needsReloadOnAppear = false
             pendingStart = true
@@ -108,11 +111,11 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         }
         isCapturing = true
         startHeartbeat()
-        webView.evaluateJavaScript("window.nbStartCapture && window.nbStartCapture(); 0") { [weak self] _, err in
-            if let err {
-                self?.isCapturing = false
-                self?.onError?("启动麦克风失败：\(err.localizedDescription)")
-            }
+        let id = captureID
+        webView.evaluateJavaScript("window.nbStartCapture && window.nbStartCapture(\(id)); 0") { [weak self] _, err in
+            guard let self, self.captureID == id, let err else { return }
+            self.isCapturing = false
+            self.onError?("启动麦克风失败：\(err.localizedDescription)")
         }
     }
 
@@ -121,7 +124,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         pendingStart = false
         guard isCapturing else { return }
         isCapturing = false
-        webView.evaluateJavaScript("window.nbStopCapture && window.nbStopCapture(); 0", completionHandler: nil)
+        webView.evaluateJavaScript("window.nbStopCapture && window.nbStopCapture(\(captureID)); 0", completionHandler: nil)
         if isHostVisible {
             scheduleIdleRelease(after: 5.0)
         } else {
@@ -131,6 +134,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
 
     /// 离开键盘或空闲超时：彻底关闭麦克风轨道与 AudioContext，熄灭系统橙色指示灯。
     func releaseAudio() {
+        captureID &+= 1
         pendingWarm = false
         pendingStart = false
         isCapturing = false
@@ -215,6 +219,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
     fileprivate func handleMessage(_ rawBody: Any) {
         guard let body = rawBody as? [String: Any],
               let type = body["type"] as? String else { return }
+        if let id = body["capture"] as? Int, id != captureID { return }
 
         switch type {
         case "ready":
@@ -265,7 +270,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
             _ = samples.withUnsafeMutableBytes { dst in
                 data.copyBytes(to: dst)
             }
-            let level = (body["level"] as? Double).map { Float($0) } ?? NBAudioPreprocess.level(samples)
+            let level = (body["level"] as? Double).map { Float($0) } ?? AudioPreprocess.level(samples)
             onAudioChunk?(samples, level)
         default:
             break
@@ -289,6 +294,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
       let warming = null;
       let warmingGen = 0;
       let sessionGen = 0;
+      let capture = null;
       let isRecording = false;
       let pending = [];
       let ring = new Float32Array(PREROLL_SAMPLES);
@@ -340,7 +346,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         const rms = Math.sqrt(sum / merged.length);
         const db = rms > 1e-6 ? 20 * Math.log10(rms) : -100;
         const level = Math.min(1, Math.max(0, (db + 55) / 40));
-        post({ type: 'chunk', b64: float32ToBase64(merged), level: level });
+        post({ type: 'chunk', capture, b64: float32ToBase64(merged), level: level });
       }
 
       function flushPending(force) {
@@ -419,7 +425,7 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
                 if (gen !== sessionGen) return;
                 const wasRec = isRecording;
                 teardownPipeline(true);
-                if (wasRec) post({ type: 'interrupted', message: '麦克风被系统中断' });
+                if (wasRec) post({ type: 'interrupted', capture, message: '麦克风被系统中断' });
               };
             }
 
@@ -485,31 +491,37 @@ final class NBWebAudioBridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         ensureWarm().catch(() => {});
       };
 
-      window.nbStartCapture = async function() {
+      window.nbStartCapture = async function(id) {
+        capture = id;
         try {
           await ensureWarm();
-          if (!stream || !ctx) return;
+          if (capture !== id || !stream || !ctx) return;
           if (ctx.state === 'suspended') await ctx.resume();
+          if (capture !== id) return;
           pending = [];
           isRecording = true;
           // 立刻把按下前 120ms 环形预录的起音送出，实现真正 0ms 开口不吞字
           const pre = drainRing();
           if (pre && pre.length > 0) emitChunk(pre);
-          post({ type: 'started' });
+          post({ type: 'started', capture });
         } catch (err) {
+          if (capture !== id) return;
           isRecording = false;
-          post({ type: 'error', message: (err && err.name ? err.name + ': ' : '') + (err && err.message ? err.message : String(err)) });
+          post({ type: 'error', capture, message: (err && err.name ? err.name + ': ' : '') + (err && err.message ? err.message : String(err)) });
         }
       };
 
-      window.nbStopCapture = function() {
-        if (!isRecording) return;
+      window.nbStopCapture = function(id) {
+        if (capture !== id) return;
+        // 冷启动时可能还在等待开麦。松手也要结束该轮，不能等异步返回后再收音。
         isRecording = false;
         flushPending(true);
-        post({ type: 'stopped' });
+        post({ type: 'stopped', capture });
+        capture = null;
       };
 
       window.nbRelease = function() {
+        capture = null;
         teardownPipeline(true);
       };
 

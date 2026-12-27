@@ -9,6 +9,14 @@
 3. Text cleanup can skip a model call for a clean short phrase. [Fidelity checks](../client-mac/Sources/PolishFidelity.swift) can reject changes to names, numbers and negations. Compare the raw transcript, the model output and the inserted text when diagnosing errors.
 4. On Mac, inspect the [selection session](../client-mac/Sources/SelectionSession.swift), [preview](../client-mac/Sources/SelectionPreview.swift) and [paste flow](../client-mac/Sources/PasteFlow.swift) separately. See the [delivery postmortem](2026-12-09-delivery-postmortem.md) and [RustDesk helper](../windows-selection/README.md) for host-specific behavior.
 
+## Check quiet speech
+
+Both clients use [the same detector and gain control](../client-mac/Sources/AudioPreprocess.swift). The Mac still starts sending when the original input level rises above zero. The keyboard still finishes a turn when its original level reaches 0.04. Below those thresholds, three consecutive 20 ms frames with evidence of voiced speech can qualify the turn. The display level never decides whether to send audio.
+
+Run the [preprocessing](../client-mac/Tests/AudioPreprocessTests.swift) and [tail](../client-mac/Tests/AdaptiveTailTests.swift) checks from `client-mac` using the commands at the top of each file. They exercise the audio before recognition. On a device, compare the same short phrases at ordinary volume, at low volume, and while changing volume in both directions. Include a pause, a quiet final word and a fan with no speech. Check missed turns, unwanted text, the raw transcript and time from release to final text separately.
+
+For an iPhone comparison, keep the microphone route, distance and speech server fixed. The keyboard requests system automatic gain, noise suppression and echo cancellation off. Verify which settings the audio track actually reports before comparing a test build with one request changed. Check ordinary speech and background noise on each phone before changing the defaults.
+
 ## Customize the clients
 
 Mac uses the [voice waveform](../client-mac/Sources/VoiceStaff.swift) by default. [Appearance settings](../client-mac/Sources/AppearancePane.swift) also offer Antigravity, AI Glow, Frosted Glass and Minimal Flat. The [capsule](../client-mac/Sources/Capsule.swift) can sit at the bottom of the screen or near the insertion point. The [AI panel](../client-ios/Keyboard/NBAIPanelView.swift), [shared AI conversation](../client-mac/Sources/NBChatView.swift), [profile import preview](../client-ios/App/NBProfileSyncView.swift), [typing keyboard](../client-ios/Keyboard/NBTypingKeyboardView.swift) and [gesture recognizer](../client-ios/Keyboard/NBCanvasGesture.swift) are useful entry points on iPhone.
