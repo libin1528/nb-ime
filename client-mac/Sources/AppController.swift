@@ -127,7 +127,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             netWatch.onPath = { [weak self] online in
                 self?.reconnect.pathChanged(online: online)
                 if online, self?.client?.usesGateway == true {
-                    self?.client.wakeOrPing()
+                    self?.client.wakeOrPing(force: true)
                 }
             }
             netWatch.onWake = { [weak self] in
@@ -136,7 +136,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 self?.recorder.woke()
                 self?.reconnect.woke()
                 if self?.client?.usesGateway == true {
-                    self?.client.wakeOrPing()
+                    self?.client.wakeOrPing(force: true)
                 }
             }
             netWatch.start()
@@ -170,8 +170,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         recorder.onSamples = { [weak self] in self?.handleSamples($0) }
         recorder.onSilence = { [weak self] device in
             guard let self, self.phase == .recording, !self.heardVoice else { return }
-            Log.w("按住时\(self.silenceMessage) · \(device.name)")
-            self.showMicWarning(device)
+            // 按住期间用户可能在安静思考，绝不打断或弹出阻断式报错；由胶囊静候态图形温和陪伴，仅记日志。
+            Log.w("按住期间暂未收到声音 · \(device.name)")
         }
         recorder.onFailure = { [weak self] error in
             guard let self else { return }
@@ -405,7 +405,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
             previousSentence.clear()
             feedbackOwner = nil
             edits.finish()
-            Log.w("按下没反应：没连上识别服务")
+            let triggered = client.wakeOrPing(force: false)
+            Log.w(triggered ? "按下没反应：没连上识别服务，已立即重连" : "按下没反应：没连上识别服务")
             capsule.show(.offline, for: 2.2)
             return
         }
@@ -1030,7 +1031,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 }
                 if note != "没开" { Log.w("润色 \(note)" + (out != raw ? "：\(out)" : "")) }
                 if self.testFile != nil { self.replayText("POLISH", out, note: note) }
-                self.deliver(out, recognized: raw, started: started, meta: meta, referenced: referenced && out != raw)
+                self.deliver(out, recognized: raw, started: started, meta: meta, referenced: referenced && out != raw, note: note)
             }
         }
 
@@ -1039,8 +1040,9 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 guard let self else { return }
                 if let formatted, !formatted.isEmpty {
                     self.polishing -= 1
+                    let ruleNote = "命中「\(ruleName ?? "规则")」"
                     Log.w("输入习惯「\(ruleName ?? "规则")」命中：\(raw) → \(formatted)")
-                    self.deliver(formatted, recognized: raw, started: started, meta: meta)
+                    self.deliver(formatted, recognized: raw, started: started, meta: meta, note: ruleNote)
                 } else {
                     proceedNormalPolish()
                 }
@@ -1128,7 +1130,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
     }
 
     private func deliver(_ result: String, recognized: String, started: DictationTiming, meta: Meta?,
-                         referenced: Bool = false, proposal: NBAIUnifiedProposal? = nil) {
+                         referenced: Bool = false, proposal: NBAIUnifiedProposal? = nil, note: String? = nil) {
         var text = result
         if Settings.current.stripShortTrailingPeriod, text.count <= 12, let last = text.last, "。.".contains(last) {
             text.removeLast()
@@ -1156,7 +1158,8 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         }
 
         let entry = HistoryEntry(id: started.id, text: text, date: started.date, seconds: meta?.seconds ?? 0,
-                                 app: meta?.app ?? "", audio: meta?.audio, delivery: .waiting)
+                                 app: meta?.app ?? "", audio: meta?.audio, delivery: .waiting,
+                                 raw: recognized, note: note)
         if testFile == nil { History.add(entry) }
         deliveryOrder.ready(started.id) { [weak self] decision in
             guard let self else { return }

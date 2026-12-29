@@ -12,6 +12,7 @@ final class NBChatModel: ObservableObject {
     @Published private(set) var quote: NBChatItem?
     @Published private(set) var replacement: NBChatItem?
     @Published private(set) var busy = false
+    @Published private(set) var busyText = "正在思考…"
     @Published private(set) var actions: [NBChatAction] = []
     var onRoute: ((NBChatRoute) -> Void)?
     var onChange: (() -> Void)?
@@ -29,6 +30,7 @@ final class NBChatModel: ObservableObject {
     private var startAfter: UUID?
     private var requestID: UUID?
     private var pending: NBChatEdit?
+    private var pendingVerification: String?
     private var lastChange: NBChatEdit?
     private var failedWrite: (edit: NBChatEdit, undoing: Bool)?
     private var retry: (String, NBChatItem?)?
@@ -211,21 +213,33 @@ final class NBChatModel: ObservableObject {
         retry = nil
         failedWrite = nil
         pending = nil
+        pendingVerification = nil
         notice = nil
         followUp = []
     }
+
+    private static let confirmReplies: Set<String> = [
+        "确认忘掉", "确认", "是的", "是", "好", "好的", "确定", "以后都这样", "记住",
+        "改", "修改", "行", "可以", "嗯", "对", "按这个来", "就这么改", "没问题",
+        "用这个", "保存", "替换", "加上", "加", "就这样"
+    ]
+
+    private static let declineReplies: Set<String> = [
+        "取消", "保留", "不用记住", "算了", "不", "不用", "不改", "不要", "别改", "先不改", "不用记"
+    ]
 
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !busy, !text.isEmpty else { return }
         if pending != nil, quote == nil {
-            let answer = text.trimmingCharacters(in: CharacterSet(charactersIn: "。！! "))
-            if ["确认忘掉","确认","是的","好","确定","以后都这样","记住"].contains(answer) {
+            let trimmed = text.trimmingCharacters(in: CharacterSet(charactersIn: "。！!，,？? "))
+            let normalized = trimmed.replacingOccurrences(of: #"(?:吧|啊|呀|啦|了)$"#, with: "", options: .regularExpression)
+            if Self.confirmReplies.contains(trimmed) || Self.confirmReplies.contains(normalized) {
                 draft = ""
                 resolveChange(true, label: text)
                 return
             }
-            if ["取消","保留","不用记住","算了","不","不用了"].contains(answer) {
+            if Self.declineReplies.contains(trimmed) || Self.declineReplies.contains(normalized) {
                 draft = ""
                 resolveChange(false, label: text)
                 return
@@ -238,7 +252,9 @@ final class NBChatModel: ObservableObject {
         if !loaded { refresh() }
         var history = context
         if retrying { history = Array(history.dropLast(2)) }
-        let turn = NBChatTurn(instruction: instruction, quote: ref, snapshot: NBChatStore.snapshot(), context: history)
+        let priorPending = pending?.result
+        let turn = NBChatTurn(instruction: instruction, quote: ref, snapshot: NBChatStore.snapshot(),
+                              context: history, pendingSummary: priorPending)
         do {
             try turn.validate()
             let local = turn.localAnswer()
@@ -251,42 +267,57 @@ final class NBChatModel: ObservableObject {
                 draft = ""
                 append(.init(user: true, text: instruction, reference: ref.map { $0.title + " · " + $0.text }))
             }
-            if let local { handle(local, turn: turn); return }
-            let token = UUID()
-            requestID = token
-            busy = true
-            updateActions()
-            let completion: (Result<String, Error>) -> Void = { [weak self] result in
-                DispatchQueue.main.async {
-                    guard let self, self.requestID == token else { return }
-                    self.requestID = nil
-                    self.busy = false
-                    do {
-                        let answer = try NBChatTurn.decode(result.get())
-                        self.handle(answer, turn: turn)
-                    } catch {
-                        if self.quote == nil { self.retry = (instruction, ref) }
-                        let reason = (error as? NBChatFailure)?.localizedDescription ?? "暂时连不上 AI，记忆没有变化。"
-                        self.append(.init(user: false, text: reason, error: true, route: error is NBChatFailure ? nil : .connection))
-                    }
+            if let local {
+                handle(local, turn: turn, isLocal: true, reflectionDepth: 0)
+                return
+            }
+            sendModelRequest(request, turn: turn, instruction: instruction, ref: ref, reflectionDepth: 0, statusText: "正在思考…")
+        } catch { notice = error.localizedDescription }
+    }
+
+    private func sendModelRequest(
+        _ request: [[String: String]],
+        turn: NBChatTurn,
+        instruction: String,
+        ref: NBChatItem?,
+        reflectionDepth: Int,
+        statusText: String
+    ) {
+        let token = UUID()
+        requestID = token
+        busy = true
+        busyText = statusText
+        updateActions()
+        let completion: (Result<String, Error>) -> Void = { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.requestID == token else { return }
+                self.requestID = nil
+                self.busy = false
+                do {
+                    let answer = try NBChatTurn.decode(result.get())
+                    self.handle(answer, turn: turn, isLocal: false, reflectionDepth: reflectionDepth)
+                } catch {
+                    if self.quote == nil { self.retry = (instruction, ref) }
+                    let reason = (error as? NBChatFailure)?.localizedDescription ?? "暂时连不上 AI，设置没有变化。"
+                    self.append(.init(user: false, text: reason, error: true, route: error is NBChatFailure ? nil : .connection))
                 }
             }
-            #if os(iOS)
-            NBAIClient.shared.chat(request, completion: completion)
-            #else
-            AIAssistant.chat(request, done: completion)
-            #endif
-        } catch { notice = error.localizedDescription }
+        }
+        #if os(iOS)
+        NBAIClient.shared.chat(request, completion: completion)
+        #else
+        AIAssistant.chat(request, done: completion)
+        #endif
     }
 
     func cancel() {
         guard busy else { return }
         requestID = nil
         busy = false
-        append(.init(user: false, text: "已停止，记忆没有变化。", error: true))
+        append(.init(user: false, text: "已停止，设置没有变化。", error: true))
     }
 
-    private func handle(_ answer: NBChatTurn.Answer, turn: NBChatTurn) {
+    private func handle(_ answer: NBChatTurn.Answer, turn: NBChatTurn, isLocal: Bool, reflectionDepth: Int) {
         let sources = turn.sources(answer)
         if let tool = answer.missing_tool {
             guard !tool.tool_name.isEmpty, !tool.title.isEmpty, tool.title.count <= 64 else {
@@ -298,33 +329,22 @@ final class NBChatModel: ObservableObject {
             return
         }
         if let change = answer.change, !turn.temporary {
-            if answer.written_text == true, !answer.reply.isEmpty {
-                append(.init(user: false, text: answer.reply, sources: sources))
-            }
             do {
                 let edit = try turn.edit(change)
                 if edit.before == edit.after {
+                    if answer.written_text == true, !answer.reply.isEmpty {
+                        append(.init(user: false, text: answer.reply, sources: sources))
+                    }
                     append(.init(user: false, text: "已经是这个设置了。\n" + (change.text ?? edit.result), sources: sources))
-                } else if !edit.destructive && (turn.requestedSave || change.kind == "toggle")
-                            && (turn.quote?.kind == .habit || turn.quote?.kind == .memory || change.target_id?.isEmpty != false
-                                || change.kind == "period") {
-                    apply(edit, sources: sources)
-                } else {
-                    let target = turn.snapshot.entries.first { $0.id == change.target_id }
-                    let question: String
-                    if edit.destructive {
-                        question = "确认忘掉这条吗？\n" + (target?.text ?? "")
-                    } else {
-                        let proposed = change.text ?? edit.result
-                        question = (target.map { "原来是「\($0.text)」。\n" } ?? "") + "以后都这样写吗？\n" + proposed
-                    }
-                    if quote == nil {
-                        pending = edit
-                        append(.init(user: false, text: question, sources: sources, status: "尚未修改"))
-                    } else {
-                        append(.init(user: false, text: "你已选择新的引用，上一条修改没有保存。"))
-                    }
+                    return
                 }
+                if !isLocal, !edit.destructive, let probe = turn.resolveVerifySample(from: answer) {
+                    verifyAndFinalize(answer: answer, change: change, edit: edit, probe: probe,
+                                      turn: turn, sources: sources, reflectionDepth: reflectionDepth)
+                    return
+                }
+                finalizeChange(answer: answer, change: change, edit: edit, turn: turn,
+                               sources: sources, verification: nil, verificationFailed: false)
             } catch { fail(error) }
             return
         }
@@ -332,16 +352,145 @@ final class NBChatModel: ObservableObject {
             followUp = [turn.quote?.kind == .record ? .init(id: "once", title: "只改这次") : .init(id: "shorter", title: "再短一点"),
                         .init(id: "always", title: "以后都这样")]
         }
-        let text = answer.reply.isEmpty ? "只改这次，记忆没有变化。" : answer.reply
+        let text = answer.reply.isEmpty ? "只改这次，设置没有变化。" : answer.reply
         append(.init(user: false, text: text, sources: sources, status: turn.temporary ? "仅本次" : nil,
                      route: answer.route.flatMap(NBChatRoute.init(rawValue:))))
     }
 
+    private func verifyAndFinalize(
+        answer: NBChatTurn.Answer,
+        change: NBChatTurn.Answer.Change,
+        edit: NBChatEdit,
+        probe: String,
+        turn: NBChatTurn,
+        sources: [String],
+        reflectionDepth: Int
+    ) {
+        let token = UUID()
+        requestID = token
+        busy = true
+        busyText = "正在实测验证…"
+        updateActions()
+
+        NBChatStore.simulateDictation(raw: probe, applying: edit, snapshot: turn.snapshot) { [weak self] sim in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.completeVerification(
+                        token: token, sim: sim, answer: answer, change: change,
+                        edit: edit, turn: turn, sources: sources, reflectionDepth: reflectionDepth
+                    )
+                }
+            } else {
+                DispatchQueue.main.async {
+                    self?.completeVerification(
+                        token: token, sim: sim, answer: answer, change: change,
+                        edit: edit, turn: turn, sources: sources, reflectionDepth: reflectionDepth
+                    )
+                }
+            }
+        }
+    }
+
+    private func completeVerification(
+        token: UUID,
+        sim: NBChatSimulation,
+        answer: NBChatTurn.Answer,
+        change: NBChatTurn.Answer.Change,
+        edit: NBChatEdit,
+        turn: NBChatTurn,
+        sources: [String],
+        reflectionDepth: Int
+    ) {
+        guard requestID == token else { return }
+        requestID = nil
+        busy = false
+
+        let unavailable = sim.note.contains("超时") || sim.note.contains("出错")
+            || sim.note.contains("失败") || sim.note.contains("无效") || sim.note.contains("未配置")
+        if !sim.changed && !unavailable && reflectionDepth == 0 {
+            var nextTurn = turn
+            nextTurn.verificationFeedback = .init(
+                input: sim.input,
+                output: sim.output,
+                note: sim.note,
+                attempted_kind: change.kind,
+                attempted_detail: edit.result
+            )
+            if let req = try? nextTurn.request() {
+                sendModelRequest(req, turn: nextTurn, instruction: turn.instruction,
+                                 ref: turn.quote, reflectionDepth: reflectionDepth + 1,
+                                 statusText: "实测未生效，正在调整方案…")
+                return
+            }
+        }
+
+        let verificationNote = unavailable ? nil : sim.summaryLine
+        finalizeChange(
+            answer: answer,
+            change: change,
+            edit: edit,
+            turn: turn,
+            sources: sources,
+            verification: verificationNote,
+            verificationFailed: !sim.changed && !unavailable
+        )
+    }
+
+    private func finalizeChange(
+        answer: NBChatTurn.Answer,
+        change: NBChatTurn.Answer.Change,
+        edit: NBChatEdit,
+        turn: NBChatTurn,
+        sources: [String],
+        verification: String?,
+        verificationFailed: Bool
+    ) {
+        if answer.written_text == true, !answer.reply.isEmpty {
+            append(.init(user: false, text: answer.reply, sources: sources))
+        }
+        let targetKindAllowed = turn.quote?.kind == .habit
+            || turn.quote?.kind == .memory
+            || turn.quote?.kind == .lexicon
+            || change.target_id?.isEmpty != false
+            || ["period", "polish", "replace", "alias", "hotword"].contains(change.kind)
+        if !edit.destructive && !edit.needsConfirm && !verificationFailed
+            && (turn.requestedSave || change.kind == "toggle") && targetKindAllowed {
+            apply(edit, sources: sources, verification: verification)
+            return
+        }
+
+        let target = turn.snapshot.entries.first { $0.id == change.target_id }
+        var lines: [String] = []
+        if edit.destructive {
+            lines.append("确认忘掉这条吗？")
+            if let text = target?.text, !text.isEmpty { lines.append(text) }
+        } else {
+            if let hint = edit.confirmHint, !hint.isEmpty { lines.append(hint) }
+            if verificationFailed {
+                lines.append("提醒：按当前方案实测原句暂未改掉，可先确认或告诉我改成全局替换。")
+            }
+            if let oldText = target?.text, !oldText.isEmpty {
+                lines.append("原来是「\(oldText)」。")
+            }
+            lines.append("以后都这样写吗？")
+            lines.append(change.text ?? edit.result)
+        }
+        let question = lines.joined(separator: "\n")
+        if quote == nil {
+            pending = edit
+            pendingVerification = verification
+            append(.init(user: false, text: question, sources: sources, status: "尚未修改", verification: verification))
+        } else {
+            append(.init(user: false, text: "你已选择新的引用，上一条修改没有保存。"))
+        }
+    }
+
     private func resolveChange(_ accept: Bool, label: String) {
         guard let edit = pending else { return }
+        let verified = pendingVerification
         resetTurn()
         append(.init(user: true, text: label))
-        if accept { apply(edit) }
+        if accept { apply(edit, verification: verified) }
         else { append(.init(user: false, text: "好，原来的内容保留。")) }
     }
 
@@ -351,7 +500,7 @@ final class NBChatModel: ObservableObject {
         refresh()
     }
 
-    private func apply(_ edit: NBChatEdit, sources: [String] = [], undoing: Bool = false) {
+    private func apply(_ edit: NBChatEdit, sources: [String] = [], verification: String? = nil, undoing: Bool = false) {
         failedWrite = nil
         do {
             try NBChatStore.commit(edit)
@@ -361,7 +510,8 @@ final class NBChatModel: ObservableObject {
                 followUp = [.init(id: "period", title: strip ? "这次保留句号" : "这次不加句号"),
                             .init(id: "memory", title: "查看习惯")]
             }
-            append(.init(user: false, text: edit.result, sources: sources, status: edit.status, canUndo: !undoing),
+            append(.init(user: false, text: edit.result, sources: sources, status: edit.status,
+                         verification: undoing ? nil : verification, canUndo: !undoing),
                    resetContext: edit.destructive || undoing)
             refresh()
             onChange?()

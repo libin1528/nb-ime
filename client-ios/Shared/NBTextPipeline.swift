@@ -494,7 +494,7 @@ final class NBPolishClient {
             sys += "\n专有名词照原样写，大小写不变：" + hotwords.prefix(60).joined(separator: "、")
         }
         if !memory.isEmpty {
-            sys += "\n用户说话习惯与近期背景（仅用于理解语义和消歧，严禁把未说出的背景内容或语气词补进原文）：\n" + String(memory.prefix(800))
+            sys += "\n用户说话习惯、纠错约定与近期背景（仅用于语义消歧和按约定纠正语音识别错词，严禁把未说出的背景内容或语气词补进原文；若其中明确约定了某类语音识别纠错，例如去掉口语两位数版本号里误加的波浪号或纠正指定专名错字，在语境符合时应直接修正）：\n" + String(memory.prefix(800))
         }
         switch clean {
         case .off: sys += "\n不删字：口误、重复、语气词都照原样保留。"
@@ -528,7 +528,7 @@ final class NBPolishClient {
             parts.append("这些专有名词照原样写，大小写也不变：" + hotwords.prefix(40).joined(separator: "、"))
         }
         if !memory.isEmpty {
-            parts.append("用户说话习惯与近期背景（仅用于理解语义和消歧，严禁把未说出的背景内容补进原文）：\n" + memory)
+            parts.append("用户说话习惯、纠错约定与近期背景（仅用于语义消歧和按约定纠正语音识别错词，严禁把未说出的背景内容或语气词补进原文；若其中明确约定了某类语音识别纠错，例如去掉口语两位数版本号里误加的波浪号或纠正指定专名错字，在语境符合时应直接修正）：\n" + memory)
         }
         return parts.joined(separator: "\n")
     }

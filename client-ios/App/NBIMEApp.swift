@@ -205,7 +205,24 @@ final class NBAppModel: ObservableObject {
             saveError = "这条建议已更新，请重新查看。"
             return false
         }
-        let entry = "- 常用写法：将「\(suggestion.wrong)」写为「\(suggestion.right)」"
+        let wrong = suggestion.wrong.trimmingCharacters(in: .whitespacesAndNewlines)
+        let right = suggestion.right.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ruleLine = "\(wrong)=\(right)"
+        if wrong.count >= 2, ReplaceRule.parse(ruleLine) != nil {
+            let oldLines = HotwordLexicon.normalize(NBHotwordsStore.lines())
+            let nextLines = HotwordLexicon.adding(ruleLine, to: oldLines).lines
+            do {
+                try NBChatStore.commit(.init(before: .hotwords(oldLines), after: .hotwords(nextLines),
+                                             result: "", status: "", undoResult: ""))
+            } catch {
+                saveError = error.localizedDescription
+                return false
+            }
+            NBLearningStore.ignoreSuggestion(key: suggestion.key)
+            pushFeedbackToMac(extraMemoryLines: [])
+            return true
+        }
+        let entry = "- 常用写法：将「\(wrong)」写为「\(right)」"
         let updated = current + (current.isEmpty || current.hasSuffix("\n") ? "" : "\n") + entry + "\n"
         guard NBMemoryStore.sanitize(updated, maxChars: .max).count <= NBMemoryStore.maxChars else {
             saveError = "记忆空间不足，请先在 AI 中整理已有记忆。"

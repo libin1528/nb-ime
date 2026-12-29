@@ -41,6 +41,8 @@ struct HistoryEntry {
     var audio: String? = nil
     var edited: String? = nil      // 输入后在输入框里被改成了什么（没改、没读到都是 nil），见 Edits.swift
     var delivery: HistoryDelivery = .legacy
+    var raw: String? = nil         // 润色/替换前的原始听写文本（供 AI 对话诊断）
+    var note: String? = nil        // 后处理/润色诊断说明（供 AI 对话诊断）
     var needsPasteRecovery: Bool { delivery == .notSent }
 }
 
@@ -65,7 +67,8 @@ enum History {
             return HistoryEntry(id: (j["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID(),
                                 text: text, date: Date(timeIntervalSince1970: t),
                                 seconds: j["seconds"] as? Double ?? 0, app: j["app"] as? String ?? "", audio: j["audio"] as? String,
-                                edited: j["edited"] as? String, delivery: delivery)
+                                edited: j["edited"] as? String, delivery: delivery,
+                                raw: j["raw"] as? String, note: j["note"] as? String)
         }
     }
 
@@ -115,6 +118,8 @@ enum History {
             if $0.needsPasteRecovery { j["needsPasteRecovery"] = true }
             j["audio"] = $0.audio
             j["edited"] = $0.edited
+            if let raw = $0.raw, !raw.isEmpty { j["raw"] = raw }
+            if let note = $0.note, !note.isEmpty { j["note"] = note }
             return j
         }
         if let d = try? JSONSerialization.data(withJSONObject: arr, options: [.prettyPrinted]) {

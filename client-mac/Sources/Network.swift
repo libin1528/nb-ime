@@ -108,6 +108,7 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
     private var reconnectScheduled = false
     private var reconnectWork: DispatchWorkItem?
     private var retryAttempt = 0
+    private var consecutiveFailures = 0
     private var pingTimer: Timer?
     private var pingPending = false
     private var pingSequence = 0
@@ -130,11 +131,22 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
         self.name = name
         self.usesGateway = usesGateway
         super.init()
+        session = makeSession()
+        pingTimer = Timer.scheduledTimer(withTimeInterval: usesGateway ? 30 : 20, repeats: true) { [weak self] _ in self?.ping() }
+    }
+
+    private func makeSession() -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpShouldSetCookies = false
         cfg.waitsForConnectivity = false
-        session = URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
-        pingTimer = Timer.scheduledTimer(withTimeInterval: usesGateway ? 30 : 20, repeats: true) { [weak self] _ in self?.ping() }
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
+    }
+
+    /// 连续超时或网络切换时丢弃旧 URLSession，清掉可能卡死的代理连接池与半开连接。
+    private func resetSession() {
+        let old = session
+        session = makeSession()
+        old?.invalidateAndCancel()
     }
 
     func connect() {
@@ -162,26 +174,41 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
         if usesGateway {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak t] in
                 guard let self, let t, t === self.task, !self.connected else { return }
-                Log.w("[\(self.name)] V2 握手超时，重试")
+                let nextFailures = self.consecutiveFailures + 1
+                let willReset = nextFailures >= 2 && nextFailures % 2 == 0
+                Log.w(willReset
+                      ? "[\(self.name)] V2 握手超时（连续 \(nextFailures) 次），重置会话并重试"
+                      : "[\(self.name)] V2 握手超时，重试")
                 self.scheduleReconnect()
             }
         }
     }
 
-    /// 网络变化或系统唤醒时，立即探测现有连接或跳过退避直接重连。
-    func wakeOrPing() {
-        guard !stopped else { return }
+    /// 网络变化、系统唤醒或离线按热键时，立即探测现有连接或打破退避直接重连。
+    /// - Parameter force: true 时即使正在握手中也会重置会话并重连（换网/唤醒）；false 时避免打断正在进行的握手。
+    /// - Returns: 是否实际发起了立即重连。
+    @discardableResult
+    func wakeOrPing(force: Bool = false) -> Bool {
+        guard !stopped else { return false }
         if connected {
             ping()
-        } else {
-            retryAttempt = 0
-            connect()
+            return false
         }
+        if !force, task != nil {
+            return false
+        }
+        retryAttempt = 0
+        if usesGateway && (force || consecutiveFailures >= 2) {
+            resetSession()
+        }
+        connect()
+        return true
     }
 
     /// 换了连接设置，旧的这条不再用
     func stop() {
         stopped = true
+        consecutiveFailures = 0
         reconnectWork?.cancel()
         reconnectWork = nil
         pingTimer?.invalidate()
@@ -229,6 +256,7 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
                     return
                 }
                 self.retryAttempt = 0
+                self.consecutiveFailures = 0
                 let ms = Date().timeIntervalSince(t0) * 1000
                 self.latency = ms
                 self.finishPing(ms)
@@ -347,9 +375,13 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
         finishPing(nil)
         guard !reconnectScheduled, !stopped else { return }
         reconnectScheduled = true
+        consecutiveFailures += 1
+        if usesGateway && consecutiveFailures >= 2 && consecutiveFailures % 2 == 0 {
+            resetSession()
+        }
         let delay: Double
         if usesGateway {
-            let schedule: [Double] = turn != nil ? [0.2, 0.5, 1, 2, 3] : [0.5, 2, 4, 8, 16]
+            let schedule: [Double] = turn != nil ? [0.2, 0.5, 1, 2, 3] : [0.5, 1, 2, 4, 8]
             delay = schedule[min(retryAttempt, schedule.count - 1)]
             retryAttempt += 1
         } else {
@@ -433,9 +465,10 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        guard webSocketTask === task else { return }
+        guard session === self.session, webSocketTask === task else { return }
         Log.w("[\(name)] 已连上 \(url)\(usesGateway ? " (V2)" : "")")
         retryAttempt = 0
+        consecutiveFailures = 0
         connected = true
         if usesGateway { pump() }
         ping()
@@ -443,12 +476,19 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-        guard webSocketTask === task else { return }
+        guard session === self.session, webSocketTask === task else { return }
+        Log.w("[\(name)] 连接关闭 code=\(closeCode.rawValue)")
         scheduleReconnect()
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard task === self.task else { return }
+        guard session === self.session, task === self.task else { return }
+        if let error {
+            let ns = error as NSError
+            if !(ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled) {
+                Log.w("[\(name)] 连接出错 (\(ns.domain) \(ns.code)) \(error.localizedDescription)")
+            }
+        }
         scheduleReconnect()
     }
 }

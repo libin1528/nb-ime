@@ -2612,6 +2612,9 @@ final class NBVoiceParticleRibbonView: UIView {
     private static let stringSwing: CGFloat = 15.0
     private static let sweepPeriodUs: Int = 1_500_000
     private static let sweepHalfWidth: CGFloat = 80.0
+    private static let initialWaitSec: Double = 1.4
+    private static let pauseWaitSec: Double = 3.2
+    private static let breathePeriodSec: Double = 4.2
 
     private var pastLevels = [Double](repeating: 0, count: slots)
     private var newestSlot: Int = 0
@@ -2624,6 +2627,9 @@ final class NBVoiceParticleRibbonView: UIView {
     private var stringEcho: Double = 0
     private var stringDanger: Double = 0
     private var stringSweep: Double = 0
+    private var stillness: Double = 0
+    private var quietElapsed: Double = 0
+    private var hadVoice: Bool = false
 
     var showsCancelLabel = true
     private let cancelLabel = UILabel()
@@ -2644,6 +2650,8 @@ final class NBVoiceParticleRibbonView: UIView {
     private static let cancelRedGlow = makeRadialGlow(0xFF3B30)
     private static let aiPadGlow = makeRadialGlow(0x8A7CE8)
     private static let padGlow = makeRadialGlow(NBVoiceStaff.rose)
+    private static let voiceMoonGlow = makeRadialGlow(0xFBBF24)
+    private static let aiMoonGlow = makeRadialGlow(0xB3A6FA)
 
     private static func makeCachedLineGradient(hexes: [UInt32]) -> CGGradient? {
         guard !hexes.isEmpty else { return nil }
@@ -2726,6 +2734,9 @@ final class NBVoiceParticleRibbonView: UIView {
         stringEcho = 0
         stringDanger = 0
         stringSweep = 0
+        stillness = 0
+        quietElapsed = 0
+        hadVoice = false
     }
 
     func setMode(_ newMode: NBTypingKeyboardView.VoiceRibbonMode) {
@@ -2840,8 +2851,21 @@ final class NBVoiceParticleRibbonView: UIView {
         sweepUs = isProcessing ? (sweepUs + dtUs) : 0
 
         let heard = max(0.0, min(1.0, Double(targetLevel)))
+        if isRecording {
+            if heard > 0.025 {
+                hadVoice = true
+                quietElapsed = 0
+            } else {
+                quietElapsed += rawDt
+            }
+        } else {
+            quietElapsed = 0
+        }
+        let waitThreshold = hadVoice ? Self.pauseWaitSec : Self.initialWaitSec
+        let wantStill = isRecording && quietElapsed >= waitThreshold
+        let activeMurmur = Self.stringMurmur * (1.0 - stillness * 0.92)
         let goalLevel = isRecording
-            ? (Self.stringMurmur + (1.0 - Self.stringMurmur) * pow(heard, 0.82))
+            ? (activeMurmur + (1.0 - activeMurmur) * pow(heard, 0.82))
             : 0.0
 
         func toward(_ from: Double, _ goal: Double, _ tau: Double) -> Double {
@@ -2850,6 +2874,8 @@ final class NBVoiceParticleRibbonView: UIView {
 
         while restUs >= Self.stepUs {
             restUs -= Self.stepUs
+            // 进入静候态如深呼吸般从容沉静（0.85s），一开口立刻轻盈唤醒（0.06s）
+            stillness = toward(stillness, wantStill ? 1.0 : 0.0, wantStill ? 0.85 : 0.06)
             // 起得快、落得慢，像真的被拨动的弦
             stringLevel = toward(stringLevel, goalLevel, goalLevel > stringLevel ? 0.045 : 0.13)
             stringVisible = toward(stringVisible, mode == .hidden ? 0.0 : 1.0, 0.05)
@@ -2877,7 +2903,9 @@ final class NBVoiceParticleRibbonView: UIView {
         let envelope = pow(sin(Double.pi * u), 0.8) * exp(-d / Self.stringReach)
         let wave = 0.68 * sin(d * 0.066 - t * 15.0 + phase) +
                    0.34 * sin(d * 0.125 - t * 23.0 + phase * 1.6)
-        let swing = then * scale * min(1.0, stringVisible * 2.0) * (1.0 - stringDanger) * envelope * wave
+        let activeSwing = then * (1.0 - stillness * 0.92) * scale * min(1.0, stringVisible * 2.0) * (1.0 - stringDanger) * envelope * wave
+        let calmTide = stillness * 0.05 * scale * (1.0 - stringDanger) * sin(Double.pi * u) * sin(t * (2.0 * Double.pi / Self.breathePeriodSec) + phase * 0.35)
+        let swing = activeSwing + calmTide
         return CGFloat(max(-1.0, min(1.0, swing))) * maxSwing
     }
 
@@ -2999,12 +3027,75 @@ final class NBVoiceParticleRibbonView: UIView {
         }
 
         let vis = CGFloat(stringVisible)
-        let echo = CGFloat(stringEcho)
-        let primaryAlpha = vis * (cancelMix > 0.5 ? 0.55 : 0.96)
+        let still = CGFloat(stillness)
+        let echo = CGFloat(stringEcho) * (1.0 - still * 0.80)
+        let tSec = Double(totalUs) / 1_000_000.0
+        let reduced = UIAccessibility.isReduceMotionEnabled
+        let breathe: CGFloat = reduced ? 0.55 : CGFloat(0.5 - 0.5 * cos(tSec * (2.0 * Double.pi / Self.breathePeriodSec)))
+        let primaryAlpha = vis * (cancelMix > 0.5 ? 0.55 : (0.96 - still * (0.36 - 0.14 * breathe)))
 
         for line in NBVoiceStaff.lines {
             let alpha = line.offset == 0 ? primaryAlpha : vis * echo * line.opacity
-            drawString(alpha: alpha, lineWidth: line.width, scale: line.scale, phase: line.phase, yOffset: line.offset)
+            let width = line.offset == 0 ? (line.width - still * 0.75) : line.width
+            drawString(alpha: alpha, lineWidth: width, scale: line.scale, phase: line.phase, yOffset: line.offset)
+        }
+
+        // 4. 静候态抽象图形：与桌面端同源的慢息月光珠 + 轻柔水平涟漪 + 对称微星（无声相候）
+        let waitVis = still * vis * (1.0 - cancelMix) * (1.0 - CGFloat(stringSweep))
+        if waitVis > 0.015 {
+            let accent = isAITone
+                ? (dark ? Self.uiColor(0xB3A6FA, alpha: 1) : Self.uiColor(0x6B5CE0, alpha: 1))
+                : (dark ? Self.uiColor(0xFBBF24, alpha: 1) : Self.uiColor(0xEA580C, alpha: 1))
+            let moonGlow = isAITone ? Self.aiMoonGlow : Self.voiceMoonGlow
+
+            if !reduced {
+                let ripplePhase = CGFloat((tSec / Self.breathePeriodSec).truncatingRemainder(dividingBy: 1.0))
+                let rippleAlpha = waitVis * sin(ripplePhase * .pi) * (dark ? 0.25 : 0.18)
+                if rippleAlpha > 0.004 {
+                    let rx = 8.0 + ripplePhase * min(44.0, rect.width * 0.26)
+                    let ry = 3.5 + ripplePhase * min(9.5, rect.height * 0.36)
+                    ctx.saveGState()
+                    ctx.setStrokeColor(accent.withAlphaComponent(rippleAlpha).cgColor)
+                    ctx.setLineWidth(1.0)
+                    ctx.strokeEllipse(in: CGRect(x: midX - rx, y: midY - ry, width: rx * 2, height: ry * 2))
+                    ctx.restoreGState()
+                }
+            }
+
+            let haloR = 9.5 + 6.0 * breathe
+            drawCloud(
+                gradient: moonGlow,
+                cx: midX,
+                cy: midY,
+                rx: haloR * 1.5,
+                ry: haloR,
+                alpha: waitVis * (dark ? 0.36 : 0.26) * (0.65 + 0.35 * breathe)
+            )
+
+            let beadR: CGFloat = 2.5 + 0.9 * breathe
+            ctx.saveGState()
+            ctx.setFillColor(accent.withAlphaComponent(waitVis * (0.64 + 0.30 * breathe)).cgColor)
+            ctx.fillEllipse(in: CGRect(x: midX - beadR, y: midY - beadR, width: beadR * 2, height: beadR * 2))
+            ctx.restoreGState()
+
+            let maxOffset = rect.width * 0.30
+            let starOffsets: [(dx: CGFloat, shift: Double, radius: CGFloat)] = [
+                (-min(18.0, maxOffset * 0.48), 0.7, 1.45),
+                ( min(18.0, maxOffset * 0.48), 0.7, 1.45),
+                (-min(34.0, maxOffset * 0.88), 1.45, 1.15),
+                ( min(34.0, maxOffset * 0.88), 1.45, 1.15),
+            ]
+            for s in starOffsets {
+                let p: CGFloat = reduced
+                    ? 0.45
+                    : CGFloat(0.5 - 0.5 * cos((tSec - s.shift) * (2.0 * Double.pi / Self.breathePeriodSec)))
+                let a = waitVis * (0.14 + 0.42 * p)
+                let r = s.radius * (0.85 + 0.25 * p)
+                ctx.saveGState()
+                ctx.setFillColor(accent.withAlphaComponent(a).cgColor)
+                ctx.fillEllipse(in: CGRect(x: midX + s.dx - r, y: midY - r, width: r * 2, height: r * 2))
+                ctx.restoreGState()
+            }
         }
     }
 }

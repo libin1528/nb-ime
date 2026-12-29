@@ -198,7 +198,7 @@ struct NBChatView: View {
                                 HStack(spacing: 10) {
                                     style.sparkles(17)
                                     ProgressView().controlSize(.small)
-                                    Text("正在思考…").font(style.caption).foregroundStyle(style.muted)
+                                    Text(model.busyText).font(style.caption).foregroundStyle(style.muted)
                                     Button("停止", action: model.cancel)
                                         .font(style.caption).foregroundStyle(style.accent)
                                         .frame(minHeight: style.buttonSize)
@@ -318,6 +318,23 @@ struct NBChatView: View {
                     Text(message.text).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .accessibilityLabel("NB 输入法，\(message.text)")
+                    if let verification = message.verification, !verification.isEmpty {
+                        let passed = !verification.hasPrefix("实测未改变")
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.system(size: style.mobile ? 13 : 12))
+                                .foregroundStyle(passed ? style.success : style.warning)
+                                .padding(.top, 2)
+                            Text(verification)
+                                .font(style.caption)
+                                .foregroundStyle(passed ? style.success : style.warning)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background((passed ? style.success : style.warning).opacity(style.dark ? 0.14 : 0.08),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.top, 7)
+                    }
                     messageFooter(message)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -574,15 +591,16 @@ struct NBChatView: View {
 
     private func memoryList(edge: CGFloat) -> some View {
         let facts = model.items.filter { $0.kind == .memory }
+        let lexicon = model.items.filter { $0.kind == .lexicon }
         let habits = model.items.filter { $0.kind == .habit }
         let suggestions = model.items.filter { $0.kind == .suggestion }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                if facts.isEmpty && habits.isEmpty {
+                if facts.isEmpty && lexicon.isEmpty && habits.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "book").font(.largeTitle).foregroundStyle(style.spark)
                         Text("还没有记忆").font(.headline)
-                        Text("告诉我常用的词或输入习惯，记住后就能在这里查看。")
+                        Text("告诉我常用的词、替换规则或输入习惯，记住后就能在这里查看。")
                             .font(style.label).foregroundStyle(style.muted)
                         Button("回到对话", action: model.showConversation).foregroundStyle(style.accent)
                             .frame(minHeight: style.buttonSize)
@@ -590,10 +608,11 @@ struct NBChatView: View {
                     .multilineTextAlignment(.center).padding(.vertical, 28).frame(maxWidth: .infinity)
                 }
                 memoryGroup("全局记忆", facts)
+                memoryGroup("固定替换与热词", lexicon)
                 memoryGroup("输入习惯", habits)
                 memoryGroup("从最近改稿中发现", suggestions)
-                if !facts.isEmpty || !habits.isEmpty {
-                    Text(style.mobile ? "记忆保存在这部 iPhone 上。轻点一条，在对话里修改。" : "记忆保存在这台 Mac 上。点选一条，在对话里修改。")
+                if !facts.isEmpty || !lexicon.isEmpty || !habits.isEmpty {
+                    Text(style.mobile ? "记忆与词库保存在这部 iPhone 上。轻点一条，在对话里修改。" : "记忆与词库保存在这台 Mac 上。点选一条，在对话里修改。")
                         .font(style.caption).foregroundStyle(style.muted)
                 }
             }
@@ -641,6 +660,7 @@ struct NBChatView: View {
     private func memoryDetail(_ item: NBChatItem) -> String {
         switch item.kind {
         case .memory: return ["全局记忆", "个人记忆", "对话记忆"].contains(item.title) ? "" : item.title
+        case .lexicon: return item.title + (item.detail.isEmpty ? "" : " · " + item.detail)
         case .habit:
             if item.id == NBChatSnapshot.periodKey { return item.title }
             return item.title == item.detail ? item.title : item.title + " · " + item.detail

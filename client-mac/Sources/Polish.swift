@@ -183,12 +183,13 @@ enum Polish {
     /// 整理一段话，主线程回调。模型出错时退回本机预处理后的文字。
     static func run(_ raw: String, clean: Level, format: Level, hotwords: [String],
                     context: InputContext = .empty, previousSentence: () -> String? = { nil },
+                    memoryOverride: String? = nil,
                     done: @escaping (_ result: String, _ note: String) -> Void) {
         guard clean != .off || format != .off else { return done(raw, "没开") }
         let effectiveHotwords = mergedHotwords(hotwords, dynamicTerms: context.dynamicTerms, in: raw)
         let prepared = prepare(raw, clean: clean, hotwords: effectiveHotwords)
         let text = prepared.text, pre = prepared.note
-        let memory = MemoryStore.load()
+        let memory = memoryOverride ?? MemoryStore.load()
         let needsTildeDisambiguation = PolishFidelity.hasTildeDigitPair(text) && !memory.isEmpty
         if !needsTildeDisambiguation {
             guard content(text).count >= minChars else { return done(text, pre + "太短，不整理") }
@@ -659,7 +660,7 @@ enum Polish {
         let memTrimmed = memory.trimmingCharacters(in: .whitespacesAndNewlines)
         let memBlock = memTrimmed.isEmpty ? "" : """
 
-        \n用户说话习惯与近期背景（仅用于理解语义和消歧，严禁把未说出的背景内容或语气词补进原文）：
+        \n用户说话习惯、纠错约定与近期背景（仅用于语义消歧和按约定纠正语音识别错词，严禁把未说出的背景内容或语气词补进原文；若其中明确约定了某类语音识别纠错，例如去掉口语两位数版本号里误加的波浪号或纠正指定专名错字，在语境符合时应直接修正）：
         \(memTrimmed)
         """
         let referenceRules = previous == nil ? "" : """

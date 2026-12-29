@@ -631,8 +631,15 @@ final class CapsuleView: NSView {
             needsDisplay = true
         }
     }
-    // 「没听到声音」只在按下以后一直没出过人声时提示；说过话以后句间停顿不算
-    var target: Float = 0 { didSet { if target > 0 { heard = true } } }
+    // 静候态平滑系数：按住暂未收到声音时温和过渡（纯图形呼吸表达，不再弹出文字催促）
+    var target: Float = 0 {
+        didSet {
+            if target > 0.025 {
+                heard = true
+                quietElapsed = 0
+            }
+        }
+    }
     private var halo = AntigravityHalo()
     private var staff = VoiceStaff()
     private var level: Float = 0
@@ -641,6 +648,8 @@ final class CapsuleView: NSView {
     private var start = Date()
     private var frozen: TimeInterval?
     private var heard = false
+    private var quietElapsed: TimeInterval = 0
+    private var stillness: CGFloat = 0
     private var preview = "" {
         didSet { if oldValue != preview { measuredPreviewHeight = nil } }
     }
@@ -756,6 +765,8 @@ final class CapsuleView: NSView {
         start = Date()
         frame_ = 0
         heard = false
+        quietElapsed = 0
+        stillness = 0
         frozen = nil
         halo = self.mode == .thinking ? .resting : AntigravityHalo()
         staff.reset()
@@ -793,12 +804,29 @@ final class CapsuleView: NSView {
 
     var expanded: Bool { !preview.isEmpty && (mode == .listening || mode == .thinking) }
     private var elapsed: TimeInterval { frozen ?? Date().timeIntervalSince(start) }
-    private var quiet: Bool { mode == .listening && !heard && elapsed > 2 }
 
     func tick(dt: TimeInterval = 1.0 / 60) {
         // 快攻慢放非对称平滑：开口瞬间跟手抬起，音节回落柔和带阻尼。
         let coeff: Float = target > level ? 0.56 : 0.18
         level += (target - level) * coeff
+        if mode == .listening {
+            if target > 0.025 {
+                quietElapsed = 0
+            } else {
+                quietElapsed += dt
+            }
+            let waitThreshold: TimeInterval = heard ? 3.2 : 1.4
+            let wantStill = quietElapsed >= waitThreshold
+            if reduceMotion {
+                stillness = wantStill ? 1 : 0
+            } else {
+                let tau = wantStill ? 0.85 : 0.06
+                stillness += ((wantStill ? 1 : 0) - stillness) * CGFloat(1 - exp(-dt / tau))
+            }
+        } else {
+            quietElapsed = 0
+            stillness = 0
+        }
         if skin == .staff && (mode == .listening || mode == .thinking) {
             staff.tick(target: target, dt: dt, listening: mode == .listening, thinking: mode == .thinking, reduceMotion: reduceMotion)
         } else if skin == .antigravity && mode == .listening {
@@ -867,7 +895,6 @@ final class CapsuleView: NSView {
         let tW = timerWidth()
         switch mode {
         case .listening:
-            if quiet { return width(Self.quietText, skin.messageFont) + 10 + tW }
             if skin == .staff { return skin.waveWidth + 10 + tW }
             if skin == .antigravity || isEditingSelection { return width(listeningLabel, skin.messageFont) + 16 + tW }
             let gap: CGFloat = skin == .minimal ? 8 : 10
@@ -887,8 +914,6 @@ final class CapsuleView: NSView {
             return width(t, skin.messageFont) + switchWidth
         }
     }
-
-    private static let quietText = "请靠近麦克风说话"
 
     private func width(_ s: String, _ f: NSFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
 
@@ -1016,9 +1041,7 @@ final class CapsuleView: NSView {
 
             drawTime(cy, b)
 
-            if quiet {
-                drawText(Self.quietText, skin.messageFont, ink, x: x, cy: cy)
-            } else if skin == .staff {
+            if skin == .staff {
                 drawStaff(ctx, b, x: x, cy: cy)
             } else if skin == .antigravity || isEditingSelection {
                 // Antigravity 移除波形图，由全幅拱形光晕独担音量动态反馈；展开时状态字降为次要灰阶，视线聚焦文字。
@@ -1148,15 +1171,31 @@ final class CapsuleView: NSView {
         let count = max(0, Int(avail / step))
         guard count > 0 else { return }
         let vals = Array(hist.suffix(count))
+        let calm = stillness
+        let breathe: CGFloat = reduceMotion ? 0.55 : CGFloat(0.5 - 0.5 * cos(now * (2.0 * .pi / 4.2)))
         for (i, v) in vals.enumerated() {
             let edgeDist = min(i, count - 1 - i)
             let env: CGFloat = edgeDist < 4 ? (0.32 + 0.68 * sin(CGFloat(edgeDist + 1) / 5.0 * (.pi / 2))) : 1
             let idle: CGFloat = reduceMotion ? 0 : 0.025 * (sin(CGFloat(now) * 3.2 + CGFloat(i) * 0.45) + 1)
-            let h = max(minH, (minH + (CGFloat(v) + idle) * maxH) * env)
+            let activeH = max(minH, (minH + (CGFloat(v) + idle) * maxH) * env)
+            let h = activeH * (1 - calm) + minH * calm
             let bar = NSRect(x: startX + CGFloat(i) * step, y: cy - h / 2, width: barW, height: h)
-            let opacity = isAIMode ? 0.50 + CGFloat(v) * 0.48 : 0.34 + CGFloat(v) * 0.62
+            let activeOpacity = isAIMode ? 0.50 + CGFloat(v) * 0.48 : 0.34 + CGFloat(v) * 0.62
+            let calmOpacity: CGFloat = 0.14 + 0.14 * breathe
+            let opacity = activeOpacity * (1 - calm) + calmOpacity * calm
             ink.withAlphaComponent(opacity * env).setFill()
             NSBezierPath(roundedRect: bar, xRadius: barW / 2, yRadius: barW / 2).fill()
+        }
+        // 波形类皮肤静候态：中央三颗极轻慢息微光点，抽象表达「静静等你」
+        if calm > 0.04 {
+            let midX = startX + avail * 0.5
+            let offsets: [(CGFloat, Double, CGFloat)] = [(-11, 0.55, 1.5), (0, 0.0, 2.2), (11, 1.1, 1.5)]
+            for (dx, shift, r) in offsets {
+                let p: CGFloat = reduceMotion ? 0.55 : CGFloat(0.5 - 0.5 * cos((now - shift) * (2.0 * .pi / 4.2)))
+                let rad = r * (0.85 + 0.25 * p)
+                ink.withAlphaComponent(calm * (0.28 + 0.50 * p)).setFill()
+                NSBezierPath(ovalIn: NSRect(x: midX + dx - rad, y: cy - rad, width: rad * 2, height: rad * 2)).fill()
+            }
         }
     }
 
@@ -1254,6 +1293,15 @@ final class CapsuleView: NSView {
     }
 
     private func drawListeningBadge(_ ctx: CGContext, _ badge: NSRect) {
+        let calm = mode == .listening ? (skin == .staff ? staff.stillnessFactor : stillness) : 0
+        let breathe: CGFloat = reduceMotion
+            ? 0.6
+            : (skin == .staff ? staff.breathePulse : CGFloat(0.5 - 0.5 * cos(Date().timeIntervalSinceReferenceDate * (2.0 * .pi / 4.2))))
+        let waitAlpha: CGFloat = 1.0 - calm * (0.42 - 0.28 * breathe)
+        ctx.saveGState()
+        ctx.setAlpha(waitAlpha)
+        defer { ctx.restoreGState() }
+
         if isAIMode {
             let starRect = CGRect(x: badge.midX - 7, y: badge.midY - 7, width: 14, height: 14)
             VoiceStaff.drawFourPointStar(in: ctx, rect: starRect, color: VoiceStaff.accentColor(ai: true, dark: darkAppearance))

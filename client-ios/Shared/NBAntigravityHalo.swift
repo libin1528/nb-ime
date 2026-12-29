@@ -26,6 +26,9 @@ struct NBAntigravityHalo {
     private(set) var focus: CGPoint = CGPoint(x: 0.5, y: 0.72)
 
     private var elapsed: TimeInterval = 0
+    private var quietElapsed: TimeInterval = 0
+    private var hadVoice: Bool = false
+    private(set) var stillness: CGFloat = 0
     static let defaultFocus = CGPoint(x: 0.5, y: 0.72)
     static let resting = NBAntigravityHalo(crown: 0.44, shoulders: 0.44, wings: 0.44, press: 0.35, focus: defaultFocus)
     static let idle = NBAntigravityHalo(crown: 0.14, shoulders: 0.14, wings: 0.14, press: 0.0, focus: defaultFocus)
@@ -45,6 +48,9 @@ struct NBAntigravityHalo {
         let fBlend = CGFloat(1 - exp(-dt / 0.22))
         focus.x += (Self.defaultFocus.x - focus.x) * fBlend
         focus.y += (Self.defaultFocus.y - focus.y) * fBlend
+        quietElapsed = 0
+        hadVoice = false
+        stillness = 0
     }
 
     mutating func settle(dt: TimeInterval, reduceMotion: Bool) {
@@ -72,10 +78,20 @@ struct NBAntigravityHalo {
     }
 
     mutating func tick(target: Float, touchFocus: CGPoint, dt: TimeInterval) {
+        elapsed += dt
+        if target > 0.025 {
+            hadVoice = true
+            quietElapsed = 0
+        } else {
+            quietElapsed += dt
+        }
+        let waitThreshold: TimeInterval = hadVoice ? 3.2 : 1.4
+        let wantStill = quietElapsed >= waitThreshold
         let volume = CGFloat(min(1, max(0.24, target)))
         func follow(_ value: CGFloat, _ goal: CGFloat, _ seconds: Double) -> CGFloat {
             value + (goal - value) * CGFloat(1 - exp(-dt / seconds))
         }
+        stillness = follow(stillness, wantStill ? 1.0 : 0.0, wantStill ? 0.85 : 0.06)
         wings = follow(wings, shoulders, 0.07)
         shoulders = follow(shoulders, crown, 0.055)
         crown = follow(crown, volume, volume > crown ? 0.05 : 0.18)
@@ -182,12 +198,15 @@ struct NBAntigravityHalo {
             return
         }
 
-        // 固定轻淡的指尖微晕，声音大小只影响顶栏琴谱。
+        // 固定轻淡的指尖微晕，静候态同步切为 4.2s 平静深呼吸节律，温柔陪伴思考。
         let pressVisible = max(0, min(1, press))
         guard pressVisible > 0.015 else { return }
 
-        let calmGain = 0.44 * pressVisible * (dark ? 0.96 : 0.92)
-        let breathe: CGFloat = reduceMotion ? 1.0 : (1.0 + 0.045 * CGFloat(sin(elapsed * 2.1)))
+        let activeBreathe: CGFloat = reduceMotion ? 1.0 : (1.0 + 0.045 * CGFloat(sin(elapsed * 2.1)))
+        let slowPulse: CGFloat = reduceMotion ? 0.55 : CGFloat(0.5 - 0.5 * cos(elapsed * (2.0 * .pi / 4.2)))
+        let stillBreathe: CGFloat = 0.86 + 0.16 * slowPulse
+        let breathe = activeBreathe * (1 - stillness) + stillBreathe * stillness
+        let calmGain = (0.44 - 0.10 * stillness + 0.06 * stillness * slowPulse) * pressVisible * (dark ? 0.96 : 0.92)
 
         let r = 68.0 * breathe
         localGlow(Self.amber, x: cx - 14, y: cy + 2, rx: r * 1.25, ry: r * 0.98, alpha: calmGain * 0.95)

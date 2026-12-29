@@ -15,7 +15,7 @@ enum NBChatRoute: String, Codable {
 }
 
 enum NBChatKind: String, Codable {
-    case memory, habit, record, suggestion
+    case memory, lexicon, habit, record, suggestion
 }
 
 struct NBChatItem: Identifiable, Equatable, Codable {
@@ -26,6 +26,41 @@ struct NBChatItem: Identifiable, Equatable, Codable {
     var detail: String = ""
 }
 
+struct NBChatRuntime: Equatable, Codable {
+    var autoPolishEnabled: Bool
+    var polishClean: String
+    var polishFormat: String
+    var polishProvider: String
+    var stripShortTrailingPeriod: Bool
+    var commaBetween: Bool
+    var sceneRulesEnabled: Bool
+    var memoryUsedChars: Int
+    var memoryMaxChars: Int
+}
+
+struct NBChatDictationTrace: Equatable, Codable {
+    var raw: String
+    var final: String
+    var note: String
+    var edited: String?
+    var when: String
+}
+
+struct NBChatSimulation: Equatable {
+    var input: String
+    var output: String
+    var note: String
+    var deterministic: Bool
+    var changed: Bool { output != input }
+
+    var summaryLine: String {
+        if changed {
+            return "实测：「\(input)」→「\(output)」" + (note.isEmpty ? "" : "（\(note)）")
+        }
+        return "实测未改变：「\(input)」" + (note.isEmpty ? "" : "（\(note)）")
+    }
+}
+
 struct NBChatMessage: Identifiable, Equatable, Codable {
     var id = UUID()
     var user: Bool
@@ -33,6 +68,7 @@ struct NBChatMessage: Identifiable, Equatable, Codable {
     var reference: String?
     var sources: [String] = []
     var status: String?
+    var verification: String?
     var error = false
     var canUndo = false
     var route: NBChatRoute?

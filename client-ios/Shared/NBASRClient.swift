@@ -10,6 +10,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     private var monitor: NWPathMonitor?
     private var generation = 0
     private var retryAttempt = 0
+    private var consecutiveFailures = 0
     private var config: NBConfig?
     private var turn: NBVoiceTurn?
     private var opening = false
@@ -74,6 +75,13 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         session = URLSession(configuration: cfg, delegate: self, delegateQueue: .main)
     }
 
+    /// 连续超时或网络切换时重建 URLSession，清理可能卡住的连接池与半开连接。
+    private func resetSession() {
+        let old = session
+        createSession()
+        old?.invalidateAndCancel()
+    }
+
     func connect(_ config: NBConfig) {
         guard self.config?.connectionKey != config.connectionKey || stopped else {
             if !connected { wake() }
@@ -82,6 +90,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         stop()
         stopped = false
         retryAttempt = 0
+        consecutiveFailures = 0
         self.config = config
         createSession()
         let monitor = NWPathMonitor()
@@ -90,21 +99,30 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             guard let self, let monitor, self.monitor === monitor else { return }
             self.pathUnavailable = path.status == .unsatisfied
+            let pathChanged = prior != nil
             defer { prior = path }
             guard path != prior, path.status == .satisfied else { return }
             // A path update alone says nothing about the existing socket.
             if self.connected {
-                if prior != nil { self.ping() }
+                if pathChanged { self.ping() }
             } else if !self.idleSleeping || self.turn != nil {
-                self.wake()
+                self.wake(force: pathChanged)
             }
         }
         monitor.start(queue: .main)
         open()
     }
 
-    private func wake() {
-        guard !stopped, !pathUnavailable, !opening, task == nil else { return }
+    private func wake(force: Bool = false) {
+        guard !stopped, !pathUnavailable else { return }
+        if !force, opening || task != nil { return }
+        let needResetSession = config?.usesGateway == true && (force || consecutiveFailures >= 2)
+        if force {
+            closeSocket(resetTunnel: true)
+        }
+        if needResetSession {
+            resetSession()
+        }
         idleSleeping = false
         cancelIdleSleep()
         generation += 1 // supersede idle backoff
@@ -187,6 +205,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         offlineSince = nil
         retryScheduled = false
         retryAttempt = 0
+        consecutiveFailures = 0
         cancelIdleSleep()
         monitor?.cancel()
         monitor = nil
@@ -211,7 +230,11 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
             return
         }
         retryScheduled = true
+        consecutiveFailures += 1
         closeSocket(resetTunnel: resetTunnel && retryAttempt > 0)
+        if config?.usesGateway == true && consecutiveFailures >= 2 && consecutiveFailures % 2 == 0 {
+            resetSession()
+        }
         if offlineSince == nil {
             offlineSince = Date()
             let since = offlineSince
@@ -226,7 +249,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
         }
         if turn != nil { onRecovering?() }
         let idle = turn == nil || (turn?.finished == true && (offlineSince?.timeIntervalSinceNow ?? 0) < -60)
-        let schedule: [Double] = idle ? [0.4, 2, 4, 8, 16, 30] : [0.15, 0.5, 1, 2, 3]
+        let schedule: [Double] = idle ? [0.4, 1, 2, 4, 8] : [0.15, 0.5, 1, 2, 3]
         let wait = delay ?? schedule[min(retryAttempt, schedule.count - 1)]
         retryAttempt += 1
         let ticket = generation
@@ -266,6 +289,7 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
                 guard let self, t === self.task else { return }
                 if err != nil { self.retry(); return }
                 self.retryAttempt = 0
+                self.consecutiveFailures = 0
                 let ms = (ProcessInfo.processInfo.systemUptime - t0) * 1000
                 self.latencyMs = ms
                 self.finishPing(ms)
@@ -419,10 +443,11 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        guard webSocketTask === task else { return }
+        guard session === self.session, webSocketTask === task else { return }
         idleSleeping = false
         offlineSince = nil
         retryAttempt = 0
+        consecutiveFailures = 0
         connected = true
         pump()
         onOpen?()
@@ -431,12 +456,12 @@ final class NBASRClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-        guard webSocketTask === task else { return }
+        guard session === self.session, webSocketTask === task else { return }
         retry()
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard task === self.task else { return }
+        guard session === self.session, task === self.task else { return }
         retry()
     }
 }

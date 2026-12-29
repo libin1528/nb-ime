@@ -232,7 +232,9 @@ def build_flash_messages(text, clean, fmt, hotwords=None, scene=None, memory=Non
     hot = ("\n专有名词照原样写，大小写不变：" + "、".join(words[:60])) if words else ""
     mem_text = memory.strip()[:800] if isinstance(memory, str) and memory.strip() else ""
     mem = (
-        "\n用户说话习惯与近期背景（仅用于理解语义和消歧，严禁把未说出的背景内容或语气词补进原文）：\n" + mem_text
+        "\n用户说话习惯、纠错约定与近期背景（仅用于语义消歧和按约定纠正语音识别错词，严禁把未说出的背景内容或语气词补进原文；"
+        "若其中明确约定了某类语音识别纠错，例如去掉口语两位数版本号里误加的波浪号或纠正指定专名错字，在语境符合时应直接修正）：\n"
+        + mem_text
     ) if mem_text else ""
     system = base + hot + mem + "\n" + CLEAN[clean] + "\n" + FORMAT[fmt]
     msgs = [{"role": "system", "content": system}]
