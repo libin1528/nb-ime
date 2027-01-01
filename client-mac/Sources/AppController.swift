@@ -126,8 +126,17 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         if testFile == nil, demo == nil {
             netWatch.onPath = { [weak self] online in
                 self?.reconnect.pathChanged(online: online)
-                if online, self?.client?.usesGateway == true {
-                    self?.client.wakeOrPing(force: true)
+                if self?.client?.usesGateway == true {
+                    if online {
+                        self?.client.wakeOrPing(force: true)
+                    } else {
+                        self?.client.pauseForSleep()
+                    }
+                }
+            }
+            netWatch.onSleep = { [weak self] in
+                if self?.client?.usesGateway == true {
+                    self?.client.pauseForSleep()
                 }
             }
             netWatch.onWake = { [weak self] in
@@ -414,7 +423,7 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
         if showingMicWarning { capsule.hide(); showingMicWarning = false }
         switchAfterRelease = nil
         mediaDuck.begin(enabled: Settings.current.pauseMedia)
-        edits.finish()   // 又要说下一句了，上一句改成什么样就按现在的记
+        edits.finish(forNextDictation: true)   // 又要说下一句了，上一句改成什么样就按现在的记
         let round = beginTiming(pressed: down)
         recordingTiming?.isAIMode = doubleTapAI
         startTime = Date().timeIntervalSince1970
@@ -1258,7 +1267,17 @@ final class AppController: NSObject, NSApplicationDelegate, SettingsHost {
                 savedPending = true
             }
             let joining = DictationTiming.now
-            if join, let native = destination?.native { postedText = self.joined(entry.text, after: native.textBeforeSelection) }
+            if join {
+                let beforeText: String? = destination?.native?.textBeforeSelection ?? destination?.element.flatMap { el in
+                    guard let state = EditWatcher.readableState(el) else { return nil }
+                    let ns = state.value as NSString
+                    let loc = max(0, min(state.selection.location, ns.length))
+                    return ns.substring(to: loc)
+                }
+                if let beforeText {
+                    postedText = self.joined(entry.text, after: beforeText)
+                }
+            }
             timing?.pasteJoinMS = Int(((DictationTiming.now - joining) * 1000).rounded())
             var usedClipboard = false
             Paster.paste(postedText, restore: Settings.current.restoreClipboard, destination: destination, validating: {

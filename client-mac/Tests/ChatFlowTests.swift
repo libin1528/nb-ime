@@ -205,11 +205,51 @@ enum AIAssistant {
         check(m.messages.last?.canUndo == true)
         check(m.messages.last?.verification?.contains("56打包好了吗？") == true)
 
-        // 4. 固定替换（无副作用如「小菊=小橘」）明确要求保存时 0ms 实测通过并直接落盘
-        say("以后把小菊改成小橘")
+        // 4. 反问/吐槽式纠错（无「以后/记住」关键词且末尾带问号）默认直接生效 + 精简局部 diff
+        let longRecord = "大部分用户用不到那么复杂的功能，但是在输入法上有一个 AI 帮你去改进输入质量，这件事情是10分有价值的。"
+        m.quoteRecord(text: longRecord, date: Date())
+        say("10分有价值，这里显然是说十分有价值，哪有10分这种中文表达习惯？")
+        await reply(#"{"reply":"","verify_sample":"大部分用户用不到那么复杂的功能，但是在输入法上有一个 AI 帮你去改进输入质量，这件事情是10分有价值的。","change":{"kind":"replace","from":["10分有价值"],"to":"十分有价值"}}"#)
+        check(Settings.hotwordLines().contains("10分有价值=十分有价值"))
+        check(m.messages.last?.canUndo == true)
+        check(m.messages.last?.pendingConfirm == false)
+        check(m.messages.last?.text.contains("0ms") == false)
+        check(m.messages.last?.verificationDetail?.passed == true)
+        check(m.messages.last?.verificationDetail?.removed == "10")
+        check(m.messages.last?.verificationDetail?.inserted == "十")
+        check(m.messages.last?.verificationDetail?.suffix == "分有价值的。")
+        check((m.messages.last?.verificationDetail?.prefix.count ?? 99) <= 10)
+        check(m.messages.last?.verification?.contains("大部分用户") == false)
+        m.undo()
+        check(!Settings.hotwordLines().contains("10分有价值=十分有价值"))
+
+        // 4b. 试探询问「能不能…」仍走卡片内联确认，且预览态不含「已记住/已添加」，点击 confirmPending 原地升级
+        say("能不能把小菊改成小橘？")
         await reply(#"{"reply":"","verify_sample":"小菊今天来吗","change":{"kind":"replace","from":["小菊"],"to":"小橘"}}"#)
+        check(!Settings.hotwordLines().contains("小菊=小橘"))
+        check(m.messages.last?.pendingConfirm == true)
+        check(m.messages.last?.text.contains("已记住") == false && m.messages.last?.text.contains("已添加") == false)
+        let countBeforeConfirm = m.messages.count
+        m.confirmPending()
         check(Settings.hotwordLines().contains("小菊=小橘"))
+        check(m.messages.count == countBeforeConfirm)
+        check(m.messages.last?.pendingConfirm == false && m.messages.last?.canUndo == true)
         check(m.messages.last?.verification?.contains("小橘今天来吗") == true)
+
+        // 4c. 卡片内联取消：原地收口不增新气泡
+        say("能不能把测试词改成新词？")
+        await reply(#"{"reply":"","change":{"kind":"replace","from":["测试词"],"to":"新词"}}"#)
+        let countBeforeDecline = m.messages.count
+        check(m.messages.last?.pendingConfirm == true)
+        m.declinePending()
+        check(m.messages.count == countBeforeDecline)
+        check(m.messages.last?.pendingConfirm == false && m.messages.last?.status == "未修改")
+        check(!Settings.hotwordLines().contains("测试词=新词"))
+
+        // 4d. 旧版本对话记录 JSON 兼容解码（无 verificationDetail / pendingConfirm 字段）
+        let legacyJSON = #"{"id":"00000000-0000-0000-0000-000000000001","user":false,"text":"旧消息","sources":[],"error":false,"canUndo":false}"#
+        let legacyDecoded = try JSONDecoder().decode(NBChatMessage.self, from: Data(legacyJSON.utf8))
+        check(legacyDecoded.text == "旧消息" && !legacyDecoded.pendingConfirm && legacyDecoded.verificationDetail == nil)
 
         // 5. 词库热词 / 别名 / 删除 + 自动润色档位修改 + 撤销
         say("记住 Liveware 这个热词")

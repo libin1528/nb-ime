@@ -146,15 +146,25 @@ final class EditWatcher {
         watch = w
     }
 
-    /// 停下来，记一条
-    func finish() {
+    /// 停下来，记一条。若是因为用户立刻按热键说下一句而结束观察，仅在句末追加单个衔接逗号不算错字。
+    func finish(forNextDictation: Bool = false) {
         generation += 1
         timer?.invalidate()
         timer = nil
         guard let w = watch else { return }
         watch = nil
         guard Settings.current.trackEdits || EditLog.dryRun else { return }
-        EditLog.add(w.info, final: w.latest)
+        let finalText = (forNextDictation && Self.isContinuationCommaOnly(typed: w.info.typed, final: w.latest))
+            ? w.info.typed : w.latest
+        EditLog.add(w.info, final: finalText)
+    }
+
+    /// 短句去句号后，用户为了继续口述下一句顺手在末尾敲了个逗号（`，` / `,`），不算识别或润色错字。
+    static func isContinuationCommaOnly(typed: String, final: String) -> Bool {
+        let t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let f = final.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, f.count == t.count + 1, f.hasPrefix(t), let added = f.last else { return false }
+        return added == "，" || added == ","
     }
 
     // MARK: 辅助功能接口

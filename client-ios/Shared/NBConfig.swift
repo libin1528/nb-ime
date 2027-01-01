@@ -161,9 +161,9 @@ enum NBTypingHeightPreset: String, CaseIterable, Codable {
 
     var portraitHeight: CGFloat {
         switch self {
-        case .compact: return 268
-        case .standard: return 290
-        case .comfortable: return 312
+        case .compact: return 256
+        case .standard: return 274
+        case .comfortable: return 296
         }
     }
 

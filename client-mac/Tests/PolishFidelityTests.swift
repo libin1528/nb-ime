@@ -106,6 +106,23 @@ import Foundation
         check("明天发5~6了。", "明天发5.6了。", false, .strong)
         expect(PolishFidelity.hasTildeDigitPair("5~6。"), "识别带波浪号两位数字")
         expect(!PolishFidelity.hasTildeDigitPair("56。"), "纯两位整数不误触发波浪号检测")
+        // 2027-01-01 本轮保真放宽验证：的→得、删冗余口语「一个」、A P I→API、Live Ware→Liveware、记忆 Cloud→Claw
+        check("我们肯定比你恢复的快。", "我们肯定比你恢复得快。", true, .strong)
+        check("至于 icon，你要做的更有质感一点。", "至于 icon，你要做得更有质感一点。", true, .strong)
+        check("对了，你更新一下我们的一个知识库。我们现在每个 agent 已经放开到5个 Liveware 了。",
+              "对了，你更新一下我们的知识库。我们现在每个 Agent 已经放开到5个 Liveware 了。", true, .strong, hot: ["Agent", "Liveware"])
+        check("我们的工作成果都停留在一个与 develop-ui 保持实时同步的一个分支上。",
+              "我们的工作成果都停留在一个与 develop-ui 保持实时同步的分支上。", true, .strong, hot: ["develop-ui"])
+        check("我买了一个苹果，顺便留一个给同事。", "我买了苹果，顺便留给同事。", false, .strong)
+        check("至少保留一个入口，不要全删。", "至少保留入口，不要全删。", false, .strong)
+        check("还是要填一个有效的 A P I Key？", "还是要填一个有效的 API Key？", true, .strong)
+        check("第一个显著的问题是你为什么没有用 V2 的 Live Ware？", "第一个显著的问题是你为什么没有用 V2 的 Liveware？", true, .strong, hot: ["Liveware"])
+        expect(Polish.problem(raw: "我现在 Cloud Token 是有点不够用的。", out: "我现在 Claw Token 是有点不够用的。",
+                              clean: .strong, hotwords: ["Claw"], allowCloudToClaw: true) == nil, "记忆开启时允许 Cloud→Claw")
+        expect(Polish.problem(raw: "我现在 Cloud Token 是有点不够用的。", out: "我现在 Claw Token 是有点不够用的。",
+                              clean: .strong, hotwords: ["Claw"], allowCloudToClaw: false) != nil, "未开记忆时继续保护 Cloud")
+        expect(Replace.apply("Liveware 很好用", [ReplaceRule(from: ["live well", "Livewell", "LiveWare"], to: "Liveware")]).hits.isEmpty,
+               "原词与目标词逐字一致时不记录无意义替换命中")
         let verbatim = "请逐字记录：“请检查请检查配置”。"
         expect(Polish.prepare(verbatim, clean: .mid, hotwords: []).text == verbatim, "本机预处理保护引文")
         expect(Polish.prepare("请检查请检查配置。", clean: .mid, hotwords: []).text == "请检查配置。", "普通重说仍清理")

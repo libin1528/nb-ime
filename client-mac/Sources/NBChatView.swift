@@ -33,6 +33,8 @@ private struct ChatStyle {
     var tint: Color { color(0xf2f1fd, 0x29263e) }
     var success: Color { color(0x167953, 0x65d7ad) }
     var warning: Color { color(0xad4823, 0xffb28e) }
+    var primaryFill: Color { color(0x6b5ce0, 0x7364e8) }
+    var destructiveFill: Color { color(0xb54420, 0xc74d28) }
     var buttonSize: CGFloat { mobile ? 44 : 36 }
     var body: Font { mobile ? .callout : .system(size: 14) }
     var caption: Font { mobile ? .footnote : .system(size: 12) }
@@ -54,6 +56,7 @@ struct NBChatView: View {
     @State private var copied: UUID?
     @State private var awayFromEnd = false
     @State private var hoveredExample: String?
+    @State private var hoveredMore = false
     #if os(iOS)
     @FocusState private var focused: Bool
     #else
@@ -65,6 +68,7 @@ struct NBChatView: View {
     private var hasText: Bool { !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var empty: Bool { model.messages.isEmpty && !model.busy }
     private var welcome: Bool { empty && model.quote == nil }
+    private var hasInlinePending: Bool { model.messages.contains(where: \.pendingConfirm) }
 
     var body: some View {
         GeometryReader { viewport in
@@ -116,32 +120,44 @@ struct NBChatView: View {
     }
 
     @ViewBuilder private var chatHeader: some View {
-        HStack(spacing: 12) {
-            Button(action: model.showMemory) {
-                Label("全部记忆", systemImage: "book")
-                    .font(style.label).foregroundStyle(style.muted)
-                    .frame(minHeight: style.buttonSize).contentShape(Rectangle())
-            }
-            Spacer(minLength: 0)
-            if model.messages.isEmpty {
-                chatTitle
-            } else {
-                Menu {
-                    Button(role: .destructive) { clearing = true } label: {
-                        Label("清空对话", systemImage: "trash")
-                    }
-                    .disabled(model.busy)
-                } label: {
-                    chatTitle
+        ZStack {
+            NBWaveMark(color: style.spark)
+                .frame(width: 20, height: 17)
+                .opacity(style.dark ? 0.26 : 0.20)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
+            HStack(spacing: 12) {
+                Button(action: model.showMemory) {
+                    Label("全部记忆", systemImage: "book")
+                        .font(style.label).foregroundStyle(style.muted)
+                        .frame(minHeight: style.buttonSize).contentShape(Rectangle())
                 }
-                #if os(macOS)
-                .menuStyle(.button).buttonStyle(.plain)
-                #endif
-                .menuIndicator(.hidden)
-                .accessibilityLabel("NB 输入法，对话选项")
-                #if os(macOS)
-                .help("对话选项")
-                #endif
+                Spacer(minLength: 0)
+                if !model.messages.isEmpty {
+                    Menu {
+                        Button(role: .destructive) { clearing = true } label: {
+                            Label("清空对话", systemImage: "trash")
+                        }
+                        .disabled(model.busy)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: style.mobile ? 16 : 15, weight: .medium))
+                            .foregroundStyle(style.muted.opacity(hoveredMore ? 1 : 0.75))
+                            .frame(width: style.mobile ? 36 : 32, height: style.mobile ? 36 : 30)
+                            .background(hoveredMore ? style.bubble.opacity(0.75) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 8))
+                            .frame(minWidth: style.buttonSize, minHeight: style.buttonSize)
+                            .contentShape(Rectangle())
+                    }
+                    #if os(macOS)
+                    .menuStyle(.button).buttonStyle(.plain)
+                    .onHover { hoveredMore = $0 }
+                    .help("对话选项")
+                    #endif
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel("对话选项")
+                }
             }
         }
         .lineLimit(1)
@@ -151,14 +167,6 @@ struct NBChatView: View {
         if let warning = model.warning, !warning.isEmpty {
             warningBanner(warning)
         }
-    }
-
-    private var chatTitle: some View {
-        Text("NB 输入法")
-            .font(style.mobile ? .headline : .system(size: 15, weight: .semibold))
-            .foregroundStyle(style.ink)
-            .frame(minHeight: style.buttonSize)
-            .contentShape(Rectangle())
     }
 
     private func warningBanner(_ warning: String) -> some View {
@@ -291,9 +299,18 @@ struct NBChatView: View {
         if message.user {
             HStack(spacing: 0) {
                 Spacer(minLength: style.mobile ? 30 : 68)
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     if let reference = message.reference {
-                        Text(reference).font(style.caption).lineLimit(3).foregroundStyle(style.muted)
+                        HStack(alignment: .top, spacing: 7) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(style.spark.opacity(0.45))
+                                .frame(width: 2.5)
+                            Text(reference)
+                                .font(style.caption)
+                                .lineLimit(2)
+                                .foregroundStyle(style.muted)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                     Text(message.text).lineSpacing(3).textSelection(.enabled)
                         .accessibilityLabel("我，\(message.text)")
@@ -318,28 +335,130 @@ struct NBChatView: View {
                     Text(message.text).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .accessibilityLabel("NB 输入法，\(message.text)")
-                    if let verification = message.verification, !verification.isEmpty {
-                        let passed = !verification.hasPrefix("实测未改变")
-                        HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .font(.system(size: style.mobile ? 13 : 12))
-                                .foregroundStyle(passed ? style.success : style.warning)
-                                .padding(.top, 2)
-                            Text(verification)
-                                .font(style.caption)
-                                .foregroundStyle(passed ? style.success : style.warning)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background((passed ? style.success : style.warning).opacity(style.dark ? 0.14 : 0.08),
-                                    in: RoundedRectangle(cornerRadius: 10))
-                        .padding(.top, 7)
+                    verificationBadge(message)
+                    if message.pendingConfirm {
+                        pendingConfirmBar(message)
+                    } else {
+                        messageFooter(message)
                     }
-                    messageFooter(message)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    @ViewBuilder private func verificationBadge(_ message: NBChatMessage) -> some View {
+        if let detail = message.verificationDetail {
+            let tint = detail.passed ? style.success : style.warning
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: detail.passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: style.mobile ? 12 : 11))
+                    .foregroundStyle(tint)
+                verificationContent(detail, isPreview: message.pendingConfirm)
+                    .font(style.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(tint.opacity(style.dark ? 0.13 : 0.07), in: RoundedRectangle(cornerRadius: 9))
+            .padding(.top, 7)
+        } else if let verification = message.verification, !verification.isEmpty {
+            let passed = !verification.hasPrefix("实测未改变") && !verification.hasPrefix("实测未生效")
+            let tint = passed ? style.success : style.warning
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: style.mobile ? 12 : 11))
+                    .foregroundStyle(tint)
+                Text(verification)
+                    .font(style.caption)
+                    .foregroundStyle(tint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(tint.opacity(style.dark ? 0.13 : 0.07), in: RoundedRectangle(cornerRadius: 9))
+            .padding(.top, 7)
+        }
+    }
+
+    private func verificationContent(_ detail: NBChatVerification, isPreview: Bool) -> Text {
+        if !detail.passed {
+            let reason = detail.note.isEmpty ? "" : " · \(detail.note)"
+            return Text("试跑未生效\(reason)").foregroundStyle(style.warning)
+        }
+        var attr = AttributedString(isPreview ? "预览  " : "试跑生效  ")
+        attr.foregroundColor = style.success
+        attr.inlinePresentationIntent = .stronglyEmphasized
+
+        if !detail.fallbackText.isEmpty {
+            var body = AttributedString(detail.fallbackText)
+            body.foregroundColor = style.ink
+            attr.append(body)
+            return Text(attr)
+        }
+        if !detail.prefix.isEmpty {
+            var pre = AttributedString(detail.prefix)
+            pre.foregroundColor = style.muted
+            attr.append(pre)
+        }
+        let trimmedRemoved = detail.removed.trimmingCharacters(in: .whitespaces)
+        let displayRemoved = trimmedRemoved.isEmpty ? detail.removed : trimmedRemoved
+        if !displayRemoved.isEmpty {
+            if detail.removed.hasPrefix(" ") && !trimmedRemoved.isEmpty {
+                var sp = AttributedString(" ")
+                sp.foregroundColor = style.muted
+                attr.append(sp)
+            }
+            var rem = AttributedString(displayRemoved)
+            rem.foregroundColor = style.muted.opacity(0.85)
+            rem.strikethroughStyle = .single
+            attr.append(rem)
+            attr.append(AttributedString(" "))
+        }
+        if !detail.inserted.isEmpty {
+            var ins = AttributedString(detail.inserted)
+            ins.foregroundColor = style.success
+            ins.inlinePresentationIntent = .stronglyEmphasized
+            attr.append(ins)
+        }
+        if !detail.suffix.isEmpty {
+            var suf = AttributedString(detail.suffix)
+            suf.foregroundColor = style.muted
+            attr.append(suf)
+        }
+        return Text(attr)
+    }
+
+    private func pendingConfirmBar(_ message: NBChatMessage) -> some View {
+        let destructive = message.pendingDestructive
+        let height: CGFloat = style.mobile ? 38 : 30
+        return HStack(spacing: 8) {
+            Button(action: model.confirmPending) {
+                HStack(spacing: 5) {
+                    Image(systemName: destructive ? "trash" : "checkmark")
+                        .font(.system(size: style.mobile ? 12 : 11, weight: .semibold))
+                    Text(destructive ? "确认忘掉" : "确认记住")
+                        .font(style.caption.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(minHeight: height)
+                .background(destructive ? style.destructiveFill : style.primaryFill, in: SwiftUI.Capsule())
+                .contentShape(SwiftUI.Capsule())
+            }
+            .disabled(model.busy)
+
+            Button(action: model.declinePending) {
+                Text(destructive ? "保留" : "暂不修改")
+                    .font(style.caption.weight(.medium))
+                    .foregroundStyle(style.muted)
+                    .padding(.horizontal, 13)
+                    .frame(minHeight: height)
+                    .background(style.paper, in: SwiftUI.Capsule())
+                    .overlay(SwiftUI.Capsule().stroke(style.rule, lineWidth: 1))
+                    .contentShape(SwiftUI.Capsule())
+            }
+            .disabled(model.busy)
+        }
+        .padding(.top, 10)
     }
 
     private func messageFooter(_ message: NBChatMessage) -> some View {
@@ -441,11 +560,14 @@ struct NBChatView: View {
                 }
                 .padding(.horizontal, 8)
             }
-            if !welcome && !model.busy && !hasText && !model.actions.isEmpty {
+            let visibleActions = hasInlinePending
+                ? model.actions.filter { $0.id != "confirm" && $0.id != "decline" }
+                : model.actions
+            if !welcome && !model.busy && !hasText && !visibleActions.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        ForEach(model.actions) { action in
-                            let primary = action.id == model.actions.first?.id
+                        ForEach(visibleActions) { action in
+                            let primary = action.id == visibleActions.first?.id
                             Button { perform(action) } label: {
                                 Text(action.title).font(style.caption.weight(primary ? .medium : .regular))
                                     .foregroundStyle(action.destructive ? style.warning : (primary ? style.accent : style.ink))
@@ -665,6 +787,30 @@ struct NBChatView: View {
             if item.id == NBChatSnapshot.periodKey { return item.title }
             return item.title == item.detail ? item.title : item.title + " · " + item.detail
         case .suggestion, .record: return item.detail
+        }
+    }
+}
+
+// 与 design/app-icon/nb-wave.svg 同源的四段音波 N 矢量标志，用于顶栏弱化品牌水印。
+private struct NBWaveMark: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let sx = size.width / 452
+            let sy = size.height / 390
+            let bars: [(CGRect, Double)] = [
+                (CGRect(x: 0, y: 0, width: 116, height: 390), 1.0),
+                (CGRect(x: 136, y: 77, width: 80, height: 176), 0.58),
+                (CGRect(x: 236, y: 173, width: 80, height: 176), 0.58),
+                (CGRect(x: 336, y: 0, width: 116, height: 390), 1.0),
+            ]
+            for (rect, alpha) in bars {
+                let scaled = CGRect(x: rect.minX * sx, y: rect.minY * sy,
+                                    width: rect.width * sx, height: rect.height * sy)
+                let radius = min(scaled.width, scaled.height) / 2
+                ctx.fill(Path(roundedRect: scaled, cornerRadius: radius), with: .color(color.opacity(alpha)))
+            }
         }
     }
 }

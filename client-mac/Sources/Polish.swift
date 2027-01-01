@@ -154,8 +154,17 @@ enum Polish {
         return URL(string: base + path)!
     }
 
-    /// 等多久：一般 3 秒，长段落按字数多给一点（270 字实测 2.3 秒）
-    static func timeout(_ text: String) -> Double { 3 + max(0, Double(text.count - 150)) / 100 }
+    /// 等多久：云端 Flash 放宽至 4.5 秒，本地模型 3.5 秒，长段落按字数继续加时，减少临界超时触发熔断
+    static func timeout(_ text: String, flash: Bool = Settings.current.polishProvider == .flash) -> Double {
+        let base: Double = flash ? 4.5 : 3.5
+        return base + max(0, Double(text.count - 150)) / 100
+    }
+
+    /// 个人记忆是否明确登记了将误识别的 Cloud 写作 Claw（避免保真护栏与个人记忆左右互搏）
+    static func memoryAllowsCloudToClaw(_ memory: String) -> Bool {
+        guard !memory.isEmpty else { return false }
+        return memory.localizedCaseInsensitiveContains("Claw") && memory.localizedCaseInsensitiveContains("Cloud")
+    }
 
     struct Prepared {
         let text: String
@@ -247,7 +256,8 @@ enum Polish {
                 return finish(text, "V2 签名失败，用原文")
             }
         }
-        let task = session.dataTask(with: req) { data, _, err in
+        let task = session.dataTask(with: req) { data, resp, err in
+            let status = (resp as? HTTPURLResponse)?.statusCode
             let out = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 .flatMap { ($0["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] }
                 .flatMap { $0["content"] as? String }
@@ -256,25 +266,40 @@ enum Polish {
                 guard let out else {
                     let opened = breaker.recordFailure()
                     let pauseNote = opened ? "（暂停 \(Int(breaker.cooldown))s）" : ""
-                    return finish(text, "出错\(pauseNote)，用原文：\(err?.localizedDescription ?? "返回看不懂")")
+                    let detail: String
+                    if let err {
+                        detail = err.localizedDescription
+                    } else {
+                        let snippet = data
+                            .flatMap { String(data: $0, encoding: .utf8) }?
+                            .replacingOccurrences(of: "\n", with: " ")
+                            .replacingOccurrences(of: "\r", with: " ")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .prefix(120) ?? ""
+                        let codePart = status.map { "HTTP \($0) " } ?? ""
+                        detail = snippet.isEmpty ? "\(codePart)返回看不懂" : "\(codePart)返回看不懂 [\(snippet)]"
+                    }
+                    return finish(text, "出错\(pauseNote)，用原文：\(detail)")
                 }
                 breaker.recordSuccess()
                 let r = tidy(out, raw: text)
                 let memoryNames = MemoryStore.entityNames(from: memory)
+                let allowCloudToClaw = memoryAllowsCloudToClaw(memory)
                 if let previous {
                     guard acceptsReferenced(raw: text, out: r, previous: previous, clean: clean,
                                             hotwords: effectiveHotwords, preserving: prepared.preserved) else {
                         return finish(text, "前句参考未通过保真检查，用原文")
                     }
                 } else if let why = problem(raw: text, out: r, clean: clean, hotwords: effectiveHotwords,
-                                            preserving: prepared.preserved, memoryNames: memoryNames) {
+                                            preserving: prepared.preserved, memoryNames: memoryNames,
+                                            allowCloudToClaw: allowCloudToClaw) {
                     return finish(text, "\(why)，用原文（模型给的是「\(r)」）")
                 }
                 finish(r, r == raw ? "没改" : "整理好了")
             }
         }
         task.resume()
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeout(text)) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout(text, flash: flash)) {
             guard !finished else { return }
             task.cancel()
             let opened = breaker.recordFailure()
@@ -420,16 +445,19 @@ enum Polish {
 
     /// 不能用的理由；能用就是 nil
     static func problem(raw: String, out: String, clean: Level, hotwords: [String],
-                        preserving: [String] = [], memoryNames: [String] = []) -> String? {
+                        preserving: [String] = [], memoryNames: [String] = [],
+                        allowCloudToClaw: Bool = false) -> String? {
         guard !out.isEmpty else { return "空的" }
         if raw == out { return nil }
         guard PolishFidelity.preservesQuotes(raw, out) else { return "改动了引用原话" }
         // 仅对原文能唯一重建且与输出完全吻合的更正，改用重建后的参照文本。
         let reference = clean == .off ? raw : PolishFidelity.correctedReference(raw, out) ?? raw
         let tildeAligned = PolishFidelity.applyTildeDigitAllowance(raw: reference, out: out)
-        let adjusted = applyMemoryNameAllowance(raw: tildeAligned, out: out, names: memoryNames)
+        let acronymAligned = PolishFidelity.applySpacedAcronymAllowance(raw: tildeAligned, out: out, hotwords: hotwords)
+        let cloudAligned = PolishFidelity.applyMemoryCloudToClawAllowance(raw: acronymAligned, out: out, enabled: allowCloudToClaw)
+        let adjusted = applyMemoryNameAllowance(raw: cloudAligned, out: out, names: memoryNames)
         if let why = basicProblem(raw: adjusted, out: out, clean: clean, hotwords: hotwords,
-                                  preserving: preserving, original: raw) {
+                                  preserving: preserving, original: raw, allowCloudToClaw: allowCloudToClaw) {
             return why
         }
         return PolishFidelity.problem(adjusted, out, clean: clean, hotwords: hotwords)
@@ -489,21 +517,30 @@ enum Polish {
         return replacedCount > 0 ? adjusted : raw
     }
 
-    private static func protectedProblem(raw: String, out: String, preserving: [String]) -> String? {
+    private static func protectedProblem(raw: String, out: String, preserving: [String], allowCloudToClaw: Bool = false) -> String? {
         // 不只查 contains：另一处同名短语不能掩盖此处被删，数量也必须保留。
         if preserving.contains(where: {
             out.components(separatedBy: $0).count < raw.components(separatedBy: $0).count
         }) { return "删了本机修正后必须保留的文字" }
         let names = englishNames(raw), after = englishNames(out)
-        if names.contains(where: { after[$0.key, default: 0] < $0.value }) { return "改了或删了 Claw/Cloud" }
+        if allowCloudToClaw {
+            let totalBefore = names["claw", default: 0] + names["cloud", default: 0]
+            let totalAfter = after["claw", default: 0] + after["cloud", default: 0]
+            if totalAfter < totalBefore || after["claw", default: 0] < names["claw", default: 0] {
+                return "改了或删了 Claw/Cloud"
+            }
+        } else if names.contains(where: { after[$0.key, default: 0] < $0.value }) {
+            return "改了或删了 Claw/Cloud"
+        }
         return nil
     }
 
     private static func basicProblem(raw: String, out: String, clean: Level, hotwords: [String],
-                                     preserving: [String], original: String? = nil) -> String? {
+                                     preserving: [String], original: String? = nil,
+                                     allowCloudToClaw: Bool = false) -> String? {
         guard !out.isEmpty else { return "空的" }
         let source = original ?? raw
-        if let why = protectedProblem(raw: source, out: out, preserving: preserving) { return why }
+        if let why = protectedProblem(raw: source, out: out, preserving: preserving, allowCloudToClaw: allowCloudToClaw) { return why }
         let identifiers = technicalIdentifiers(raw)
         if !identifiers.isEmpty && identifiers != technicalIdentifiers(out) { return "改动了技术标识" }
         let a = content(raw), b = content(out)
@@ -622,7 +659,7 @@ enum Polish {
 
     private static let digits: [Character: Character] = [
         "0": "零", "1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "七", "8": "八", "9": "九",
-        "两": "二", "地": "的",
+        "两": "二", "地": "的", "得": "的",
     ]
     private static let hanDigits = Array("零一二三四五六七八九")
     private static let twoDigitNumber = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9._-])([1-9]\d)(?![A-Za-z0-9._-])"#)

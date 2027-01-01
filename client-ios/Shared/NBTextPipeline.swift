@@ -26,7 +26,7 @@ enum Polish {
 
     private static let digits: [Character: Character] = [
         "0": "零", "1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "七", "8": "八", "9": "九",
-        "两": "二", "地": "的",
+        "两": "二", "地": "的", "得": "的",
     ]
     private static let hanDigits = Array("零一二三四五六七八九")
     private static let twoDigitNumber = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9._-])([1-9]\d)(?![A-Za-z0-9._-])"#)
@@ -281,8 +281,12 @@ final class NBPolishClient {
 
         let cleanLevel = config.polishClean.desktopLevel
         let memoryNames = NBMemoryStore.entityNames(from: memory)
+        let allowCloudToClaw = !memory.isEmpty
+            && memory.localizedCaseInsensitiveContains("Claw")
+            && memory.localizedCaseInsensitiveContains("Cloud")
 
-        let task = session.dataTask(with: req) { [weak self] data, _, _ in
+        let task = session.dataTask(with: req) { [weak self] data, resp, err in
+            let status = (resp as? HTTPURLResponse)?.statusCode
             let out = data
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 .flatMap { ($0["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] }
@@ -291,16 +295,18 @@ final class NBPolishClient {
                 guard let self, !finished else { return }
                 guard let out else {
                     self.recordFailure()
-                    finish(text, "润色失败，保留护栏结果")
+                    let codeNote = status.map { "HTTP \($0)" } ?? (err?.localizedDescription ?? "格式异常")
+                    finish(text, "润色失败（\(codeNote)），保留护栏结果")
                     return
                 }
                 self.consecutiveFailures = 0
                 self.openUntil = nil
                 let cleaned = Self.tidy(out, raw: text)
 
-                // 3. 桌面端完整保真校验（防补字、防丢热词/人称、放行 memory.md 登记人名）
+                // 3. 桌面端完整保真校验（防补字、防丢热词/人称、放行 memory.md 登记人名与 Cloud→Claw 记忆纠偏）
                 let guardedWords = Array(Set(hotwords + preserved + memoryNames))
-                if let why = PolishFidelity.problem(text, cleaned, clean: cleanLevel, hotwords: guardedWords) {
+                let refText = PolishFidelity.applyMemoryCloudToClawAllowance(raw: text, out: cleaned, enabled: allowCloudToClaw)
+                if let why = PolishFidelity.problem(refText, cleaned, clean: cleanLevel, hotwords: guardedWords) {
                     finish(text, "护栏拦截（\(why)）")
                     return
                 }
@@ -309,7 +315,8 @@ final class NBPolishClient {
         }
         task.resume()
 
-        let timeoutSeconds = 3.5 + max(0, Double(text.count - 150)) / 100.0
+        let baseTimeout = isCloud ? 4.5 : 3.5
+        let timeoutSeconds = baseTimeout + max(0, Double(text.count - 150)) / 100.0
         DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
             guard !finished else { return }
             task.cancel()

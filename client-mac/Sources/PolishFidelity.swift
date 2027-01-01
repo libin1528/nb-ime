@@ -49,9 +49,91 @@ enum PolishFidelity {
     private static let stutterOneUnit = try! NSRegularExpression(pattern: #"一个(?=一[轮次个份项遍段套步批])"#)
     /// ASR 常把口语连读的两位数（如「五六」「五一」）误规整为带波浪号的区间「5~6」「5~1」。
     private static let tildeDigitPair = try! NSRegularExpression(pattern: #"(?<![0-9])([1-9])~([0-9])(?![0-9])"#)
+    /// ASR 常把连续英文缩写拼读成带空格的单字母（如 `A P I`、`C P U`）。
+    private static let spacedAcronym = try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9_])([A-Za-z](?:[ \t]+[A-Za-z]){1,4})(?![A-Za-z0-9_])"#)
+    /// 口语「一个」前如果紧邻强计数限定词（只/仅/至少/最多/每/共/差/少/多/第/剩/总共/买/加/减/增/送/给/换/留/选/删），则属于真实数量，不可静默删掉。
+    private static let strictCountBeforeOne = try! NSRegularExpression(pattern: #"(?:只|仅|至少|最多|每|共|差|少|多|第|剩|总共|一共|买|加|减|增|送|给|换|留|选|删|缺|漏|补|保|要|来|拿|带|装|开|写|做|改|发|提|放)了?一个"#)
 
     static func hasTildeDigitPair(_ text: String) -> Bool {
         tildeDigitPair.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    /// 极克制的英文缩写/热词去空格对齐：
+    /// 1) 将原文中的 `A P I` 对齐为输出中已合并的 `API`；
+    /// 2) 将原文中拆开的已知热词（如 `Live Ware`）对齐为输出中已合并的 `Liveware`。
+    static func applySpacedAcronymAllowance(raw: String, out: String, hotwords: [String] = []) -> String {
+        guard raw != out else { return raw }
+        var adjusted = raw
+        let ns = adjusted as NSString
+        let found = spacedAcronym.matches(in: adjusted, range: NSRange(location: 0, length: ns.length))
+        for m in found.reversed() {
+            guard let fullRange = Range(m.range, in: adjusted) else { continue }
+            let spaced = String(adjusted[fullRange])
+            let joined = spaced.filter { !$0.isWhitespace }
+            guard joined.count >= 2,
+                  !out.contains(spaced),
+                  out.range(of: joined, options: .caseInsensitive) != nil else { continue }
+            adjusted.replaceSubrange(fullRange, with: joined)
+        }
+        for hw in hotwords where hw.count >= 4 && !hw.contains(" ") && hw.allSatisfy({ $0.isASCII }) {
+            guard out.localizedCaseInsensitiveContains(hw),
+                  !adjusted.localizedCaseInsensitiveContains(hw) else { continue }
+            let pattern = hw.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[ \\t]*")
+            guard let re = try? NSRegularExpression(pattern: "(?i)(?<![A-Za-z0-9_])\(pattern)(?![A-Za-z0-9_])") else { continue }
+            let nsAdj = adjusted as NSString
+            let matches = re.matches(in: adjusted, range: NSRange(location: 0, length: nsAdj.length))
+            for m in matches.reversed() {
+                guard let r = Range(m.range, in: adjusted) else { continue }
+                if adjusted[r].contains(where: \.isWhitespace) {
+                    adjusted.replaceSubrange(r, with: hw)
+                }
+            }
+        }
+        return adjusted
+    }
+
+    /// 极克制的 Cloud → Claw 记忆对齐：仅当个人记忆明确要求将误识别的 Cloud 写作 Claw，
+    /// 且输出中 Cloud 减少的同时 Claw 等量增加时，将参照文本中的 Cloud 对齐为 Claw。
+    static func applyMemoryCloudToClawAllowance(raw: String, out: String, enabled: Bool) -> String {
+        guard enabled, raw != out else { return raw }
+        guard let cloudRe = try? NSRegularExpression(pattern: #"(?i)(?<![A-Za-z0-9_])Cloud(?![A-Za-z0-9_])"#),
+              let clawRe = try? NSRegularExpression(pattern: #"(?i)(?<![A-Za-z0-9_])Claw(?![A-Za-z0-9_])"#) else { return raw }
+        let rawClouds = cloudRe.matches(in: raw, range: NSRange(raw.startIndex..., in: raw))
+        let outClouds = cloudRe.matches(in: out, range: NSRange(out.startIndex..., in: out))
+        let rawClaws = clawRe.numberOfMatches(in: raw, range: NSRange(raw.startIndex..., in: raw))
+        let outClaws = clawRe.numberOfMatches(in: out, range: NSRange(out.startIndex..., in: out))
+        let delta = rawClouds.count - outClouds.count
+        guard delta > 0, (outClaws - rawClaws) >= delta else { return raw }
+        var adjusted = raw
+        var remaining = delta
+        for m in rawClouds.reversed() where remaining > 0 {
+            guard let r = Range(m.range, in: adjusted) else { continue }
+            adjusted.replaceSubrange(r, with: "Claw")
+            remaining -= 1
+        }
+        return adjusted
+    }
+
+    /// 检查数值列表差异是否仅仅是删掉了若干个非计数口语「一个」。
+    private static func onlyDroppedCasualOne(source: String, before: [String], after: [String]) -> Bool {
+        guard before.count > after.count else { return false }
+        // 若原文里存在强计数语境的「一个」（如「买了一个」「至少一个」），则保守拦截。
+        if strictCountBeforeOne.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)) != nil {
+            return false
+        }
+        var i = 0, j = 0, dropped = 0
+        while i < before.count {
+            if j < after.count && before[i] == after[j] {
+                i += 1
+                j += 1
+            } else if before[i] == "一个" {
+                dropped += 1
+                i += 1
+            } else {
+                return false
+            }
+        }
+        return j == after.count && dropped > 0
     }
 
     /// 极克制的波浪号两位数对齐：仅当 raw 中的 `a~b`（如 `5~6`）在 out 中减少，且完全相同的连续两位数 `ab`（如 `56`）在 out 中增多时，
@@ -191,6 +273,7 @@ enum PolishFidelity {
     static func problem(_ raw: String, _ out: String, clean: Polish.Level, hotwords: [String] = []) -> String? {
         if raw == out { return nil }
         var source = applyTildeDigitAllowance(raw: raw, out: out)
+        source = applySpacedAcronymAllowance(raw: source, out: out, hotwords: hotwords)
         if source == out { return nil }
         if clean != .off, raw.contains("不对"), !out.contains("不对"),
            let marker = cue.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
@@ -211,7 +294,12 @@ enum PolishFidelity {
                 in: valueSource, range: NSRange(valueSource.startIndex..., in: valueSource), withTemplate: ""
             )
         }
-        if values(valueSource, hotwords: hotwords) != values(out, hotwords: hotwords) { return "改动了数值、单位或技术内容" }
+        let beforeValues = values(valueSource, hotwords: hotwords)
+        let afterValues = values(out, hotwords: hotwords)
+        if beforeValues != afterValues {
+            let casualOneAllowed = clean != .off && onlyDroppedCasualOne(source: valueSource, before: beforeValues, after: afterValues)
+            if !casualOneAllowed { return "改动了数值、单位或技术内容" }
+        }
         let outputLimits = matches(limits, in: out)
         if matches(limits, in: source) == outputLimits { return nil }
         if clean != .off {

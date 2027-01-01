@@ -35,11 +35,13 @@ struct NBChatEdit {
     var before: NBChatValue
     var after: NBChatValue
     var result: String
+    var preview: String = ""
     var status: String
     var undoResult: String
     var destructive = false
     var needsConfirm = false
     var confirmHint: String? = nil
+    var displayPreview: String { preview.isEmpty ? result : preview }
     var reversed: Self {
         Self(before: after, after: before, result: undoResult, status: "已撤销", undoResult: result)
     }
@@ -122,7 +124,7 @@ struct NBChatSnapshot {
                     kind: .lexicon,
                     title: "固定替换",
                     text: "\(entry.replacements.joined(separator: "、")) → \(entry.term)",
-                    detail: "0ms 强制替换"
+                    detail: "自动替换"
                 ))
             } else if !entry.aliases.isEmpty {
                 list.append(.init(
@@ -153,9 +155,10 @@ struct NBChatSnapshot {
     }
 
     func period(_ strip: Bool) -> NBChatEdit {
-        let describe: (Bool) -> String = { $0 ? "短句末尾去掉句号，例如「一会儿见」。" : "短句末尾保留句号，例如「一会儿见。」" }
+        let describe: (Bool) -> String = { $0 ? "以后短句末尾不加句号" : "以后短句末尾保留句号" }
+        let previewText = strip ? "短句末尾去掉句号" : "短句末尾保留句号"
         return .init(before: .period(stripPeriod), after: .period(strip),
-                     result: describe(strip), status: "已更新输入习惯", undoResult: describe(stripPeriod))
+                     result: describe(strip), preview: previewText, status: "输入习惯", undoResult: describe(stripPeriod))
     }
 
     func polish(clean: String, format: String) throws -> NBChatEdit {
@@ -171,14 +174,18 @@ struct NBChatSnapshot {
             }
         }
         func describe(_ cl: String, _ fm: String) -> String {
-            if cl == "off" && fm == "off" { return "已关闭自动润色。" }
-            return "自动润色已设为：去口误「\(levelTitle(cl))」、排版「\(levelTitle(fm))」。"
+            if cl == "off" && fm == "off" { return "已关闭自动润色" }
+            return "自动润色已设为：去口误「\(levelTitle(cl))」、排版「\(levelTitle(fm))」"
         }
+        let previewText = (c == "off" && f == "off")
+            ? "关闭自动润色"
+            : "自动润色设为：去口误「\(levelTitle(c))」、排版「\(levelTitle(f))」"
         return .init(
             before: .polish(clean: runtime.polishClean, format: runtime.polishFormat),
             after: .polish(clean: c, format: f),
             result: describe(c, f),
-            status: "已更新听写设置",
+            preview: previewText,
+            status: "听写设置",
             undoResult: describe(runtime.polishClean, runtime.polishFormat)
         )
     }
@@ -208,14 +215,15 @@ struct NBChatSnapshot {
                 next.insert(contentsOf: [section, "- " + value, ""], at: next.first?.hasPrefix("# ") == true ? 1 : 0)
             }
         } else { throw NBChatFailure.invalid }
-        let result = value.map { target == nil ? "记住了。\($0)" : "已改为「\($0)」。" } ?? "已忘掉「\(target?.text ?? "")」。"
+        let result = value.map { target == nil ? "已记住：\($0)" : "已更新为「\($0)」" } ?? "已忘掉「\(target?.text ?? "")」"
+        let previewText = value.map { target == nil ? "记住：\($0)" : "改为「\($0)」" } ?? "忘掉「\(target?.text ?? "")」"
         let updated = next.joined(separator: "\n")
         let length = ChatMemory.sanitize(updated, maxChars: .max).count
         if length > ChatMemory.maxChars && length > ChatMemory.sanitize(raw, maxChars: .max).count {
             throw NBChatFailure.full
         }
-        return .init(before: .memory(raw), after: .memory(updated), result: result,
-                     status: "已更新全局记忆", undoResult: target.map { "已恢复「\($0.text)」。" } ?? "已移除刚才新增的记忆。",
+        return .init(before: .memory(raw), after: .memory(updated), result: result, preview: previewText,
+                     status: "全局记忆", undoResult: target.map { "已恢复「\($0.text)」" } ?? "已撤回刚才新增的记忆",
                      destructive: value == nil)
     }
 
@@ -234,9 +242,10 @@ struct NBChatSnapshot {
             return .init(
                 before: .hotwords(baseNormalized),
                 after: .hotwords(next),
-                result: "已移除「\(oldEntry.term)」的相关热词与替换规则。",
-                status: "已更新词库",
-                undoResult: "已恢复「\(oldEntry.term)」。",
+                result: "已移除「\(oldEntry.term)」相关词库",
+                preview: "移除「\(oldEntry.term)」相关词库",
+                status: "词库",
+                undoResult: "已恢复「\(oldEntry.term)」",
                 destructive: true
             )
         }
@@ -258,9 +267,10 @@ struct NBChatSnapshot {
             return .init(
                 before: .hotwords(baseNormalized),
                 after: .hotwords(next),
-                result: "已将「\(cleanTo)」加入热词表，后续语音识别会优先命中。",
-                status: "已更新热词",
-                undoResult: "已撤回热词「\(cleanTo)」。"
+                result: "已加入热词：「\(cleanTo)」",
+                preview: "将「\(cleanTo)」加入热词",
+                status: "热词",
+                undoResult: "已撤回热词「\(cleanTo)」"
             )
 
         case "replace", "alias":
@@ -275,16 +285,20 @@ struct NBChatSnapshot {
             let next = HotwordLexicon.adding(ruleLine, to: working).lines
             let displayLeft = cleanFrom.joined(separator: "、")
             let hasRangeSideEffect = mode == "replace" && cleanFrom.contains(where: { PolishFidelity.hasTildeDigitPair($0) })
-            let hint = hasRangeSideEffect ? "这是全局强制替换：以后所有「\(displayLeft)」都会变成「\(cleanTo)」（若偶尔说区间也会被替换）。" : nil
+            let hint = hasRangeSideEffect ? "这是全局强制替换：所有「\(displayLeft)」都会变成「\(cleanTo)」，说区间时也会受影响。" : nil
             let resText = mode == "alias"
-                ? "已添加读音别名：「\(displayLeft)」≈「\(cleanTo)」。"
-                : "已添加固定替换：「\(displayLeft)」→「\(cleanTo)」（0ms 确定生效）。"
+                ? "已记住读音：「\(displayLeft)」→「\(cleanTo)」"
+                : "已记住替换：「\(displayLeft)」→「\(cleanTo)」"
+            let previewText = mode == "alias"
+                ? "将读音「\(displayLeft)」识别为「\(cleanTo)」"
+                : "将「\(displayLeft)」自动替换为「\(cleanTo)」"
             return .init(
                 before: .hotwords(baseNormalized),
                 after: .hotwords(next),
                 result: resText,
-                status: mode == "alias" ? "已更新读音别名" : "已更新固定替换",
-                undoResult: "已撤回「\(displayLeft)」→「\(cleanTo)」。",
+                preview: previewText,
+                status: mode == "alias" ? "读音别名" : "固定替换",
+                undoResult: "已撤回「\(displayLeft)」→「\(cleanTo)」",
                 needsConfirm: hasRangeSideEffect,
                 confirmHint: hint
             )
@@ -297,20 +311,22 @@ struct NBChatSnapshot {
     func rule(_ target: NBChatItem?, replacement: NBChatRule?) throws -> NBChatEdit {
         var next = rules
         var result = ""
-        var undo = "已移除刚才新增的输入习惯。"
+        var previewText = ""
+        var undo = "已移除刚才新增的输入习惯"
         if let target {
             guard target.kind == .habit, let i = next.firstIndex(where: { $0.id.uuidString == target.id }) else {
                 throw NBChatFailure.stale
             }
             let old = next[i]
-            undo = "已恢复「\(old.name)」。\(old.instruction)"
+            undo = "已恢复习惯「\(old.name)」"
             if var rule = replacement {
                 rule.id = old.id
                 rule.createdAt = old.createdAt
                 rule.enabled = old.enabled
                 next[i] = rule
             } else {
-                result = "已忘掉「\(old.name)」的输入习惯。"
+                result = "已忘掉习惯「\(old.name)」"
+                previewText = "忘掉习惯「\(old.name)」"
                 next.remove(at: i)
             }
         } else if let replacement {
@@ -322,9 +338,10 @@ struct NBChatSnapshot {
                   next.filter({ $0.name.localizedCaseInsensitiveCompare(rule.name) == .orderedSame }).count == 1
             else { throw NBChatFailure.invalid }
             let paused = !useRules || (next.first { $0.name == rule.name }?.enabled == false)
-            result = "「\(rule.name)」\(rule.instruction)" + (paused ? "\n自动套用已暂停。" : "")
+            result = "已记住习惯「\(rule.name)」：\(rule.instruction)" + (paused ? "\n自动套用当前已暂停" : "")
+            previewText = "记住习惯「\(rule.name)」：\(rule.instruction)"
         }
-        return .init(before: .rules(rules), after: .rules(next), result: result, status: "已更新输入习惯",
+        return .init(before: .rules(rules), after: .rules(next), result: result, preview: previewText, status: "输入习惯",
                      undoResult: undo, destructive: replacement == nil)
     }
 }

@@ -43,8 +43,11 @@ enum Replace {
         var out = "", hits: [String] = [], i = 0
         while i < s.length {
             if let (from, to) = pairs.first(where: { matches($0.0, in: s, at: i) }) {
+                let matched = s.substring(with: NSRange(location: i, length: from.length))
                 out += to
-                hits.append("\(s.substring(with: NSRange(location: i, length: from.length)))→\(to)")
+                if matched != to {
+                    hits.append("\(matched)→\(to)")
+                }
                 i += from.length
             } else {
                 let r = s.rangeOfComposedCharacterSequence(at: i)

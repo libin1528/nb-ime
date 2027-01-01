@@ -253,9 +253,16 @@ final class NBEnglishInputEngine: NBInputEngine {
         state = NBInputEngineState()
     }
 
+    private var suggestionCache: [String: [NBCandidateItem]] = [:]
+
     private func refreshSuggestions() {
         guard currentWord.count >= 2 else {
             state = NBInputEngineState()
+            return
+        }
+        let key = currentWord.lowercased()
+        if let cached = suggestionCache[key] {
+            state = NBInputEngineState(composingText: "", candidates: cached, syllables: [], selectedSyllableIndex: nil)
             return
         }
         let nsWord = currentWord as NSString
@@ -273,9 +280,12 @@ final class NBEnglishInputEngine: NBInputEngine {
             }
         }
         let unique = Array(NSOrderedSet(array: list)).compactMap { $0 as? String }
+        let items = unique.prefix(8).map { NBCandidateItem($0) }
+        if suggestionCache.count > 256 { suggestionCache.removeAll(keepingCapacity: true) }
+        suggestionCache[key] = items
         state = NBInputEngineState(
             composingText: "",
-            candidates: unique.prefix(8).map { NBCandidateItem($0) },
+            candidates: items,
             syllables: [],
             selectedSyllableIndex: nil
         )
@@ -295,6 +305,7 @@ final class NBRimeInputEngine: NBInputEngine {
     private var lastSnapshot = NBRimeSnapshot()
     private var lockedSyllable: String?
     private let englishChecker = UITextChecker()
+    private var englishWordCache: [String: Bool] = [:]
 
     private static let t9Map: [Character: [String]] = [
         "2": ["a", "b", "c"],
@@ -530,11 +541,21 @@ final class NBRimeInputEngine: NBInputEngine {
             }
         }
 
-        // 2.6 中文 26 键免切中英混输（输入纯英文字母时提供英文原词 / 系统词典补全）
-        if !isT9 && mixedEnglishEnabled && rawInput.count >= 2 && rawInput.allSatisfy({ $0.isASCII && $0.isLetter }) {
-            let nsRaw = rawInput as NSString
-            let range = NSRange(location: 0, length: nsRaw.length)
-            let isRealEnglish = englishChecker.rangeOfMisspelledWord(in: rawInput, range: range, startingAt: 0, wrap: false, language: "en_US").location == NSNotFound
+        // 2.6 中文 26 键免切中英混输（带缓存，避免每敲一字母都在主线程阻塞查系统词典）
+        if !isT9 && mixedEnglishEnabled && rawInput.count >= 2 && rawInput.count <= 14
+            && rawInput.allSatisfy({ $0.isASCII && $0.isLetter }) {
+            let lowerRaw = rawInput.lowercased()
+            let isRealEnglish: Bool
+            if let cached = englishWordCache[lowerRaw] {
+                isRealEnglish = cached
+            } else {
+                let nsRaw = rawInput as NSString
+                let range = NSRange(location: 0, length: nsRaw.length)
+                let ok = englishChecker.rangeOfMisspelledWord(in: rawInput, range: range, startingAt: 0, wrap: false, language: "en_US").location == NSNotFound
+                if englishWordCache.count > 512 { englishWordCache.removeAll(keepingCapacity: true) }
+                englishWordCache[lowerRaw] = ok
+                isRealEnglish = ok
+            }
             if isRealEnglish && !seenText.contains(rawInput) {
                 seenText.insert(rawInput)
                 let insertPos = min(items.count, items.isEmpty ? 0 : 2)

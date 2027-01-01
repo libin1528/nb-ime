@@ -30,7 +30,10 @@ final class NBChatModel: ObservableObject {
     private var startAfter: UUID?
     private var requestID: UUID?
     private var pending: NBChatEdit?
+    private var pendingMessageID: UUID?
+    private var pendingSources: [String] = []
     private var pendingVerification: String?
+    private var pendingVerificationDetail: NBChatVerification?
     private var lastChange: NBChatEdit?
     private var failedWrite: (edit: NBChatEdit, undoing: Bool)?
     private var retry: (String, NBChatItem?)?
@@ -48,7 +51,13 @@ final class NBChatModel: ObservableObject {
             if FileManager.default.fileExists(atPath: url.path) {
                 do {
                     let saved = try JSONDecoder().decode(Transcript.self, from: Data(contentsOf: url))
-                    messages = saved.messages.map { var m = $0; m.canUndo = false; return m }
+                    messages = saved.messages.map {
+                        var m = $0
+                        m.canUndo = false
+                        m.pendingConfirm = false
+                        m.pendingDestructive = false
+                        return m
+                    }
                     startAfter = saved.startAfter
                 } catch {
                     notice = "上次对话暂时无法读取。"
@@ -158,8 +167,8 @@ final class NBChatModel: ObservableObject {
                 }
             }
         } else if let pending {
-            actions = [.init(id: "confirm", title: pending.destructive ? "确认忘掉" : "以后都这样", destructive: pending.destructive),
-                       .init(id: "decline", title: pending.destructive ? "保留" : "不用记住")]
+            actions = [.init(id: "confirm", title: pending.destructive ? "确认忘掉" : "确认记住", destructive: pending.destructive),
+                       .init(id: "decline", title: pending.destructive ? "保留" : "暂不修改")]
         } else if failedWrite != nil {
             actions = [.init(id: "save", title: "重新保存")]
         } else if retry != nil {
@@ -183,7 +192,8 @@ final class NBChatModel: ObservableObject {
         case "edit": draft = "改成"
         case "correct": draft = "这句里，"
         case "memory": showMemory()
-        case "confirm", "decline": resolveChange(action.id == "confirm", label: action.title)
+        case "confirm": confirmPending()
+        case "decline": declinePending()
         case "once":
             resetTurn()
             append(.init(user: true, text: action.title))
@@ -209,11 +219,25 @@ final class NBChatModel: ObservableObject {
         }
     }
 
-    private func resetTurn() {
+    private func clearPendingMessage(fallbackStatus: String? = nil) {
+        guard let id = pendingMessageID, let idx = messages.firstIndex(where: { $0.id == id }) else { return }
+        if messages[idx].pendingConfirm {
+            messages[idx].pendingConfirm = false
+            messages[idx].pendingDestructive = false
+            if let fallbackStatus { messages[idx].status = fallbackStatus }
+            save()
+        }
+    }
+
+    private func resetTurn(clearPendingStatus: String? = nil) {
+        clearPendingMessage(fallbackStatus: clearPendingStatus)
         retry = nil
         failedWrite = nil
         pending = nil
+        pendingMessageID = nil
+        pendingSources = []
         pendingVerification = nil
+        pendingVerificationDetail = nil
         notice = nil
         followUp = []
     }
@@ -344,7 +368,7 @@ final class NBChatModel: ObservableObject {
                     return
                 }
                 finalizeChange(answer: answer, change: change, edit: edit, turn: turn,
-                               sources: sources, verification: nil, verificationFailed: false)
+                               sources: sources, verification: nil, verificationDetail: nil, verificationFailed: false)
             } catch { fail(error) }
             return
         }
@@ -425,6 +449,7 @@ final class NBChatModel: ObservableObject {
         }
 
         let verificationNote = unavailable ? nil : sim.summaryLine
+        let verificationDetail = unavailable ? nil : sim.detail
         finalizeChange(
             answer: answer,
             change: change,
@@ -432,6 +457,7 @@ final class NBChatModel: ObservableObject {
             turn: turn,
             sources: sources,
             verification: verificationNote,
+            verificationDetail: verificationDetail,
             verificationFailed: !sim.changed && !unavailable
         )
     }
@@ -443,6 +469,7 @@ final class NBChatModel: ObservableObject {
         turn: NBChatTurn,
         sources: [String],
         verification: String?,
+        verificationDetail: NBChatVerification?,
         verificationFailed: Bool
     ) {
         if answer.written_text == true, !answer.reply.isEmpty {
@@ -455,42 +482,86 @@ final class NBChatModel: ObservableObject {
             || ["period", "polish", "replace", "alias", "hotword"].contains(change.kind)
         if !edit.destructive && !edit.needsConfirm && !verificationFailed
             && (turn.requestedSave || change.kind == "toggle") && targetKindAllowed {
-            apply(edit, sources: sources, verification: verification)
+            apply(edit, sources: sources, verification: verification, verificationDetail: verificationDetail)
             return
         }
 
         let target = turn.snapshot.entries.first { $0.id == change.target_id }
         var lines: [String] = []
         if edit.destructive {
-            lines.append("确认忘掉这条吗？")
-            if let text = target?.text, !text.isEmpty { lines.append(text) }
+            if let text = target?.text, !text.isEmpty {
+                lines.append("确认忘掉「\(text)」吗？")
+            } else {
+                lines.append("确认忘掉这条吗？")
+            }
         } else {
-            if let hint = edit.confirmHint, !hint.isEmpty { lines.append(hint) }
             if verificationFailed {
-                lines.append("提醒：按当前方案实测原句暂未改掉，可先确认或告诉我改成全局替换。")
+                lines.append("试跑原句暂未改掉，仍要保存吗？")
+                lines.append(edit.displayPreview)
+            } else if let hint = edit.confirmHint, !hint.isEmpty {
+                lines.append("确认\(edit.displayPreview)吗？")
+                lines.append(hint)
+            } else {
+                lines.append("以后都这样吗？")
+                if let oldText = target?.text, !oldText.isEmpty {
+                    lines.append("原内容：\(oldText)")
+                }
+                lines.append(edit.displayPreview)
             }
-            if let oldText = target?.text, !oldText.isEmpty {
-                lines.append("原来是「\(oldText)」。")
-            }
-            lines.append("以后都这样写吗？")
-            lines.append(change.text ?? edit.result)
         }
         let question = lines.joined(separator: "\n")
         if quote == nil {
+            let msg = NBChatMessage(
+                user: false,
+                text: question,
+                sources: sources,
+                verification: verification,
+                verificationDetail: verificationDetail,
+                pendingConfirm: true,
+                pendingDestructive: edit.destructive
+            )
             pending = edit
+            pendingMessageID = msg.id
+            pendingSources = sources
             pendingVerification = verification
-            append(.init(user: false, text: question, sources: sources, status: "尚未修改", verification: verification))
+            pendingVerificationDetail = verificationDetail
+            append(msg)
         } else {
             append(.init(user: false, text: "你已选择新的引用，上一条修改没有保存。"))
         }
     }
 
+    /// 卡片内直接点「确认记住 / 确认忘掉」：原地升级为已生效，不产生多余复读气泡。
+    func confirmPending() {
+        guard !busy, let edit = pending else { return }
+        let msgID = pendingMessageID
+        let sources = pendingSources
+        let verified = pendingVerification
+        let detail = pendingVerificationDetail
+        pending = nil
+        pendingMessageID = nil
+        pendingSources = []
+        pendingVerification = nil
+        pendingVerificationDetail = nil
+        notice = nil
+        followUp = []
+        apply(edit, sources: sources, verification: verified, verificationDetail: detail, updatingMessageID: msgID)
+    }
+
+    /// 卡片内直接点「暂不修改 / 保留」：原地收口，不产生多余气泡。
+    func declinePending() {
+        guard !busy, let edit = pending else { return }
+        resetTurn(clearPendingStatus: edit.destructive ? "已保留" : "未修改")
+        updateActions()
+    }
+
     private func resolveChange(_ accept: Bool, label: String) {
         guard let edit = pending else { return }
         let verified = pendingVerification
-        resetTurn()
+        let detail = pendingVerificationDetail
+        resetTurn(clearPendingStatus: accept ? nil : (edit.destructive ? "已保留" : "未修改"))
         append(.init(user: true, text: label))
-        if accept { apply(edit, verification: verified) }
+        if accept { apply(edit, verification: verified, verificationDetail: detail) }
         else { append(.init(user: false, text: "好，原来的内容保留。")) }
     }
 
@@ -500,7 +571,14 @@ final class NBChatModel: ObservableObject {
         refresh()
     }
 
-    private func apply(_ edit: NBChatEdit, sources: [String] = [], verification: String? = nil, undoing: Bool = false) {
+    private func apply(
+        _ edit: NBChatEdit,
+        sources: [String] = [],
+        verification: String? = nil,
+        verificationDetail: NBChatVerification? = nil,
+        undoing: Bool = false,
+        updatingMessageID: UUID? = nil
+    ) {
         failedWrite = nil
         do {
             try NBChatStore.commit(edit)
@@ -510,12 +588,32 @@ final class NBChatModel: ObservableObject {
                 followUp = [.init(id: "period", title: strip ? "这次保留句号" : "这次不加句号"),
                             .init(id: "memory", title: "查看习惯")]
             }
-            append(.init(user: false, text: edit.result, sources: sources, status: edit.status,
-                         verification: undoing ? nil : verification, canUndo: !undoing),
-                   resetContext: edit.destructive || undoing)
+            if let id = updatingMessageID, let idx = messages.firstIndex(where: { $0.id == id }) {
+                messages[idx].text = edit.result
+                messages[idx].sources = sources
+                messages[idx].status = edit.status
+                messages[idx].verification = undoing ? nil : verification
+                messages[idx].verificationDetail = undoing ? nil : verificationDetail
+                messages[idx].pendingConfirm = false
+                messages[idx].pendingDestructive = false
+                messages[idx].canUndo = !undoing
+                if edit.destructive || undoing { startAfter = messages[idx].id }
+                save()
+                updateActions()
+            } else {
+                append(.init(user: false, text: edit.result, sources: sources, status: edit.status,
+                             verification: undoing ? nil : verification,
+                             verificationDetail: undoing ? nil : verificationDetail,
+                             canUndo: !undoing),
+                       resetContext: edit.destructive || undoing)
+            }
             refresh()
             onChange?()
         } catch {
+            if let id = updatingMessageID, let idx = messages.firstIndex(where: { $0.id == id }) {
+                messages[idx].pendingConfirm = false
+                messages[idx].pendingDestructive = false
+            }
             if (error as? NBChatFailure ?? .storage) == .storage { failedWrite = (edit, undoing) }
             fail(error)
         }

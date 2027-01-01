@@ -77,6 +77,7 @@ final class NetWatch {
     private let monitor = NWPathMonitor()
     private var last: String?
     var onPath: ((Bool) -> Void)?
+    var onSleep: (() -> Void)?
     var onWake: (() -> Void)?
 
     func start() {
@@ -86,6 +87,10 @@ final class NetWatch {
             DispatchQueue.main.async { self?.update(key, satisfied: path.status == .satisfied) }
         }
         monitor.start(queue: DispatchQueue(label: "NBIME.network-path"))
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Log.w("系统即将睡眠，暂停识别连接重连")
+            self?.onSleep?()
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Log.w("睡眠唤醒")
             self?.onWake?()
@@ -114,6 +119,7 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
     private var pingSequence = 0
     private var pingCallbacks: [(Double?) -> Void] = []
     private var stopped = false
+    private var sleeping = false
     private var turn: VoiceTurn?
     private var watch: DispatchWorkItem?
     private var resultProbe: DispatchWorkItem?
@@ -150,7 +156,7 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
     }
 
     func connect() {
-        guard !stopped else { return }
+        guard !stopped, !sleeping else { return }
         reconnectWork?.cancel()
         reconnectWork = nil
         reconnectScheduled = false
@@ -184,12 +190,31 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
         }
     }
 
+    /// 系统进入睡眠时主动静默断开并停掉后台重连定时器，避免休眠/暗屏期间出现连续几十次握手超时风暴。
+    func pauseForSleep() {
+        guard !stopped else { return }
+        sleeping = true
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        reconnectScheduled = false
+        resultProbe?.cancel()
+        resultProbe = nil
+        watch?.cancel()
+        watch = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        connected = false
+        latency = nil
+        finishPing(nil)
+    }
+
     /// 网络变化、系统唤醒或离线按热键时，立即探测现有连接或打破退避直接重连。
     /// - Parameter force: true 时即使正在握手中也会重置会话并重连（换网/唤醒）；false 时避免打断正在进行的握手。
     /// - Returns: 是否实际发起了立即重连。
     @discardableResult
     func wakeOrPing(force: Bool = false) -> Bool {
         guard !stopped else { return false }
+        sleeping = false
         if connected {
             ping()
             return false
@@ -373,7 +398,7 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
         connected = false
         latency = nil
         finishPing(nil)
-        guard !reconnectScheduled, !stopped else { return }
+        guard !reconnectScheduled, !stopped, !sleeping else { return }
         reconnectScheduled = true
         consecutiveFailures += 1
         if usesGateway && consecutiveFailures >= 2 && consecutiveFailures % 2 == 0 {
@@ -381,7 +406,7 @@ final class ASRClient: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDele
         }
         let delay: Double
         if usesGateway {
-            let schedule: [Double] = turn != nil ? [0.2, 0.5, 1, 2, 3] : [0.5, 1, 2, 4, 8]
+            let schedule: [Double] = turn != nil ? [0.2, 0.5, 1, 2, 3] : [0.5, 1, 2, 4, 8, 16, 30, 60]
             delay = schedule[min(retryAttempt, schedule.count - 1)]
             retryAttempt += 1
         } else {
