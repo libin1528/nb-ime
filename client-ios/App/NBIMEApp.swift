@@ -1549,6 +1549,9 @@ private struct NBTypingKeyboardSettingsView: View {
             Section {
                 DisclosureGroup("更多") {
                     Toggle("上滑输入数字与标点", isOn: $model.config.activeTypingSwipeUpSymbols)
+                    if model.config.activeTypingSwipeUpSymbols {
+                        Toggle("显示 26 键上滑角标", isOn: $model.config.activeTypingShowSwipeHints)
+                    }
                     Toggle("双击空格出句号", isOn: $model.config.activeTypingDoubleSpacePeriod)
                     Toggle("英文句首大写", isOn: $model.config.activeTypingAutoCapitalize)
                     if !previousOptions.isEmpty {

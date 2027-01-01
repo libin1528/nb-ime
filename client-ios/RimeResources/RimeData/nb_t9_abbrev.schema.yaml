@@ -1,0 +1,19 @@
+# 仅供 nb_t9 构建简拼索引，不作为独立键盘提供。
+schema:
+  schema_id: nb_t9_abbrev
+  name: NB 九宫格简拼索引
+  version: "1.1"
+
+speller:
+  alphabet: "23456789'"
+  delimiter: " '"
+  algebra:
+    - erase/^xx$/
+    - xlit/abcdefghijklmnopqrstuvwxyz/22233344455566677778889999/
+    # 单键成音的 2、3、6 也能作声母。例如 456 包含 h-k-n，可选「很可能」。
+    # 仅副索引允许简拼，保留 a/e/o 单音供锁音后续打（如 25 选 a li）。
+    - abbrev/^([2-9]).+$/$1/
+
+translator:
+  dictionary: nb_pinyin
+  prism: nb_t9_abbrev

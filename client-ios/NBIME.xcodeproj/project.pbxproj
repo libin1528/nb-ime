@@ -550,6 +550,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = Y4SL9Z98Q9;
 				INFOPLIST_FILE = Keyboard/Info.plist;
+				SWIFT_OBJC_BRIDGING_HEADER = Keyboard/NBKeyboardBridge.h;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -571,6 +572,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = Y4SL9Z98Q9;
 				INFOPLIST_FILE = Keyboard/Info.plist;
+				SWIFT_OBJC_BRIDGING_HEADER = Keyboard/NBKeyboardBridge.h;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

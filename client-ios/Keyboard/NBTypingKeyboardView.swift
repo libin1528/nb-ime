@@ -1,4 +1,5 @@
 import AudioToolbox
+import CoreText
 import UIKit
 
 /// 补充打字键盘的对外事件代理（由 KeyboardViewController 承接上屏、删字、移光标、切回语音与打开设置）
@@ -10,7 +11,8 @@ protocol NBTypingKeyboardDelegate: AnyObject {
     func typingKeyboard(_ view: NBTypingKeyboardView, didInsertPairedText text: String, cursorOffset: Int)
     func typingKeyboard(_ view: NBTypingKeyboardView, didReplaceWordOfLength length: Int, with text: String)
     func typingKeyboardDidBackspace(_ view: NBTypingKeyboardView)
-    func typingKeyboardDidDeleteWord(_ view: NBTypingKeyboardView)
+    func typingKeyboardBeginDelete(_ view: NBTypingKeyboardView) -> (() -> Void)?
+    func typingKeyboardInsertionAnchor(_ view: NBTypingKeyboardView, after text: String) -> Int?
     func typingKeyboard(_ view: NBTypingKeyboardView, didMoveCursorBy offset: Int)
     func typingKeyboardDidReturn(_ view: NBTypingKeyboardView)
     func typingKeyboard(_ view: NBTypingKeyboardView, didChangeLayout layout: NBTypingLayout)
@@ -19,6 +21,28 @@ protocol NBTypingKeyboardDelegate: AnyObject {
     func typingKeyboardDidBeginSpaceVoice(_ view: NBTypingKeyboardView)
     func typingKeyboard(_ view: NBTypingKeyboardView, didUpdateSpaceVoiceCancelling cancelling: Bool)
     func typingKeyboard(_ view: NBTypingKeyboardView, didEndSpaceVoiceCancelled cancelled: Bool)
+}
+
+/// 按宿主实际给出的高度排版，语音、打字和符号页共用相同的上下边界。
+struct NBKeyboardMetrics: Equatable {
+    let inlinePreedit: Bool
+    let headerHeight: CGFloat
+    let bottomInset: CGFloat
+    let bottomKeyHeight: CGFloat
+    let rowSpacing: CGFloat
+    static let sideInset: CGFloat = 6
+    static let returnWidth: CGFloat = 76
+    static let clipboardHeight: CGFloat = 32
+
+    init(height: CGFloat) {
+        let h = height > 0 ? height : NBTypingHeightPreset.standard.portraitHeight
+        inlinePreedit = h < 240
+        headerHeight = inlinePreedit ? 52 : 72
+        bottomInset = inlinePreedit ? 5 : 8
+        rowSpacing = inlinePreedit ? 4 : (h < 280 ? 8 : 10)
+        let available = h - headerHeight - 2 - bottomInset - 3 * rowSpacing
+        bottomKeyHeight = inlinePreedit ? 34 : min(48, max(42, (available / 4).rounded()))
+    }
 }
 
 /// 原生精工补充打字键盘（v2）：
@@ -41,6 +65,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     var keySoundEnabled: Bool = false
     var keyPopupEnabled: Bool = true
     var swipeUpSymbolsEnabled: Bool = true
+    private var showSwipeHints = true
     var spaceTrackpadEnabled: Bool = true
     var doubleSpacePeriodEnabled: Bool = true
     var autoCapitalizeEnabled: Bool = true
@@ -59,6 +84,41 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         case numberPad
     }
 
+    // 各种键面只需四种排布。中英文、两页符号和上滑提示都能原地更新。
+    private enum GridKind { case qwerty, t9, symbols, numberPad }
+
+    private struct GridConfiguration: Equatable {
+        let layout: NBTypingLayout
+        let page: PanelPage
+        let sensitive: Bool
+        let swipeEnabled: Bool
+        let showHints: Bool
+
+        var kind: GridKind {
+            switch page {
+            case .letters: return layout.isT9 ? .t9 : .qwerty
+            case .symbols1, .symbols2: return .symbols
+            case .numberPad: return .numberPad
+            }
+        }
+    }
+
+    @MainActor private final class KeyGrid {
+        let root = UIStackView()
+        var top: NSLayoutConstraint?
+        var rows: [UIStackView] = []
+        var bottomHeight: NSLayoutConstraint?
+        var keys: [NBTypingKeyButton] = []
+        var language: NBTypingKeyButton?
+        var space: NBTypingKeyButton?
+        var enter: NBTypingKeyButton?
+        var symbolToggle: NBTypingKeyButton?
+    }
+
+    private var grids: [GridKind: KeyGrid] = [:]
+    private var gridConfiguration: GridConfiguration?
+    private var grid = KeyGrid()
+
     private enum ShiftState {
         case lower
         case upperOnce
@@ -69,8 +129,10 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     private var shiftState: ShiftState = .lower
     private var lastShiftTapTime: TimeInterval = 0
     private var lastSpaceTapTime: TimeInterval = 0
+    private var lastSpaceAnchor: Int?
     private var isCandidateDrawerOpen = false
     private var returnTitle = "换行"
+    private var returnIcon: UIImage?
     private var returnProminent = false
     enum VoiceRibbonMode: Equatable {
         case hidden
@@ -83,8 +145,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     private var voiceRibbonMode: VoiceRibbonMode = .hidden
     private var currentEnglishPrefix: String = ""
 
-    private static let bottomRowHeight: CGFloat = 42
-    private static let bottomRowSpacing: CGFloat = 11
+    private var metrics = NBKeyboardMetrics(height: 0)
 
     // 引擎：英文原生 UITextChecker + 中文 librime（雾凇裁剪词库 26 键与九宫格 T9）
     private let englishEngine = NBEnglishInputEngine()
@@ -100,10 +161,20 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private var displayedCandidates: [NBCandidateItem] = []
+    private var hasMoreCandidates = false
+    private var candidateGeneration = 0
+    private var pendingPageGeneration: Int?
+    private var pressedCandidate: (view: UICollectionView, path: IndexPath, generation: Int)?
+    private var drawerEntry: (generation: Int, stripX: CGFloat, drawerY: CGFloat)?
+    private var headerHeight: NSLayoutConstraint!
+    private var gridBottom: NSLayoutConstraint!
 
     // 顶栏（工具栏态 / 候选词态 / 光标移动提示态）
     private let topBar = UIView()
     private let toolbarContainer = UIView()
+    private let quickBar = UIStackView()
+    private var quickExpiry: DispatchWorkItem?
+    private var quickAnchor: (suffix: String, fingerprint: Int)?
     private let leftModesStack = UIStackView()
     private let voiceBackButton = NBToolbarIconButton()
     private let qwertyModeButton = NBToolbarIconButton()
@@ -116,9 +187,18 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     private let voiceParticleRibbon = NBVoiceParticleRibbonView()
 
     private let candidateBar = UIView()
-    private let composingLabel = UILabel()
+    private let composingLabel = NBPreeditView(frame: .zero)
+    private let noMatchHint = UILabel()
+    private var voiceStartGeneration: Int?
+    private var navigatingComposition = false
+    private var preeditCenter: NSLayoutConstraint!
+    private var inlinePreeditWidth: NSLayoutConstraint!
+    private var candidateCenter: NSLayoutConstraint!
+    private var candidateLeading: NSLayoutConstraint!
+    private var inlineCandidateLeading: NSLayoutConstraint!
     private var candidateCollectionView: UICollectionView!
     private let expandCandidatesButton = UIButton(type: .system)
+    private let expandDivider = UIView()
 
     // 单手模式包装 + 主键区集中式触摸路由容器
     private let gridAreaHost = UIView()
@@ -131,9 +211,14 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     private var sideBarLeadingConstraint: NSLayoutConstraint!
     private var sideBarTrailingConstraint: NSLayoutConstraint!
 
-    // 展开候选词抽屉（原生毛玻璃 + UICollectionView 复用网格）
-    private let candidateDrawer = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    // 展开时用一张连续网格替换横条和键区，保留顶部拼音与收起键。
+    private let candidateDrawer = UIView()
+    private var drawerTop: NSLayoutConstraint!
     private var candidateDrawerCollectionView: UICollectionView!
+    private let drawerActions = UIStackView()
+    private let drawerPrevious = UIButton(type: .system)
+    private let drawerNext = UIButton(type: .system)
+    private let drawerBackspace = UIButton(type: .system)
 
     // 按压放大气泡（抬手滞留 55ms，给快打清晰的视觉确认）
     private let keyPopup = NBKeyPopupView()
@@ -142,17 +227,20 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     // 动态键引用
     private var letterButtons: [(button: NBTypingKeyButton, lower: String)] = []
     private var shiftButton: NBTypingKeyButton?
-    private var spaceButtonRef: NBTypingKeyButton?
-    private var returnButtonRef: NBTypingKeyButton?
-    private var t9SyllableScroll: UIScrollView?
+    private var spaceButtonRef: NBTypingKeyButton? { grid.space }
+    private var returnButtonRef: NBTypingKeyButton? { grid.enter }
+    private var t9SyllableScroll: NBSyllableScrollView?
     private var t9SyllableStack: UIStackView?
     private var t9SideButtonPool: [UIButton] = []
     private var t9SideCurrentItems: [String] = []
     private var t9SideIsSyllableMode: Bool = false
-    private var t9ResetButton: NBTypingKeyButton?
-    private var allKeyButtons: [NBTypingKeyButton] = []
+    private var t9SeparatorButton: NBTypingKeyButton?
 
     // 退格长按分段加速
+    private var deleteStartedInComposition = false
+    private var extendDeletion: (() -> Void)?
+    private var restoreOnClear: (() -> Void)?
+    private var deleteDidRepeat = false
     private var deleteRepeatTimer: Timer?
     private var deleteHoldStartedAt: TimeInterval = 0
     private var deleteRepeatInterval: TimeInterval = 0.075
@@ -186,7 +274,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         super.init(frame: frame)
         setupUI()
         setupRouterCallbacks()
-        rebuildKeyGrid()
+        // 语音页不预建默认 26 键。首次进入打字时由 setLayout 装载实际键面。
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBTypingKeyboardView, _) in
             self.applyTheme()
             self.updateSpaceKeyVoiceVisual()
@@ -208,7 +296,9 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         keySoundEnabled = config.activeTypingKeySound
         keyPopupEnabled = config.activeTypingKeyPopup
         let swipeChanged = swipeUpSymbolsEnabled != config.activeTypingSwipeUpSymbols
+            || showSwipeHints != config.activeTypingShowSwipeHints
         swipeUpSymbolsEnabled = config.activeTypingSwipeUpSymbols
+        showSwipeHints = config.activeTypingShowSwipeHints
         spaceTrackpadEnabled = config.activeTypingSpaceTrackpad
         doubleSpacePeriodEnabled = config.activeTypingDoubleSpacePeriod
         autoCapitalizeEnabled = config.activeTypingAutoCapitalize
@@ -224,7 +314,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             oneHandedMode = config.activeTypingOneHandedMode
             updateOneHandedConstraints(animated: false)
         }
-        if swipeChanged && panelPage == .letters {
+        if swipeChanged && panelPage == .letters && gridConfiguration != nil {
             rebuildKeyGrid()
         }
         if !clipboardPromptEnabled {
@@ -234,12 +324,19 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     func setInputTraits(sensitive: Bool, allowsCapitalization: Bool) {
-        if sensitive && !isSensitiveField { hideKeyPopup() }
+        if sensitive && !isSensitiveField {
+            clearQuickActions()
+            hideKeyPopup()
+            currentEnglishPrefix = ""
+            englishEngine.reset()
+        }
         isSensitiveField = sensitive
         self.allowsCapitalization = allowsCapitalization
     }
 
-    func setLayout(_ newLayout: NBTypingLayout, numberPad: Bool = false, notify: Bool = false, animated: Bool = false) {
+    func setLayout(_ requestedLayout: NBTypingLayout, numberPad: Bool = false, notify: Bool = false, animated: Bool = false) {
+        clearQuickActions()
+        let newLayout: NBTypingLayout = isSensitiveField ? .qwertyEn : requestedLayout
         if layout != newLayout {
             activeEngine.reset()
             layout = newLayout
@@ -248,26 +345,41 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         shiftState = .lower
         lastShiftTapTime = 0
         lastSpaceTapTime = 0
-        isCandidateDrawerOpen = false
-        candidateDrawer.isHidden = true
+        setCandidateDrawer(open: false)
         updateLayoutSegmentUI()
         rebuildKeyGrid(animated: animated)
         refreshCandidateUI()
         if newLayout.isChinese && !numberPad {
             NBRimeInputEngine.prewarmAsync(isT9: newLayout.isT9)
         }
-        if notify {
+        if notify && !isSensitiveField {
             if newLayout.isChinese { preferredChineseLayout = newLayout }
             delegate?.typingKeyboard(self, didChangeLayout: newLayout)
         }
     }
 
-    func updateReturnKey(title: String, prominent: Bool) {
-        guard returnTitle != title || returnProminent != prominent else { return }
+    func updateReturnKey(title: String, prominent: Bool, icon: UIImage?) {
+        guard returnTitle != title || returnProminent != prominent || returnIcon != icon else { return }
         returnTitle = title
+        returnIcon = icon
         returnProminent = prominent
-        returnButtonRef?.setTitle(title, for: .normal)
-        returnButtonRef?.isPrimaryProminent = prominent
+        updateCompositionKeys()
+    }
+
+    private func updateCompositionKeys() {
+        let composing = layout.isChinese && activeEngine.state.isComposing
+        let title = composing ? (layout.isT9 ? "数字" : "拼音") : returnTitle
+        let icon = composing ? nil : returnIcon
+        returnButtonRef?.setImage(icon, for: .normal)
+        returnButtonRef?.setTitle(icon == nil ? title : nil, for: .normal)
+        returnButtonRef?.accessibilityLabel = title
+        returnButtonRef?.isPrimaryProminent = !composing && returnProminent
+        var spaceTitle = layout.isChinese ? "空格" : "space"
+        if composing {
+            if !activeEngine.state.candidates.isEmpty { spaceTitle = "选首词" }
+            else if layout.isT9 { spaceTitle = "待选" }
+        }
+        spaceButtonRef?.updateSpaceTitle(spaceTitle)
         returnButtonRef?.applyPalette(palette())
     }
 
@@ -282,6 +394,12 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     func updateVoiceRibbon(mode: VoiceRibbonMode, errorNotice: String? = nil, obscured: Bool = false) {
+        if mode != .hidden && voiceRibbonMode == .hidden {
+            voiceStartGeneration = hasPendingChinese ? candidateGeneration : nil
+            clearQuickActions()
+        } else if mode == .hidden {
+            voiceStartGeneration = nil
+        }
         voiceRibbonMode = mode
 
         if let errorNotice, !errorNotice.isEmpty {
@@ -292,6 +410,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             trackpadHintLabel.isHidden = false
             toolbarContainer.isHidden = true
             candidateBar.isHidden = true
+            setCandidateDrawer(open: false)
             updateSpaceKeyVoiceVisual()
             return
         }
@@ -306,6 +425,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         case .listening, .cancelling, .processing:
             toolbarContainer.isHidden = true
             candidateBar.isHidden = true
+            setCandidateDrawer(open: false)
             trackpadHintLabel.isHidden = true
             voiceParticleRibbon.setMode(obscured ? .hidden : mode)
         }
@@ -347,12 +467,25 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
+    func makeDraftRestore() -> (() -> Void)? {
+        guard !isSensitiveField, hasPendingChinese,
+              let engine = activeEngine as? NBRimeInputEngine,
+              let restore = engine.makeCompositionRestore(includingSelectedParts: true) else { return nil }
+        return { [weak self, weak engine] in
+            guard let self, let engine, self.activeEngine === engine,
+                  !self.isSensitiveField, !engine.state.isComposing else { return }
+            restore()
+            self.refreshCandidateUI()
+        }
+    }
+
     func resetComposition() {
+        clearQuickActions()
+        voiceStartGeneration = nil
         englishEngine.reset()
         qwertyZhEngine.reset()
         t9ZhEngine.reset()
-        isCandidateDrawerOpen = false
-        candidateDrawer.isHidden = true
+        setCandidateDrawer(open: false)
         hideKeyPopup()
         hideTrackpadHint()
         stopDeleteRepeat()
@@ -361,7 +494,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     func refreshClipboard(hasFullAccess: Bool) {
-        guard clipboardPromptEnabled else {
+        guard clipboardPromptEnabled, quickBar.isHidden else {
             clipboardBanner.isHidden = true
             return
         }
@@ -390,20 +523,20 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
                 for: .normal
             )
             btn.accessibilityLabel = label
+            let width = btn.widthAnchor.constraint(equalToConstant: 46)
+            width.priority = .init(999)
             NSLayoutConstraint.activate([
-                btn.widthAnchor.constraint(equalToConstant: 46),
+                width,
                 btn.heightAnchor.constraint(equalToConstant: 48),
             ])
         }
 
-        // 顶栏全部 5 枚图标均采用「按下即刻响应（triggersOnTouchDown = true）」，零延迟、零漏触
+        // 顶栏按下高亮、原位松手执行，滑出可取消。
         configureToolbarIcon(voiceBackButton, symbol: "mic", size: 17.5, label: "返回语音输入")
-        voiceBackButton.triggersOnTouchDown = true
         voiceBackButton.onForgivingTap = { [weak self] in self?.tapVoiceBack() }
 
-        configureToolbarIcon(qwertyModeButton, symbol: "keyboard", size: 17, label: "26键键盘")
+        configureToolbarIcon(qwertyModeButton, symbol: "keyboard", size: 17, label: "26 键拼音")
         qwertyModeButton.tag = 0
-        qwertyModeButton.triggersOnTouchDown = true
         qwertyModeButton.onForgivingTap = { [weak self, weak qwertyModeButton] in
             guard let self, let btn = qwertyModeButton else { return }
             self.tapLayoutSegment(btn)
@@ -411,7 +544,6 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
 
         configureToolbarIcon(t9ModeButton, symbol: "square.grid.3x3", size: 16.5, label: "九宫格拼音")
         t9ModeButton.tag = 1
-        t9ModeButton.triggersOnTouchDown = true
         t9ModeButton.onForgivingTap = { [weak self, weak t9ModeButton] in
             guard let self, let btn = t9ModeButton else { return }
             self.tapLayoutSegment(btn)
@@ -429,15 +561,14 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         clipboardBanner.monochrome = true
         clipboardBanner.onPaste = { [weak self] text in
             guard let self else { return }
+            self.clearQuickActions()
             self.delegate?.typingKeyboard(self, didPasteClipboard: text)
         }
 
         configureToolbarIcon(settingsButton, symbol: "gearshape", size: 16.5, label: "打开设置")
-        settingsButton.triggersOnTouchDown = true
         settingsButton.onForgivingTap = { [weak self] in self?.tapOpenSettings() }
 
         configureToolbarIcon(dismissButton, symbol: "chevron.down", size: 17, label: "收起键盘")
-        dismissButton.triggersOnTouchDown = true
         dismissButton.onForgivingTap = { [weak self] in self?.tapDismiss() }
 
         rightActionsStack.axis = .horizontal
@@ -450,6 +581,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         toolbarContainer.addSubview(leftModesStack)
         toolbarContainer.addSubview(clipboardBanner)
         toolbarContainer.addSubview(rightActionsStack)
+        setupQuickActions()
 
         // 空格滑移光标提示条与顶栏琴谱
         trackpadHintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -471,21 +603,37 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         topBar.addSubview(candidateBar)
 
         composingLabel.translatesAutoresizingMaskIntoConstraints = false
-        composingLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        disableScrollEdgeBlur(composingLabel)
+        composingLabel.onPosition = { [weak self] offset in
+            guard let self, let engine = self.activeEngine as? NBRimeInputEngine else { return }
+            let changed: Bool
+            if self.layout == .t9Zh {
+                guard let i = engine.state.lockedSyllableRanges.firstIndex(where: {
+                    offset >= $0.location && offset <= NSMaxRange($0)
+                }) else { return }
+                changed = engine.reopenSyllable(at: i)
+            } else {
+                changed = engine.setCompositionCaret(at: offset)
+            }
+            if changed {
+                self.hapticSelection()
+                self.refreshCandidateUI()
+            }
+        }
         composingLabel.setContentHuggingPriority(.required, for: .horizontal)
-        composingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        composingLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         let hLayout = UICollectionViewFlowLayout()
         hLayout.scrollDirection = .horizontal
-        hLayout.minimumInteritemSpacing = 4
-        hLayout.minimumLineSpacing = 4
-        hLayout.sectionInset = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 8)
+        hLayout.minimumInteritemSpacing = 0
+        hLayout.minimumLineSpacing = 0
 
-        candidateCollectionView = UICollectionView(frame: .zero, collectionViewLayout: hLayout)
+        candidateCollectionView = NBCandidateStrip(frame: .zero, collectionViewLayout: hLayout)
         candidateCollectionView.translatesAutoresizingMaskIntoConstraints = false
         candidateCollectionView.backgroundColor = .clear
         candidateCollectionView.showsHorizontalScrollIndicator = false
-        candidateCollectionView.alwaysBounceHorizontal = true
+        candidateCollectionView.alwaysBounceHorizontal = false
+        candidateCollectionView.isDirectionalLockEnabled = true
         candidateCollectionView.delaysContentTouches = false
         candidateCollectionView.canCancelContentTouches = true
         candidateCollectionView.dataSource = self
@@ -498,12 +646,23 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
             for: .normal
         )
-        expandCandidatesButton.widthAnchor.constraint(equalToConstant: 38).isActive = true
-        expandCandidatesButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        expandCandidatesButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        expandCandidatesButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        expandCandidatesButton.accessibilityLabel = "展开候选词"
         expandCandidatesButton.addTarget(self, action: #selector(toggleCandidateDrawer), for: .touchUpInside)
+        expandDivider.isUserInteractionEnabled = false
+        expandDivider.translatesAutoresizingMaskIntoConstraints = false
+        expandDivider.backgroundColor = .separator
+        expandCandidatesButton.addSubview(expandDivider)
 
         candidateBar.addSubview(composingLabel)
         candidateBar.addSubview(candidateCollectionView)
+        noMatchHint.translatesAutoresizingMaskIntoConstraints = false
+        noMatchHint.isHidden = true
+        noMatchHint.text = "继续输入或退格修改"
+        noMatchHint.font = .systemFont(ofSize: 15)
+        noMatchHint.textColor = DefaultKeys.mutedInk
+        candidateBar.addSubview(noMatchHint)
         candidateBar.addSubview(expandCandidatesButton)
 
         // 3. 单手模式宿主 + 侧边快捷还原栏 + 集中式按键路由容器
@@ -537,11 +696,11 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         candidateDrawer.isHidden = true
         addSubview(candidateDrawer)
 
-        let drawerLayout = UICollectionViewFlowLayout()
+        let drawerLayout = NBCandidateDrawerLayout()
         drawerLayout.scrollDirection = .vertical
-        drawerLayout.minimumInteritemSpacing = 6
-        drawerLayout.minimumLineSpacing = 8
-        drawerLayout.sectionInset = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+        drawerLayout.minimumInteritemSpacing = 0
+        drawerLayout.minimumLineSpacing = 0
+        drawerLayout.sectionInset = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
 
         candidateDrawerCollectionView = UICollectionView(frame: .zero, collectionViewLayout: drawerLayout)
         candidateDrawerCollectionView.translatesAutoresizingMaskIntoConstraints = false
@@ -551,24 +710,47 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         candidateDrawerCollectionView.canCancelContentTouches = true
         candidateDrawerCollectionView.dataSource = self
         candidateDrawerCollectionView.delegate = self
-        candidateDrawerCollectionView.register(NBCandidateDrawerCell.self, forCellWithReuseIdentifier: NBCandidateDrawerCell.reuseID)
+        candidateDrawerCollectionView.register(NBCandidateChipCell.self, forCellWithReuseIdentifier: NBCandidateChipCell.reuseID)
         disableScrollEdgeBlur(candidateDrawerCollectionView)
-        candidateDrawer.contentView.addSubview(candidateDrawerCollectionView)
+        candidateDrawer.addSubview(candidateDrawerCollectionView)
+        drawerActions.axis = .vertical
+        drawerActions.spacing = 2
+        drawerActions.distribution = .fillEqually
+        drawerActions.translatesAutoresizingMaskIntoConstraints = false
+        candidateDrawer.addSubview(drawerActions)
+        for (button, symbol, title) in [(drawerPrevious, "chevron.up", "上一页候选词"),
+                                        (drawerNext, "chevron.down", "下一页候选词"),
+                                        (drawerBackspace, "delete.left", "退回上一步组字")] {
+            button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)), for: .normal)
+            button.layer.cornerRadius = 11
+            button.layer.cornerCurve = .continuous
+            button.accessibilityLabel = title
+            button.addTarget(self, action: #selector(tapDrawerAction(_:)), for: .touchUpInside)
+            drawerActions.addArrangedSubview(button)
+        }
 
         // 5. 按压放大气泡
         keyPopup.isHidden = true
         addSubview(keyPopup)
 
-        gridLeadingConstraint = keyGridRouter.leadingAnchor.constraint(equalTo: gridAreaHost.leadingAnchor, constant: 3)
-        gridTrailingConstraint = keyGridRouter.trailingAnchor.constraint(equalTo: gridAreaHost.trailingAnchor, constant: -3)
+        headerHeight = topBar.heightAnchor.constraint(equalToConstant: metrics.headerHeight)
+        gridBottom = gridAreaHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -metrics.bottomInset)
+        preeditCenter = composingLabel.centerYAnchor.constraint(equalTo: candidateBar.centerYAnchor)
+        inlinePreeditWidth = composingLabel.widthAnchor.constraint(lessThanOrEqualTo: candidateBar.widthAnchor, multiplier: 0.28)
+        candidateCenter = candidateCollectionView.centerYAnchor.constraint(equalTo: candidateBar.centerYAnchor)
+        drawerTop = candidateDrawer.topAnchor.constraint(equalTo: candidateBar.topAnchor, constant: 30)
+        candidateLeading = candidateCollectionView.leadingAnchor.constraint(equalTo: candidateBar.leadingAnchor)
+        inlineCandidateLeading = candidateCollectionView.leadingAnchor.constraint(equalTo: composingLabel.trailingAnchor, constant: 12)
+        gridLeadingConstraint = keyGridRouter.leadingAnchor.constraint(equalTo: gridAreaHost.leadingAnchor)
+        gridTrailingConstraint = keyGridRouter.trailingAnchor.constraint(equalTo: gridAreaHost.trailingAnchor)
         sideBarLeadingConstraint = oneHandedSideBar.leadingAnchor.constraint(equalTo: gridAreaHost.leadingAnchor, constant: 4)
         sideBarTrailingConstraint = oneHandedSideBar.trailingAnchor.constraint(equalTo: gridAreaHost.trailingAnchor, constant: -4)
 
         NSLayoutConstraint.activate([
-            topBar.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            topBar.topAnchor.constraint(equalTo: topAnchor),
             topBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             topBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            topBar.heightAnchor.constraint(equalToConstant: 48),
+            headerHeight,
 
             toolbarContainer.topAnchor.constraint(equalTo: topBar.topAnchor),
             toolbarContainer.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
@@ -584,7 +766,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             clipboardBanner.leadingAnchor.constraint(greaterThanOrEqualTo: leftModesStack.trailingAnchor, constant: 6),
             clipboardBanner.trailingAnchor.constraint(lessThanOrEqualTo: rightActionsStack.leadingAnchor, constant: -6),
             clipboardBanner.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
-            clipboardBanner.heightAnchor.constraint(equalToConstant: 28),
+            clipboardBanner.heightAnchor.constraint(equalToConstant: NBKeyboardMetrics.clipboardHeight),
 
             trackpadHintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: topBar.leadingAnchor, constant: 10),
             trackpadHintLabel.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
@@ -600,23 +782,30 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             candidateBar.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
             candidateBar.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
 
-            composingLabel.topAnchor.constraint(equalTo: candidateBar.topAnchor, constant: 1),
-            composingLabel.leadingAnchor.constraint(equalTo: candidateBar.leadingAnchor, constant: 8),
+            preeditCenter,
+            composingLabel.leadingAnchor.constraint(equalTo: candidateBar.leadingAnchor, constant: 14),
             composingLabel.trailingAnchor.constraint(lessThanOrEqualTo: expandCandidatesButton.leadingAnchor, constant: -4),
-            composingLabel.heightAnchor.constraint(equalToConstant: 16),
+            composingLabel.heightAnchor.constraint(equalToConstant: 20),
 
-            candidateCollectionView.topAnchor.constraint(equalTo: composingLabel.bottomAnchor, constant: 1),
-            candidateCollectionView.leadingAnchor.constraint(equalTo: candidateBar.leadingAnchor, constant: 2),
-            candidateCollectionView.trailingAnchor.constraint(equalTo: expandCandidatesButton.leadingAnchor, constant: -2),
-            candidateCollectionView.bottomAnchor.constraint(equalTo: candidateBar.bottomAnchor),
+            candidateCenter,
+            candidateLeading,
+            candidateCollectionView.trailingAnchor.constraint(equalTo: expandCandidatesButton.leadingAnchor),
+            candidateCollectionView.heightAnchor.constraint(equalToConstant: 44),
+            noMatchHint.leadingAnchor.constraint(equalTo: candidateCollectionView.leadingAnchor, constant: 14),
+            noMatchHint.trailingAnchor.constraint(lessThanOrEqualTo: candidateBar.trailingAnchor, constant: -10),
+            noMatchHint.centerYAnchor.constraint(equalTo: candidateCollectionView.centerYAnchor),
 
             expandCandidatesButton.trailingAnchor.constraint(equalTo: candidateBar.trailingAnchor),
             expandCandidatesButton.centerYAnchor.constraint(equalTo: candidateCollectionView.centerYAnchor),
+            expandDivider.leadingAnchor.constraint(equalTo: expandCandidatesButton.leadingAnchor),
+            expandDivider.centerYAnchor.constraint(equalTo: expandCandidatesButton.centerYAnchor),
+            expandDivider.widthAnchor.constraint(equalToConstant: 0.5),
+            expandDivider.heightAnchor.constraint(equalToConstant: 28),
 
-            gridAreaHost.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 4),
+            gridAreaHost.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 2),
             gridAreaHost.leadingAnchor.constraint(equalTo: leadingAnchor),
             gridAreaHost.trailingAnchor.constraint(equalTo: trailingAnchor),
-            gridAreaHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+            gridBottom,
 
             keyGridRouter.topAnchor.constraint(equalTo: gridAreaHost.topAnchor),
             keyGridRouter.bottomAnchor.constraint(equalTo: gridAreaHost.bottomAnchor),
@@ -626,15 +815,19 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             oneHandedSideBar.centerYAnchor.constraint(equalTo: gridAreaHost.centerYAnchor),
             oneHandedSideBar.widthAnchor.constraint(equalToConstant: 46),
 
-            candidateDrawer.topAnchor.constraint(equalTo: gridAreaHost.topAnchor),
+            drawerTop,
             candidateDrawer.leadingAnchor.constraint(equalTo: leadingAnchor),
             candidateDrawer.trailingAnchor.constraint(equalTo: trailingAnchor),
-            candidateDrawer.bottomAnchor.constraint(equalTo: bottomAnchor),
+            candidateDrawer.bottomAnchor.constraint(equalTo: gridAreaHost.bottomAnchor),
 
-            candidateDrawerCollectionView.topAnchor.constraint(equalTo: candidateDrawer.contentView.topAnchor),
-            candidateDrawerCollectionView.bottomAnchor.constraint(equalTo: candidateDrawer.contentView.bottomAnchor),
-            candidateDrawerCollectionView.leadingAnchor.constraint(equalTo: candidateDrawer.contentView.leadingAnchor),
-            candidateDrawerCollectionView.trailingAnchor.constraint(equalTo: candidateDrawer.contentView.trailingAnchor),
+            candidateDrawerCollectionView.topAnchor.constraint(equalTo: candidateDrawer.topAnchor),
+            candidateDrawerCollectionView.bottomAnchor.constraint(equalTo: candidateDrawer.bottomAnchor),
+            candidateDrawerCollectionView.leadingAnchor.constraint(equalTo: candidateDrawer.leadingAnchor),
+            candidateDrawerCollectionView.trailingAnchor.constraint(equalTo: drawerActions.leadingAnchor),
+            drawerActions.widthAnchor.constraint(equalToConstant: 48),
+            drawerActions.topAnchor.constraint(equalTo: gridAreaHost.topAnchor),
+            drawerActions.bottomAnchor.constraint(equalTo: candidateDrawer.bottomAnchor),
+            drawerActions.trailingAnchor.constraint(equalTo: candidateDrawer.trailingAnchor, constant: -6),
         ])
 
         let clipCenterX = clipboardBanner.centerXAnchor.constraint(equalTo: toolbarContainer.centerXAnchor)
@@ -646,8 +839,15 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func setupRouterCallbacks() {
+        keyGridRouter.isComposingChinese = { [weak self] in self?.hasPendingChinese == true }
         keyGridRouter.onKeyPressBegan = { [weak self] btn in
             guard let self else { return }
+            // 顶栏按钮独立接管触摸，避免另一指敲字后旧按压松手仍切换输入模式。
+            for mode in [self.voiceBackButton, self.qwertyModeButton, self.t9ModeButton] where mode.isHighlighted {
+                mode.suppressNextTap()
+                mode.isHighlighted = false
+            }
+            self.clearQuickActions()
             self.triggerKeyDownFeedback(for: btn)
             if self.keyPopupEnabled && btn.showsPopup {
                 self.showKeyPopup(for: btn, text: btn.popupDisplayText, isSwipeAccent: false)
@@ -662,7 +862,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             if isSwipeUp {
                 self.hapticSelection()
             }
-            if self.keyPopupEnabled && btn.showsPopup {
+            if self.keyPopupEnabled && (btn.showsPopup || isSwipeUp) {
                 let text = isSwipeUp ? (btn.swipeUpText ?? btn.popupDisplayText) : btn.popupDisplayText
                 self.showKeyPopup(for: btn, text: text, isSwipeAccent: isSwipeUp)
             } else {
@@ -677,7 +877,8 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
                 self.stopDeleteRepeat()
                 return
             }
-            if isSwipeUp, let upText = btn.swipeUpText {
+            // 快打结算时再查一次，防止按下后另一指才开始组字。
+            if isSwipeUp, self.swipeUpSymbolsEnabled, !self.hasPendingChinese, let upText = btn.swipeUpText {
                 self.handleSwipeUpCommit(upText)
                 return
             }
@@ -694,35 +895,53 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
 
         keyGridRouter.onDeleteSwipeLeft = { [weak self] in
             guard let self else { return }
+            guard !self.deleteDidRepeat else {
+                self.stopDeleteRepeat()
+                return
+            }
+            let restore = self.restoreOnClear
+            let extend = self.extendDeletion
             self.stopDeleteRepeat()
             self.hapticLight()
-            if self.activeEngine.state.isComposing {
+            if self.deleteStartedInComposition {
+                guard let restore else { return }
                 self.activeEngine.reset()
                 self.refreshCandidateUI()
+                self.offerUndo(restore)
             } else {
-                self.delegate?.typingKeyboardDidDeleteWord(self)
+                extend?()
             }
         }
 
         keyGridRouter.onSpaceTrackpadBegan = { [weak self] in
             guard let self else { return }
             self.hapticLight()
-            self.showTrackpadHint()
+            self.navigatingComposition = self.layout.isChinese && self.activeEngine.state.isComposing
+            if !self.navigatingComposition { self.showTrackpadHint() }
         }
 
         keyGridRouter.onSpaceTrackpadStep = { [weak self] delta in
             guard let self else { return }
             self.hapticSelection()
-            self.delegate?.typingKeyboard(self, didMoveCursorBy: delta)
+            if self.navigatingComposition {
+                if self.layout == .qwertyZh, self.qwertyZhEngine.moveCompositionCaret(by: delta) {
+                    self.refreshCandidateUI()
+                } else if self.layout == .t9Zh {
+                    self.composingLabel.panBy(delta)
+                }
+            } else {
+                self.delegate?.typingKeyboard(self, didMoveCursorBy: delta)
+            }
         }
 
         keyGridRouter.onSpaceTrackpadEnded = { [weak self] in
+            self?.navigatingComposition = false
             self?.hideTrackpadHint()
         }
 
         keyGridRouter.onSpaceVoiceBegan = { [weak self] in
             guard let self else { return }
-            self.commitPendingIfNeeded()
+            self.lastSpaceTapTime = 0
             self.hapticLight()
             self.delegate?.typingKeyboardDidBeginSpaceVoice(self)
         }
@@ -739,59 +958,42 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
-    /// 全域零死区触控路由：保证整个备用键盘矩形内（含外边距、顶栏缝隙、按钮间隙、键间空白）任意点击 100% 均有明确归属与反馈。
+    // 候选的按下、拖动取消和抬手选择全部交给 UIKit。键区的缝隙容错止于键区。
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !isHidden, alpha > 0.01, isUserInteractionEnabled, bounds.contains(point) else {
-            return super.hitTest(point, with: event)
-        }
-
-        // 1. 候选词抽屉展开时，优先交由抽屉及其顶栏处理
-        if isCandidateDrawerOpen, !candidateDrawer.isHidden {
-            let pDrawer = convert(point, to: candidateDrawer)
-            if candidateDrawer.bounds.contains(pDrawer) {
-                return candidateDrawer.hitTest(pDrawer, with: event) ?? candidateDrawerCollectionView
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled, bounds.contains(point) else { return nil }
+        if isCandidateDrawerOpen, point.y >= candidateDrawer.frame.minY {
+            // 网格首行和收起键共用原横条所在的高度，分别交给各自的 UIKit 控件处理。
+            if expandCandidatesButton.bounds.contains(convert(point, to: expandCandidatesButton)) {
+                return expandCandidatesButton
             }
+            return candidateDrawer.hitTest(convert(point, to: candidateDrawer), with: event) ?? candidateDrawer
         }
-
-        // 2. 顶栏区域（包含顶部 2pt 外边距及下方 2pt 过渡区）
-        let topBarBottom = topBar.frame.maxY + 2
-        if point.y <= topBarBottom {
-            // 候选栏显示态：吸附到展开按钮或候选列表
+        if point.y < gridAreaHost.frame.minY {
             if !candidateBar.isHidden {
-                let expandFrame = expandCandidatesButton.convert(expandCandidatesButton.bounds, to: self)
-                if point.x >= expandFrame.minX - 8 {
-                    return expandCandidatesButton
-                }
-                return candidateCollectionView
-            }
-            // 工具栏显示态：彻底消灭按钮之间、边缘留白、以及切换区周边的死区
-            if !toolbarContainer.isHidden {
-                if !clipboardBanner.isHidden {
-                    let clipFrame = clipboardBanner.convert(clipboardBanner.bounds, to: self)
-                    if clipFrame.insetBy(dx: -8, dy: -8).contains(point) {
-                        let pClip = convert(point, to: clipboardBanner)
-                        return clipboardBanner.hitTest(pClip, with: event) ?? clipboardBanner
+                if !composingLabel.isHidden {
+                    let p = convert(point, to: composingLabel)
+                    // 只扩展顶部留白，不覆盖下方候选。
+                    if p.y >= -8, p.y < composingLabel.bounds.height,
+                       p.x >= composingLabel.bounds.minX - 4, p.x < composingLabel.bounds.maxX + 4 {
+                        return composingLabel
                     }
                 }
-                let leftButtons = [voiceBackButton, qwertyModeButton, t9ModeButton]
-                let rightButtons = [settingsButton, dismissButton]
-                let leftBound = leftModesStack.convert(leftModesStack.bounds, to: self).maxX + 18
-                let rightBound = rightActionsStack.convert(rightActionsStack.bounds, to: self).minX - 18
-
-                if point.x <= leftBound {
-                    return nearestView(to: point, among: leftButtons)
-                }
-                if point.x >= rightBound {
-                    return nearestView(to: point, among: rightButtons)
-                }
-                // 中间空白区：偏下方归属主键区第一排（方便按上排字母时偏高兜底），偏上方吸附最近顶栏按钮
-                if point.y >= topBar.frame.midY + 6 {
-                    return keyGridRouter
-                }
-                return nearestView(to: point, among: leftButtons + rightButtons)
+                return candidateBar.hitTest(convert(point, to: candidateBar), with: event) ?? topBar
             }
+            guard !toolbarContainer.isHidden else { return topBar }
+            if !quickBar.isHidden {
+                let p = convert(point, to: quickBar)
+                if quickBar.bounds.contains(p), let hit = quickBar.hitTest(p, with: event) { return hit }
+            }
+            if !clipboardBanner.isHidden {
+                let p = convert(point, to: clipboardBanner)
+                if let hit = clipboardBanner.hitTest(p, with: event) { return hit }
+            }
+            // 只向按钮组外延少许，空白中段不应切换布局、开设置或键入第一排字符。
+            let buttons = [voiceBackButton, qwertyModeButton, t9ModeButton, settingsButton, dismissButton]
+                .filter { !$0.isHidden && $0.convert($0.bounds, to: self).insetBy(dx: -6, dy: -6).contains(point) }
+            return nearestView(to: point, among: buttons) ?? topBar
         }
-
         // 3. 单手模式侧边栏
         if !oneHandedSideBar.isHidden {
             let sideFrame = oneHandedSideBar.convert(oneHandedSideBar.bounds, to: self)
@@ -800,24 +1002,15 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             }
         }
 
-        // 4. 九宫格左侧滚动栏（音节/常用标点）
-        if let scroll = t9SyllableScroll, !scroll.isHidden, scroll.window != nil {
-            let scrollFrame = scroll.convert(scroll.bounds, to: self)
-            if scrollFrame.insetBy(dx: -4, dy: -4).contains(point) {
-                let pScroll = convert(point, to: scroll)
-                if let hit = scroll.hitTest(pScroll, with: event) {
-                    return hit
-                }
-                let visibleSideButtons = t9SideButtonPool.filter { !$0.isHidden }
-                if let nearest = nearestView(to: point, among: visibleSideButtons) {
-                    return nearest
-                }
-                return scroll
+        if gridConfiguration?.kind == .t9, let scroll = t9SyllableScroll, !scroll.isHidden {
+            let p = convert(point, to: scroll)
+            if scroll.bounds.insetBy(dx: -4, dy: -2).contains(p) {
+                return scroll.hitTest(p, with: event) ?? scroll
             }
         }
-
-        // 5. 其余全域（主键区 + 所有外边距、行间缝隙、第二行左右缩进留白）100% 路由至集中式 Voronoi 触摸引擎
-        return keyGridRouter
+        // 单手侧栏上下的空白不属于键面，不应就近命中退格、回车或 123。
+        let keyPoint = convert(point, to: keyGridRouter)
+        return keyGridRouter.point(inside: keyPoint, with: event) ? keyGridRouter : gridAreaHost
     }
 
     private func nearestView(to point: CGPoint, among views: [UIView]) -> UIView? {
@@ -837,23 +1030,23 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func updateOneHandedConstraints(animated: Bool) {
-        let sideInset: CGFloat = 56
+        let oneHandedInset: CGFloat = 56
         sideBarLeadingConstraint.isActive = false
         sideBarTrailingConstraint.isActive = false
 
         switch oneHandedMode {
         case .off:
-            gridLeadingConstraint.constant = 3
-            gridTrailingConstraint.constant = -3
+            gridLeadingConstraint.constant = NBKeyboardMetrics.sideInset
+            gridTrailingConstraint.constant = -NBKeyboardMetrics.sideInset
             oneHandedSideBar.isHidden = true
         case .left:
-            gridLeadingConstraint.constant = 3
-            gridTrailingConstraint.constant = -sideInset
+            gridLeadingConstraint.constant = NBKeyboardMetrics.sideInset
+            gridTrailingConstraint.constant = -oneHandedInset
             sideBarTrailingConstraint.isActive = true
             oneHandedSideBar.isHidden = false
         case .right:
-            gridLeadingConstraint.constant = sideInset
-            gridTrailingConstraint.constant = -3
+            gridLeadingConstraint.constant = oneHandedInset
+            gridTrailingConstraint.constant = -NBKeyboardMetrics.sideInset
             sideBarLeadingConstraint.isActive = true
             oneHandedSideBar.isHidden = false
         }
@@ -867,26 +1060,79 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
 
     private func updateLayoutSegmentUI() {
         let pal = palette()
-        let isT9 = layout == .t9Zh
+        func configure(_ button: NBToolbarIconButton, title: String, selected: Bool) {
+            button.setImage(nil, for: .normal)
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 13, weight: selected ? .semibold : .regular)
+            button.pillColor = selected ? pal.accentSoft : .clear
+            button.setTitleColor(selected ? pal.accentInk : pal.mutedInk, for: .normal)
+            button.accessibilityTraits = selected ? [.button, .selected] : .button
+        }
+        configure(qwertyModeButton, title: isSensitiveField ? "ABC" : "26键",
+                  selected: layout == .qwertyZh && panelPage == .letters)
+        qwertyModeButton.accessibilityLabel = isSensitiveField ? "英文" : "26 键拼音"
+        t9ModeButton.isHidden = isSensitiveField
+        configure(t9ModeButton, title: "九键", selected: layout == .t9Zh && panelPage == .letters)
+    }
 
-        qwertyModeButton.pillColor = isT9 ? .clear : pal.accentSoft
-        qwertyModeButton.tintColor = isT9 ? pal.mutedInk : pal.ink
-        qwertyModeButton.setImage(
-            UIImage(systemName: "keyboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16.5, weight: isT9 ? .regular : .semibold)),
-            for: .normal
-        )
+    private func layoutCandidateHeader() {
+        let hasPair = !composingLabel.isHidden && (!displayedCandidates.isEmpty || !noMatchHint.isHidden)
+        let inline = metrics.inlinePreedit && hasPair && !isCandidateDrawerOpen
+        if inline != inlineCandidateLeading.isActive {
+            candidateLeading.isActive = false
+            inlinePreeditWidth.isActive = inline
+            inlineCandidateLeading.isActive = inline
+            candidateLeading.isActive = !inline
+        }
+        // 横屏展开后也把拼音放到网格上方，长拼音可用完整的标题宽度。
+        let stacked = !metrics.inlinePreedit && hasPair
+        preeditCenter.constant = stacked ? -18 : (isCandidateDrawerOpen && hasPair ? -10 : 0)
+        candidateCenter.constant = stacked ? 14 : 0
+        drawerTop.constant = composingLabel.isHidden ? 8 : 30
+        candidateCollectionView.isHidden = isCandidateDrawerOpen || displayedCandidates.isEmpty
+        expandDivider.isHidden = isCandidateDrawerOpen
+    }
 
-        t9ModeButton.pillColor = isT9 ? pal.accentSoft : .clear
-        t9ModeButton.tintColor = isT9 ? pal.ink : pal.mutedInk
-        t9ModeButton.setImage(
-            UIImage(systemName: "square.grid.3x3", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: isT9 ? .semibold : .regular)),
-            for: .normal
-        )
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let next = NBKeyboardMetrics(height: bounds.height)
+        if next != metrics {
+            metrics = next
+            headerHeight.constant = metrics.headerHeight
+            gridBottom.constant = -metrics.bottomInset
+            updateRowSpacing()
+            clearQuickActions()
+            layoutCandidateHeader()
+        }
+    }
+
+    private func updateRowSpacing() {
+        // 旋转时也更新尚未切回的页面。九键的三排字母上下各增加 1pt。
+        for (kind, page) in grids {
+            let inset: CGFloat = kind == .t9 && !metrics.inlinePreedit ? 1 : 0
+            page.top?.constant = -inset
+            page.bottomHeight?.constant = metrics.bottomKeyHeight
+            for (i, row) in page.rows.enumerated() {
+                row.spacing = metrics.rowSpacing - (i == 0 ? inset : 2 * inset)
+            }
+        }
     }
 
     // MARK: - 动态构建按键网格
 
     private func rebuildKeyGrid(animated: Bool = false) {
+        let next = GridConfiguration(layout: layout, page: panelPage, sensitive: isSensitiveField,
+                                     swipeEnabled: swipeUpSymbolsEnabled, showHints: showSwipeHints)
+        guard next != gridConfiguration else {
+            // 进入同类输入框仍会重置英文 Shift，但不必再装载整页按键。
+            if next.kind == .qwerty && layout == .qwertyEn { updateShiftVisuals() }
+            return
+        }
+        keyGridRouter.cancelAllTouches()
+        hideKeyPopup()
+        if gridConfiguration?.kind == .t9 {
+            for button in t9SideButtonPool where button.isTracking { button.cancelTracking(with: nil) }
+        }
         if animated {
             let fade = CATransition()
             fade.type = .fade
@@ -894,50 +1140,65 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
             keyGridRouter.layer.add(fade, forKey: "nb.grid.switch")
         }
-        keyGridRouter.cancelAllTouches()
-        keyGridRouter.subviews.forEach { $0.removeFromSuperview() }
-        letterButtons.removeAll()
-        allKeyButtons.removeAll()
-        shiftButton = nil
-        spaceButtonRef = nil
-        returnButtonRef = nil
-        t9SyllableScroll = nil
-        t9SyllableStack = nil
-        t9SideButtonPool.removeAll()
-        t9SideCurrentItems.removeAll()
-        t9ResetButton = nil
 
-        switch panelPage {
-        case .letters:
-            if layout == .t9Zh {
-                buildT9Grid()
-            } else {
-                buildQwertyGrid()
-            }
-        case .symbols1:
-            buildSymbolsGrid(page2: false)
-        case .symbols2:
-            buildSymbolsGrid(page2: true)
-        case .numberPad:
-            buildNumberPadGrid()
+        // 不在触摸回调里卸载嵌套 UIStackView。各页首次使用时才挂载，
+        // 此后只切可见性，避免移除旧视图时 CoreAutoLayout 迁移整棵约束树。
+        if let previous = gridConfiguration, previous.kind != next.kind {
+            grid.root.isHidden = true
         }
-        keyGridRouter.registerKeys(allKeyButtons)
+        let existing = grids[next.kind]
+        if let existing {
+            grid = existing
+        } else {
+            if !grids.isEmpty { grid = KeyGrid() }
+            grids[next.kind] = grid
+            grid.root.axis = .vertical
+            grid.root.spacing = metrics.rowSpacing
+            grid.root.translatesAutoresizingMaskIntoConstraints = false
+            keyGridRouter.addSubview(grid.root)
+            grid.top = pinFill(grid.root, in: keyGridRouter)
+        }
+        gridConfiguration = next
+        switch next.kind {
+        case .qwerty:
+            if grid.keys.isEmpty { buildQwertyGrid() }
+            let map = layout.isChinese ? Self.zhSwipeUpMap : Self.enSwipeUpMap
+            for (key, lower) in letterButtons {
+                key.swipeUpText = swipeUpSymbolsEnabled ? map[lower] : nil
+                key.configureSwipeHint(showSwipeHints ? key.swipeUpText : nil)
+            }
+            shiftButton?.setImage(nil, for: .normal)
+            shiftButton?.setTitle(layout.isChinese ? "，" : nil, for: .normal)
+            updateShiftVisuals()
+        case .t9:
+            if grid.keys.isEmpty { buildT9Grid() }
+            rebuildT9SideColumn()
+            t9SeparatorButton?.updateT9Separator(composing: activeEngine.state.isComposing)
+        case .symbols:
+            configureSymbolsGrid(page2: panelPage == .symbols2)
+        case .numberPad:
+            if grid.keys.isEmpty { buildNumberPadGrid() }
+        }
+        grid.language?.setTitle(layout.isChinese ? "中/英" : "En/中", for: .normal)
+        grid.language?.isHidden = isSensitiveField
+        grid.root.isHidden = false
+        keyGridRouter.registerKeys(grid.keys)
+        if existing == nil { updateRowSpacing() }
+        updateCompositionKeys()
+        setNeedsLayout()
         applyTheme()
+        updateSpaceKeyVoiceVisual()
     }
 
-    // 26 键布局（中/英共用，固定底栏高度 44pt 与九宫格像素对齐，彻底消除切换跳跃感）
+    // 26 键布局（中/英共用，对齐底栏高度 与九宫格像素对齐，彻底消除切换跳跃感）
     private func buildQwertyGrid() {
-        let root = UIStackView()
-        root.axis = .vertical
-        root.spacing = Self.bottomRowSpacing
-        root.translatesAutoresizingMaskIntoConstraints = false
-        keyGridRouter.addSubview(root)
-        pinFill(root, in: keyGridRouter)
+        let root = grid.root
 
         let upperRows = UIStackView()
         upperRows.axis = .vertical
         upperRows.distribution = .fillEqually
-        upperRows.spacing = 11
+        upperRows.spacing = metrics.rowSpacing
+        grid.rows = [root, upperRows]
         upperRows.translatesAutoresizingMaskIntoConstraints = false
 
         let row1Keys = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
@@ -955,8 +1216,9 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         NSLayoutConstraint.activate([
             r2.topAnchor.constraint(equalTo: r2Container.topAnchor),
             r2.bottomAnchor.constraint(equalTo: r2Container.bottomAnchor),
-            r2.leadingAnchor.constraint(equalTo: r2Container.leadingAnchor, constant: 18),
-            r2.trailingAnchor.constraint(equalTo: r2Container.trailingAnchor, constant: -18),
+            // 每侧内收半个键距。十键一行的键距为 (行宽 + 间隔) / 10。
+            r2.centerXAnchor.constraint(equalTo: r2Container.centerXAnchor),
+            r2.widthAnchor.constraint(equalTo: r2Container.widthAnchor, multiplier: 0.9, constant: -0.1 * r2.spacing),
         ])
         upperRows.addArrangedSubview(r2Container)
 
@@ -965,13 +1227,11 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         r3.alignment = .fill
         r3.spacing = 6
 
-        let shift = makeActionKey(symbol: layout.isChinese ? nil : "shift", role: .function)
-        if layout.isChinese {
-            shift.setTitle("，", for: .normal)
-            shift.titleLabel?.font = .systemFont(ofSize: 18, weight: .regular)
-            shift.onCommitAction = { [weak self] in self?.tapChineseApostrophe() }
-        } else {
-            shift.onCommitAction = { [weak self] in self?.tapShift() }
+        let shift = makeActionKey(role: .function)
+        shift.titleLabel?.font = .systemFont(ofSize: 18)
+        shift.onCommitAction = { [weak self] in
+            guard let self else { return }
+            if self.layout.isChinese { self.tapChineseApostrophe() } else { self.tapShift() }
         }
         shiftButton = shift
 
@@ -980,32 +1240,19 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
 
         let del = makeDeleteKey()
 
-        r3.addArrangedSubview(shift)
-        r3.addArrangedSubview(mid3)
-        r3.addArrangedSubview(del)
-        NSLayoutConstraint.activate([
-            shift.widthAnchor.constraint(equalToConstant: 44),
-            del.widthAnchor.constraint(equalToConstant: 44),
-        ])
+        fillThirdRow(r3, leading: shift, letters: mid3, delete: del)
         upperRows.addArrangedSubview(r3)
 
-        let bottom = makeBottomRow(isT9: false)
+        let bottom = makeBottomRow()
         root.addArrangedSubview(upperRows)
         root.addArrangedSubview(bottom)
-        NSLayoutConstraint.activate([
-            bottom.heightAnchor.constraint(equalToConstant: Self.bottomRowHeight),
-        ])
-        updateShiftVisuals()
+        grid.bottomHeight = bottom.heightAnchor.constraint(equalToConstant: metrics.bottomKeyHeight)
+        grid.bottomHeight?.isActive = true
     }
 
     // 中文九宫格（T9）布局（底栏高度与间距与 26 键 100% 对齐）
     private func buildT9Grid() {
-        let root = UIStackView()
-        root.axis = .vertical
-        root.spacing = Self.bottomRowSpacing
-        root.translatesAutoresizingMaskIntoConstraints = false
-        keyGridRouter.addSubview(root)
-        pinFill(root, in: keyGridRouter)
+        let root = grid.root
 
         let upper = UIStackView()
         upper.axis = .horizontal
@@ -1013,11 +1260,11 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         upper.spacing = 6
 
         let sidePanel = UIView()
-        sidePanel.layer.cornerRadius = 8
+        sidePanel.layer.cornerRadius = 11
         sidePanel.layer.cornerCurve = .continuous
         sidePanel.clipsToBounds = true
 
-        let scroll = UIScrollView()
+        let scroll = NBSyllableScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.showsVerticalScrollIndicator = false
         scroll.delaysContentTouches = false
@@ -1028,15 +1275,15 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
 
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 2
+        stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 2),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -2),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -2),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -4),
         ])
         t9SyllableScroll = scroll
         t9SyllableStack = stack
@@ -1044,10 +1291,10 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         let pad = UIStackView()
         pad.axis = .vertical
         pad.distribution = .fillEqually
-        pad.spacing = 8
+        pad.spacing = metrics.rowSpacing
 
         let t9Rows: [[(digit: String, letters: String)]] = [
-            [("1", "分词"), ("2", "ABC"), ("3", "DEF")],
+            [("1", "，。？！"), ("2", "ABC"), ("3", "DEF")],
             [("4", "GHI"), ("5", "JKL"), ("6", "MNO")],
             [("7", "PQRS"), ("8", "TUV"), ("9", "WXYZ")],
         ]
@@ -1057,14 +1304,14 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             for item in row {
                 let btn = NBTypingKeyButton(role: .letter, kind: .letter)
                 btn.configureT9(digit: item.digit, letters: item.letters)
+                if item.digit == "1" { t9SeparatorButton = btn }
                 btn.showsPopup = false
-                if swipeUpSymbolsEnabled {
-                    btn.swipeUpText = item.digit
-                }
+                // 是否允许上滑由路由器的 swipeUpEnabled 控制。
+                btn.swipeUpText = item.digit
                 btn.onCommitAction = { [weak self] in
                     self?.handleT9Tap(digit: item.digit)
                 }
-                allKeyButtons.append(btn)
+                grid.keys.append(btn)
                 r.addArrangedSubview(btn)
             }
             pad.addArrangedSubview(r)
@@ -1073,25 +1320,23 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         let rightCol = UIStackView()
         rightCol.axis = .vertical
         rightCol.distribution = .fillEqually
-        rightCol.spacing = 8
+        rightCol.spacing = metrics.rowSpacing
+        grid.rows = [root, pad, rightCol]
 
         let del = makeDeleteKey()
-        let resetBtn = makeActionKey(title: "。", role: .function)
-        resetBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
-        resetBtn.onCommitAction = { [weak self] in
-            self?.tapT9Reset()
-        }
-        t9ResetButton = resetBtn
+        let periodBtn = makeActionKey(title: "。", role: .function)
+        periodBtn.titleLabel?.font = .systemFont(ofSize: 18)
+        periodBtn.onCommitAction = { [weak self] in self?.handleSwipeUpCommit("。") }
 
         let commaBtn = makeActionKey(title: "，", role: .function)
-        commaBtn.titleLabel?.font = .systemFont(ofSize: 17, weight: .regular)
+        commaBtn.titleLabel?.font = .systemFont(ofSize: 18)
         commaBtn.onCommitAction = { [weak self] in
             guard let self else { return }
-            self.delegate?.typingKeyboard(self, didInsertText: "，")
+            self.handleSwipeUpCommit("，")
         }
 
         rightCol.addArrangedSubview(del)
-        rightCol.addArrangedSubview(resetBtn)
+        rightCol.addArrangedSubview(periodBtn)
         rightCol.addArrangedSubview(commaBtn)
 
         upper.addArrangedSubview(sidePanel)
@@ -1103,26 +1348,19 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             rightCol.widthAnchor.constraint(equalTo: upper.widthAnchor, multiplier: 0.17),
         ])
 
-        let bottom = makeBottomRow(isT9: true)
+        let bottom = makeBottomRow()
 
         root.addArrangedSubview(upper)
         root.addArrangedSubview(bottom)
-        NSLayoutConstraint.activate([
-            bottom.heightAnchor.constraint(equalToConstant: Self.bottomRowHeight),
-        ])
-
-        rebuildT9SideColumn()
+        grid.bottomHeight = bottom.heightAnchor.constraint(equalToConstant: metrics.bottomKeyHeight)
+        grid.bottomHeight?.isActive = true
     }
 
     // 独立数字九宫格面板（供验证码、手机号、纯数字框自动切入）
     private func buildNumberPadGrid() {
-        let root = UIStackView()
-        root.axis = .vertical
+        let root = grid.root
         root.distribution = .fillEqually
-        root.spacing = 7
-        root.translatesAutoresizingMaskIntoConstraints = false
-        keyGridRouter.addSubview(root)
-        pinFill(root, in: keyGridRouter)
+        grid.rows = [root]
 
         let rows: [[String]] = [
             ["1", "2", "3"],
@@ -1131,7 +1369,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         ]
 
         for row in rows {
-            let h = makeHorizontalRow(spacing: 7)
+            let h = makeHorizontalRow(spacing: 6)
             for digit in row {
                 let btn = NBTypingKeyButton(role: .letter, kind: .symbol)
                 btn.setTitle(digit, for: .normal)
@@ -1141,15 +1379,15 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
                     guard let self else { return }
                     self.delegate?.typingKeyboard(self, didInsertText: digit)
                 }
-                allKeyButtons.append(btn)
+                grid.keys.append(btn)
                 h.addArrangedSubview(btn)
             }
             root.addArrangedSubview(h)
         }
 
-        let bottom = makeHorizontalRow(spacing: 7)
+        let bottom = makeHorizontalRow(spacing: 6)
 
-        let backToLetters = makeActionKey(title: "ABC", role: .function)
+        let backToLetters = makeActionKey(title: "ABC", role: .function, kind: .command)
         backToLetters.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         backToLetters.onCommitAction = { [weak self] in self?.tapReturnToLetters() }
 
@@ -1162,7 +1400,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             guard let self else { return }
             self.delegate?.typingKeyboard(self, didInsertText: "0")
         }
-        allKeyButtons.append(zeroBtn)
+        grid.keys.append(zeroBtn)
 
         let del = makeDeleteKey()
 
@@ -1172,21 +1410,8 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         root.addArrangedSubview(bottom)
     }
 
-    // 数字符号双页（固定底栏高度 44pt，与 26 键和九宫格无缝衔接）
-    private func buildSymbolsGrid(page2: Bool) {
-        let root = UIStackView()
-        root.axis = .vertical
-        root.spacing = Self.bottomRowSpacing
-        root.translatesAutoresizingMaskIntoConstraints = false
-        keyGridRouter.addSubview(root)
-        pinFill(root, in: keyGridRouter)
-
-        let upperRows = UIStackView()
-        upperRows.axis = .vertical
-        upperRows.distribution = .fillEqually
-        upperRows.spacing = 11
-        upperRows.translatesAutoresizingMaskIntoConstraints = false
-
+    // 数字符号双页（对齐底栏高度，与 26 键和九宫格无缝衔接）
+    private func configureSymbolsGrid(page2: Bool) {
         let zh = layout.isChinese
         let r1Symbols: [String]
         let r2Symbols: [String]
@@ -1206,80 +1431,84 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             r3Symbols = [".", ",", "?", "!", "'", "@", "/"]
         }
 
-        let r1 = makeHorizontalRow(spacing: 5)
+        if !grid.keys.isEmpty {
+            let symbols = grid.keys.filter { $0.keyKind == .symbol }
+            for (key, title) in zip(symbols, r1Symbols + r2Symbols + r3Symbols) {
+                configureSymbolKey(key, title: title)
+            }
+            grid.symbolToggle?.setTitle(page2 ? "123" : "#+=", for: .normal)
+            return
+        }
+        let root = grid.root
+        let upperRows = UIStackView()
+        upperRows.axis = .vertical
+        upperRows.distribution = .fillEqually
+        upperRows.spacing = metrics.rowSpacing
+        grid.rows = [root, upperRows]
+        upperRows.translatesAutoresizingMaskIntoConstraints = false
+
+        let r1 = makeHorizontalRow(spacing: 6)
         for s in r1Symbols { r1.addArrangedSubview(makeSymbolKey(s)) }
         upperRows.addArrangedSubview(r1)
 
-        let r2 = makeHorizontalRow(spacing: 5)
+        let r2 = makeHorizontalRow(spacing: 6)
         for s in r2Symbols { r2.addArrangedSubview(makeSymbolKey(s)) }
         upperRows.addArrangedSubview(r2)
 
         let r3 = UIStackView()
         r3.axis = .horizontal
         r3.alignment = .fill
-        r3.spacing = 5
+        r3.spacing = 6
 
-        let togglePage = makeActionKey(title: page2 ? "123" : "#+=", role: .function)
+        let togglePage = makeActionKey(title: page2 ? "123" : "#+=", role: .function, kind: .command)
+        grid.symbolToggle = togglePage
         togglePage.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         togglePage.onCommitAction = { [weak self] in self?.tapToggleSymbolPage() }
 
-        let mid3 = makeHorizontalRow(spacing: 5)
+        let mid3 = makeHorizontalRow(spacing: 6)
         for s in r3Symbols { mid3.addArrangedSubview(makeSymbolKey(s)) }
 
         let del = makeDeleteKey()
 
-        r3.addArrangedSubview(togglePage)
-        r3.addArrangedSubview(mid3)
-        r3.addArrangedSubview(del)
-        NSLayoutConstraint.activate([
-            togglePage.widthAnchor.constraint(equalToConstant: 44),
-            del.widthAnchor.constraint(equalToConstant: 44),
-        ])
+        fillThirdRow(r3, leading: togglePage, letters: mid3, delete: del)
         upperRows.addArrangedSubview(r3)
 
-        let r4 = UIStackView()
-        r4.axis = .horizontal
-        r4.alignment = .fill
-        r4.spacing = 6
-
-        let back = makeActionKey(title: "返回", role: .function)
-        back.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        back.onCommitAction = { [weak self] in self?.tapReturnToLetters() }
-
-        let lang = makeActionKey(title: zh ? "中/英" : "En/中", role: .function)
-        lang.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
-        lang.onCommitAction = { [weak self] in self?.tapToggleLanguage() }
-
-        let space = makeSpaceKey()
-        let ret = makeReturnKey()
-
-        r4.addArrangedSubview(back)
-        r4.addArrangedSubview(lang)
-        r4.addArrangedSubview(space)
-        r4.addArrangedSubview(ret)
-        NSLayoutConstraint.activate([
-            back.widthAnchor.constraint(equalToConstant: 52),
-            lang.widthAnchor.constraint(equalToConstant: 54),
-            ret.widthAnchor.constraint(equalToConstant: 74),
-            r4.heightAnchor.constraint(equalToConstant: Self.bottomRowHeight),
-        ])
-
+        let bottom = makeBottomRow(symbols: true)
         root.addArrangedSubview(upperRows)
-        root.addArrangedSubview(r4)
+        root.addArrangedSubview(bottom)
+        grid.bottomHeight = bottom.heightAnchor.constraint(equalToConstant: metrics.bottomKeyHeight)
+        grid.bottomHeight?.isActive = true
     }
 
-    private func makeBottomRow(isT9: Bool) -> UIStackView {
+    private func fillThirdRow(_ row: UIStackView, leading: UIView, letters: UIView, delete: UIView) {
+        row.addArrangedSubview(leading)
+        row.addArrangedSubview(letters)
+        row.addArrangedSubview(delete)
+        // 中间七键沿用第一排键距，两端各占一个半键距。单手模式给功能键保留最小宽度。
+        let width = leading.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.15, constant: -0.85 * row.spacing)
+        width.priority = .init(999)
+        NSLayoutConstraint.activate([
+            width,
+            leading.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            delete.widthAnchor.constraint(equalTo: leading.widthAnchor),
+        ])
+    }
+
+    private func makeBottomRow(symbols: Bool = false) -> UIStackView {
         let r4 = UIStackView()
         r4.axis = .horizontal
         r4.alignment = .fill
         r4.spacing = 6
 
-        let sym = makeActionKey(title: "123", role: .function)
-        sym.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        sym.onCommitAction = { [weak self] in self?.tapOpenSymbols() }
+        let sym = makeActionKey(title: symbols ? "返回" : "123", role: .function, kind: .command)
+        sym.titleLabel?.font = .systemFont(ofSize: symbols ? 15 : 16.5, weight: .regular)
+        sym.onCommitAction = { [weak self] in
+            if symbols { self?.tapReturnToLetters() } else { self?.tapOpenSymbols() }
+        }
 
-        let lang = makeActionKey(title: layout.isChinese ? "中/英" : "En/中", role: .function)
-        lang.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
+        let lang = makeActionKey(role: .function, kind: .command)
+        grid.language = lang
+        lang.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
         lang.onCommitAction = { [weak self] in self?.tapToggleLanguage() }
 
         let space = makeSpaceKey()
@@ -1289,11 +1518,14 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         r4.addArrangedSubview(lang)
         r4.addArrangedSubview(space)
         r4.addArrangedSubview(ret)
+        let languageWidth = lang.widthAnchor.constraint(equalToConstant: 48)
+        languageWidth.priority = .init(999) // 敏感输入框中由 UIStackView 折叠。
         NSLayoutConstraint.activate([
-            sym.widthAnchor.constraint(equalToConstant: 44),
-            lang.widthAnchor.constraint(equalToConstant: 44),
-            ret.widthAnchor.constraint(equalToConstant: 72),
+            sym.widthAnchor.constraint(equalToConstant: 48),
+            languageWidth,
+            ret.widthAnchor.constraint(equalToConstant: NBKeyboardMetrics.returnWidth),
         ])
+        for button in [sym, lang, space, ret] { button.layer.cornerRadius = 12 }
         return r4
     }
 
@@ -1313,34 +1545,34 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         let btn = NBTypingKeyButton(role: .letter, kind: .letter)
         btn.keyLetter = lower
         btn.setTitle(lower, for: .normal)
-        btn.titleLabel?.font = .systemFont(ofSize: 22, weight: .regular)
+        btn.titleLabel?.font = .systemFont(ofSize: 23, weight: .regular)
         btn.showsPopup = true
-        if swipeUpSymbolsEnabled {
-            let map = layout.isChinese ? Self.zhSwipeUpMap : Self.enSwipeUpMap
-            btn.configureSwipeHint(map[lower])
-        }
         btn.onCommitAction = { [weak self] in
             self?.handleQwertyLetter(lower)
         }
         letterButtons.append((btn, lower))
-        allKeyButtons.append(btn)
+        grid.keys.append(btn)
         return btn
+    }
+
+    private func configureSymbolKey(_ key: NBTypingKeyButton, title: String) {
+        key.setTitle(title, for: .normal)
+        key.titleLabel?.font = .systemFont(ofSize: title.count > 1 ? 15 : 18)
     }
 
     private func makeSymbolKey(_ symbol: String) -> NBTypingKeyButton {
         let btn = NBTypingKeyButton(role: .letter, kind: .symbol)
-        btn.setTitle(symbol, for: .normal)
-        btn.titleLabel?.font = .systemFont(ofSize: symbol.count > 1 ? 15 : 18, weight: .regular)
+        configureSymbolKey(btn, title: symbol)
         btn.showsPopup = true
-        btn.onCommitAction = { [weak self] in
-            guard let self else { return }
+        btn.onCommitAction = { [weak self, weak btn] in
+            guard let self, let symbol = btn?.currentTitle, !symbol.isEmpty else { return }
             if symbol == "（）" || symbol == "“”" || symbol == "《》" {
                 self.delegate?.typingKeyboard(self, didInsertPairedText: symbol, cursorOffset: -1)
             } else {
                 self.delegate?.typingKeyboard(self, didInsertText: symbol)
             }
         }
-        allKeyButtons.append(btn)
+        grid.keys.append(btn)
         return btn
     }
 
@@ -1353,7 +1585,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
                 for: .normal
             )
         }
-        allKeyButtons.append(btn)
+        grid.keys.append(btn)
         return btn
     }
 
@@ -1367,30 +1599,156 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         let space = makeActionKey(title: nil, role: .letter, kind: .space)
         space.configureSpaceWithVoiceBadge(title: layout.isChinese ? "空格" : "space")
         space.onCommitAction = { [weak self] in self?.tapSpace() }
-        spaceButtonRef = space
+        grid.space = space
         return space
     }
 
     private func makeReturnKey() -> NBTypingKeyButton {
-        let ret = makeActionKey(title: returnTitle, role: .primary, kind: .action)
+        let ret = makeActionKey(title: returnTitle, role: .primary, kind: .command)
         ret.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .semibold)
         ret.isPrimaryProminent = returnProminent
         ret.onCommitAction = { [weak self] in self?.tapReturn() }
-        returnButtonRef = ret
+        grid.enter = ret
         return ret
+    }
+
+    // 只有本次键入的逗号可以被替换，候选联想只根据刚上屏的词本地匹配。
+    private static let localContinuations: [String: [String]] = [
+        "你好": ["呀", "👋", "！"], "谢谢": ["你", "啦", "🙏"], "好的": ["👌", "谢谢"],
+        "辛苦": ["了", "啦"], "晚安": ["🌙", "啦"], "早上": ["好"], "没问题": ["👌", "！"],
+        "明天": ["见", "早上", "下午"], "生日": ["快乐", "🎂"], "周末": ["快乐", "见"],
+        "收到": ["👌", "谢谢"], "回头": ["见", "聊"], "一会": ["儿", "见"]
+    ]
+
+    private func setupQuickActions() {
+        quickBar.axis = .horizontal
+        quickBar.alignment = .fill
+        quickBar.spacing = 2
+        quickBar.translatesAutoresizingMaskIntoConstraints = false
+        quickBar.isHidden = true
+        toolbarContainer.addSubview(quickBar)
+        let center = quickBar.centerXAnchor.constraint(equalTo: toolbarContainer.centerXAnchor)
+        center.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            quickBar.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
+            quickBar.leadingAnchor.constraint(greaterThanOrEqualTo: leftModesStack.trailingAnchor, constant: 3),
+            quickBar.trailingAnchor.constraint(lessThanOrEqualTo: rightActionsStack.leadingAnchor, constant: -3),
+            quickBar.heightAnchor.constraint(equalToConstant: 44), center,
+        ])
+    }
+
+    private func clearQuickActions() {
+        guard !quickBar.isHidden else { return }
+        quickExpiry?.cancel()
+        quickExpiry = nil
+        quickAnchor = nil
+        quickBar.isHidden = true
+        quickBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    }
+
+    func checkQuickActionContext() {
+        if let (suffix, anchor) = quickAnchor,
+           delegate?.typingKeyboardInsertionAnchor(self, after: suffix) != anchor {
+            clearQuickActions()
+        }
+    }
+
+    private func offerQuickActions(_ items: [String], suffix: String, action: @escaping (String) -> Void) {
+        clearQuickActions()
+        guard !isSensitiveField, !items.isEmpty, layout.isChinese, panelPage == .letters,
+              voiceRibbonMode == .hidden, !activeEngine.state.isComposing,
+              let anchor = delegate?.typingKeyboardInsertionAnchor(self, after: suffix) else { return }
+        let width = max(0, bounds.width - 12 - 5 * 46 - 6)
+        var used: CGFloat = 0
+        for title in items {
+            let buttonWidth: CGFloat = title.count > 2 ? 72 : 46
+            guard used + buttonWidth <= width else { break }
+            used += buttonWidth + quickBar.spacing
+            let button = NBToolbarIconButton()
+            button.setTitle(title, for: .normal)
+            button.setTitleColor(DefaultKeys.ink, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: title.count > 2 ? 13 : 17, weight: .medium)
+            button.titleLabel?.transform = DefaultKeys.punctuationOffset(title)
+            button.pillColor = DefaultKeys.selectionFace
+            button.widthAnchor.constraint(equalToConstant: buttonWidth).isActive = true
+            button.onForgivingTap = { [weak self, weak button] in
+                guard let self, let button, button.superview === self.quickBar,
+                      !self.quickBar.isHidden, !self.isSensitiveField else { return }
+                self.clearQuickActions()
+                guard self.delegate?.typingKeyboardInsertionAnchor(self, after: suffix) == anchor else { return }
+                self.hapticSoft()
+                action(title)
+            }
+            quickBar.addArrangedSubview(button)
+        }
+        guard !quickBar.arrangedSubviews.isEmpty else { return }
+        quickAnchor = (suffix, anchor)
+        if !clipboardBanner.isHidden { clipboardBanner.hideBanner(animated: false) }
+        quickBar.isHidden = false
+        let expiry = DispatchWorkItem { [weak self] in self?.clearQuickActions() }
+        quickExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: expiry)
+    }
+
+    private func offerUndo(_ restore: @escaping () -> Void) {
+        offerQuickActions(["撤销清空"], suffix: "") { [weak self] _ in
+            guard let self, !self.activeEngine.state.isComposing else { return }
+            restore()
+            self.refreshCandidateUI()
+        }
+    }
+
+    func didCommit(_ text: String) {
+        clearQuickActions()
+        if text == "，" {
+            offerQuickActions(["。", "？", "！"], suffix: text) { [weak self] mark in
+                guard let self else { return }
+                self.delegate?.typingKeyboard(self, didReplaceWordOfLength: 1, with: mark)
+            }
+        } else if let words = Self.localContinuations[text] {
+            offerQuickActions(words, suffix: text) { [weak self] word in
+                guard let self else { return }
+                self.delegate?.typingKeyboard(self, didInsertText: word)
+            }
+        }
+    }
+
+    var hasPendingChinese: Bool { layout.isChinese && activeEngine.state.isComposing }
+
+    /// 开始听写时不碰 Rime，等到有结果且宿主仍匹配后才确认原先的首选。
+    func prepareToInsertDictation() -> Bool {
+        guard hasPendingChinese else { return true }
+        guard voiceStartGeneration == candidateGeneration else { return false }
+        return acceptFirstCandidate(finish: true, allowRaw: false)
     }
 
     // MARK: - 按键交互逻辑
 
-    private func handleSwipeUpCommit(_ text: String) {
-        if layout.isChinese && activeEngine.state.isComposing {
-            if let first = activeEngine.selectCandidate(at: 0) {
-                delegate?.typingKeyboard(self, didInsertText: first)
-            } else if let raw = activeEngine.commitRaw() {
+    /// 空格只推进一段。标点要排在整串组字之后，不能把已选前缀退回原码。
+    private func acceptFirstCandidate(finish: Bool, allowRaw: Bool = true) -> Bool {
+        guard layout.isChinese, activeEngine.state.isComposing else { return true }
+        defer { refreshCandidateUI() }
+        repeat {
+            let previous = activeEngine.state
+            if previous.candidates.isEmpty {
+                // 九键数字是待选的拼音编码，只有明确点「数字」才能原样上屏。
+                guard !layout.isT9, allowRaw, !previous.hasMoreCandidates, previous.selectedSyllableIndex == nil,
+                      let raw = activeEngine.commitRaw() else { return false }
                 delegate?.typingKeyboard(self, didInsertText: raw)
+                return true
             }
-            refreshCandidateUI()
-        }
+            if let text = activeEngine.selectCandidate(at: 0) {
+                delegate?.typingKeyboard(self, didInsertText: text)
+                return true
+            }
+            guard activeEngine.state.isComposing, previous != activeEngine.state else { return false }
+        } while finish
+        return true
+    }
+
+    private func handleSwipeUpCommit(_ text: String) {
+        lastSpaceTapTime = 0
+        guard acceptFirstCandidate(finish: true) else { return }
         delegate?.typingKeyboard(self, didInsertText: text)
     }
 
@@ -1403,10 +1761,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
                 shiftState = .lower
                 updateShiftVisuals()
             }
-            // 即时用刚敲的字母刷新英文概率热区，不等宿主 textDidChange 回调
-            let nextPrefix = currentEnglishPrefix + lower
-            currentEnglishPrefix = String(nextPrefix.suffix(12))
-            updateKeyProbabilityWeights()
+            // delegate 已同步回读宿主上下文；此处重复拼接会把末字计算两次。
             return
         }
 
@@ -1419,12 +1774,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     private func handleT9Tap(digit: String) {
         lastSpaceTapTime = 0
         if digit == "1" {
-            if activeEngine.state.isComposing {
-                _ = activeEngine.handleKey("'")
-                refreshCandidateUI()
-            } else {
-                delegate?.typingKeyboard(self, didInsertText: "，")
-            }
+            tapChineseApostrophe()
             return
         }
         if let committed = activeEngine.handleKey(digit) {
@@ -1434,8 +1784,11 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func tapChineseApostrophe() {
+        lastSpaceTapTime = 0
         if activeEngine.state.isComposing {
-            _ = activeEngine.handleKey("'")
+            if let committed = activeEngine.handleKey("'") {
+                delegate?.typingKeyboard(self, didInsertText: committed)
+            }
             refreshCandidateUI()
         } else {
             delegate?.typingKeyboard(self, didInsertText: "，")
@@ -1495,17 +1848,13 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     private func tapSpace() {
         if layout.isChinese && activeEngine.state.isComposing {
             lastSpaceTapTime = 0
-            if let first = activeEngine.selectCandidate(at: 0) {
-                delegate?.typingKeyboard(self, didInsertText: first)
-            } else if let raw = activeEngine.commitRaw() {
-                delegate?.typingKeyboard(self, didInsertText: raw)
-            }
-            refreshCandidateUI()
+            _ = acceptFirstCandidate(finish: false)
             return
         }
 
         let now = ProcessInfo.processInfo.systemUptime
-        if doubleSpacePeriodEnabled && !isSensitiveField && (now - lastSpaceTapTime) < 0.38 {
+        if doubleSpacePeriodEnabled && !isSensitiveField && (now - lastSpaceTapTime) < 0.38,
+           let anchor = lastSpaceAnchor, delegate?.typingKeyboardInsertionAnchor(self, after: " ") == anchor {
             lastSpaceTapTime = 0
             let period = layout.isChinese ? "。" : ". "
             delegate?.typingKeyboard(self, didReplaceWordOfLength: 1, with: period)
@@ -1514,6 +1863,8 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         lastSpaceTapTime = now
         englishEngine.reset()
         delegate?.typingKeyboard(self, didInsertText: " ")
+        lastSpaceAnchor = doubleSpacePeriodEnabled && !isSensitiveField
+            ? delegate?.typingKeyboardInsertionAnchor(self, after: " ") : nil
         refreshCandidateUI()
     }
 
@@ -1531,19 +1882,18 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
-    private func tapT9Reset() {
-        if activeEngine.state.isComposing {
-            activeEngine.reset()
-            refreshCandidateUI()
-        } else {
-            delegate?.typingKeyboard(self, didInsertText: "。")
-        }
-    }
-
     // 退格长按分段加速
     private func startDeleteHold() {
-        performSingleBackspace()
         stopDeleteRepeat()
+        deleteDidRepeat = false
+        lastSpaceTapTime = 0
+        deleteStartedInComposition = layout.isChinese && activeEngine.state.isComposing
+        if deleteStartedInComposition {
+            restoreOnClear = (activeEngine as? NBRimeInputEngine)?.makeCompositionRestore()
+            performSingleBackspace()
+        } else {
+            extendDeletion = delegate?.typingKeyboardBeginDelete(self)
+        }
         deleteHoldStartedAt = ProcessInfo.processInfo.systemUptime
         deleteRepeatInterval = 0.075
         deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.34, repeats: false) { [weak self] _ in
@@ -1552,10 +1902,12 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func scheduleNextDeleteTick() {
+        if deleteStartedInComposition && !activeEngine.state.isComposing { return }
         let elapsed = ProcessInfo.processInfo.systemUptime - deleteHoldStartedAt
         deleteRepeatInterval = elapsed > 1.25 ? 0.042 : 0.075
         deleteRepeatTimer = Timer.scheduledTimer(withTimeInterval: deleteRepeatInterval, repeats: false) { [weak self] _ in
             guard let self else { return }
+            self.deleteDidRepeat = true
             self.performSingleBackspace()
             self.scheduleNextDeleteTick()
         }
@@ -1565,7 +1917,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         lastSpaceTapTime = 0
         if activeEngine.handleBackspace() {
             refreshCandidateUI()
-        } else {
+        } else if !deleteStartedInComposition {
             delegate?.typingKeyboardDidBackspace(self)
         }
     }
@@ -1573,10 +1925,16 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     private func stopDeleteRepeat() {
         deleteRepeatTimer?.invalidate()
         deleteRepeatTimer = nil
+        restoreOnClear = nil
+        extendDeletion = nil
     }
 
     private func tapOpenSymbols() {
-        commitPendingIfNeeded()
+        guard acceptFirstCandidate(finish: true) else { return }
+        if !layout.isChinese {
+            englishEngine.reset()
+            refreshCandidateUI()
+        }
         panelPage = .symbols1
         rebuildKeyGrid()
     }
@@ -1592,22 +1950,22 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private func tapToggleLanguage() {
-        commitPendingIfNeeded()
+        guard commitPendingIfNeeded() else { return }
         let next: NBTypingLayout = layout.isChinese ? .qwertyEn : preferredChineseLayout
         setLayout(next, notify: true)
     }
 
     @objc private func tapLayoutSegment(_ sender: UIButton) {
-        hapticSoft()
-        commitPendingIfNeeded()
-        let next: NBTypingLayout = (sender.tag == 1) ? .t9Zh : (layout == .qwertyEn ? .qwertyEn : .qwertyZh)
+        let next: NBTypingLayout = isSensitiveField ? .qwertyEn : (sender.tag == 1 ? .t9Zh : .qwertyZh)
         guard next != layout || panelPage != .letters else { return }
+        hapticSoft()
+        guard commitPendingIfNeeded() else { return }
         setLayout(next, notify: next != layout, animated: true)
     }
 
     @objc private func tapVoiceBack() {
         hapticLight()
-        commitPendingIfNeeded()
+        guard commitPendingIfNeeded() else { return }
         delegate?.typingKeyboardDidRequestVoiceMode(self)
     }
 
@@ -1620,13 +1978,13 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
 
     @objc private func tapOpenSettings() {
         hapticLight()
-        commitPendingIfNeeded()
+        guard commitPendingIfNeeded() else { return }
         delegate?.typingKeyboardDidRequestOpenSettings(self)
     }
 
     @objc private func tapDismiss() {
         hapticSoft()
-        commitPendingIfNeeded()
+        guard commitPendingIfNeeded() else { return }
         delegate?.typingKeyboardDidRequestDismiss(self)
     }
 
@@ -1645,70 +2003,203 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     @objc private func toggleCandidateDrawer() {
+        guard !displayedCandidates.isEmpty else { return }
         hapticSoft()
-        isCandidateDrawerOpen.toggle()
-        candidateDrawer.isHidden = !isCandidateDrawerOpen
+        setCandidateDrawer(open: !isCandidateDrawerOpen)
+    }
+
+    @objc private func tapDrawerAction(_ sender: UIButton) {
+        guard isCandidateDrawerOpen else { return }
+        if sender === drawerBackspace {
+            // 仅撤销音节或组字，不把展开区的退格传给宿主。
+            guard layout.isChinese, activeEngine.handleBackspace() else { return }
+            hapticSoft()
+            refreshCandidateUI()
+            return
+        }
+        let list = candidateDrawerCollectionView!
+        // 整行翻页，保留一行上下文。长候选占多行时也从完整的词开始。
+        let forward = sender === drawerNext
+        let step = max(44, list.bounds.height - 44)
+        let limit = max(0, list.contentSize.height - list.bounds.height)
+        let target = list.contentOffset.y + (forward ? step : -step)
+        var offset = min(limit, max(0, target))
+        if offset > 0, offset < limit {
+            let area = CGRect(x: 0, y: max(0, offset - 52), width: list.bounds.width, height: 104)
+            let starts = list.collectionViewLayout.layoutAttributesForElements(in: area)?.map { $0.frame.minY } ?? []
+            if let closest = starts.filter({ forward ? $0 > list.contentOffset.y : $0 < list.contentOffset.y })
+                .min(by: { abs($0 - target) < abs($1 - target) }), abs(closest - target) <= 32 {
+                offset = min(limit, closest)
+            }
+        }
+        guard offset != list.contentOffset.y else { return }
+        hapticSelection()
+        list.setContentOffset(CGPoint(x: 0, y: offset), animated: true)
+    }
+
+    private func updateDrawerActions() {
+        guard isCandidateDrawerOpen, let list = candidateDrawerCollectionView else { return }
+        drawerPrevious.isEnabled = list.contentOffset.y > 0.5
+        drawerNext.isEnabled = list.contentOffset.y + list.bounds.height < list.contentSize.height - 0.5
+    }
+
+    /// 用原始候选索引衔接两种排版。边缘只露出一点的字不作为起点。
+    private func visibleCandidateAnchor(in list: UICollectionView) -> IndexPath? {
+        let horizontal = list === candidateCollectionView
+        let paths = list.indexPathsForVisibleItems.sorted()
+        return paths.first { path in
+            guard let frame = list.layoutAttributesForItem(at: path)?.frame else { return false }
+            let visible = frame.intersection(list.bounds)
+            return horizontal ? visible.width >= 22 : visible.height >= 22
+        } ?? paths.first
+    }
+
+    private func setCandidateDrawer(open: Bool) {
+        guard open != isCandidateDrawerOpen else { return }
+        let source = open ? candidateCollectionView! : candidateDrawerCollectionView!
+        source.setContentOffset(source.contentOffset, animated: false)
+        let offset = source.contentOffset
+        let resumeStrip = !open && drawerEntry?.generation == candidateGeneration
+            && abs(offset.y - (drawerEntry?.drawerY ?? 0)) <= 0.5
+        let showing = open || (!candidateBar.isHidden && !activeEngine.state.candidates.isEmpty)
+        let anchor = showing && !resumeStrip ? visibleCandidateAnchor(in: source) : nil
+        isCandidateDrawerOpen = open
+        candidateDrawer.isHidden = !open
+        gridAreaHost.isHidden = open
+        pressedCandidate = nil
+        layoutCandidateHeader()
+        expandCandidatesButton.accessibilityLabel = open ? "收起候选词" : "展开候选词"
         expandCandidatesButton.setImage(
-            UIImage(
-                systemName: isCandidateDrawerOpen ? "chevron.up" : "chevron.down",
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-            ),
+            UIImage(systemName: open ? "chevron.up" : "chevron.down",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
             for: .normal
         )
-        if isCandidateDrawerOpen {
-            candidateDrawerCollectionView.reloadData()
-            candidateDrawerCollectionView.setContentOffset(.zero, animated: false)
+        if open {
+            drawerBackspace.isHidden = !layout.isChinese
+            keyGridRouter.cancelAllTouches()
+            hideKeyPopup()
+        }
+        // 只有当前列表持有候选，另一份不参与触摸、分页或布局。
+        candidateCollectionView.reloadData()
+        candidateDrawerCollectionView.reloadData()
+        if showing {
+            layoutIfNeeded()
+            let destination = open ? candidateDrawerCollectionView! : candidateCollectionView!
+            destination.layoutIfNeeded()
+            if let anchor, displayedCandidates.indices.contains(anchor.item) {
+                destination.scrollToItem(at: anchor, at: open ? .top : .left, animated: false)
+            } else {
+                // 若只展开看了一眼，收起时精确保留横条原本的偏移，避免按整行回跳。
+                let limit = max(0, destination.contentSize.width - destination.bounds.width)
+                let x = resumeStrip ? min(limit, max(0, drawerEntry?.stripX ?? 0)) : 0
+                destination.setContentOffset(CGPoint(x: x, y: 0), animated: false)
+            }
+        }
+        if open {
+            drawerEntry = (candidateGeneration, offset.x, candidateDrawerCollectionView.contentOffset.y)
+            updateDrawerActions()
+        } else {
+            drawerEntry = nil
         }
     }
 
-    private func commitPendingIfNeeded() {
-        if layout.isChinese, let raw = activeEngine.commitRaw() {
-            delegate?.typingKeyboard(self, didInsertText: raw)
-        }
-        activeEngine.reset()
+    private func commitPendingIfNeeded() -> Bool {
+        if layout.isChinese { return acceptFirstCandidate(finish: true, allowRaw: false) }
+        englishEngine.reset()
         refreshCandidateUI()
+        return true
     }
 
     // MARK: - 候选词与 T9 音节栏刷新（复用池零重建）
 
     private func refreshCandidateUI() {
         let st = activeEngine.state
-        displayedCandidates = st.candidates
-        let isVoiceActive = (voiceRibbonMode != .hidden)
-        let showCandidates = st.isComposing && !isTrackpadHintVisible && !isVoiceActive
+        let showCandidates = st.isComposing && !isSensitiveField && !isTrackpadHintVisible && voiceRibbonMode == .hidden
         if showCandidates { trackpadHintLabel.isHidden = true }
-
-        toolbarContainer.isHidden = showCandidates || !trackpadHintLabel.isHidden || isVoiceActive
+        toolbarContainer.isHidden = showCandidates || !trackpadHintLabel.isHidden || voiceRibbonMode != .hidden
         candidateBar.isHidden = !showCandidates
-
-        if !st.isComposing {
-            isCandidateDrawerOpen = false
-            candidateDrawer.isHidden = true
-            expandCandidatesButton.setImage(
-                UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
-                for: .normal
-            )
-        }
-
-        composingLabel.text = st.composingText
-        composingLabel.isHidden = st.composingText.isEmpty
-
-        candidateCollectionView.reloadData()
-        if !displayedCandidates.isEmpty {
+        if !showCandidates || st.candidates.isEmpty { setCandidateDrawer(open: false) }
+        expandCandidatesButton.isHidden = st.candidates.isEmpty
+        noMatchHint.isHidden = !(layout.isT9 && st.isComposing && st.candidates.isEmpty && !st.hasMoreCandidates)
+        let preeditChanged = composingLabel.display(st)
+        if displayedCandidates != st.candidates || preeditChanged
+            || hasMoreCandidates != st.hasMoreCandidates {
+            candidateGeneration &+= 1
+            hasMoreCandidates = st.hasMoreCandidates
+            displayedCandidates = st.candidates
+            layoutCandidateHeader()
+            if layout.isT9 && hasMoreCandidates && !st.candidates.isEmpty && st.selectedSyllableIndex == nil {
+                // 例如 94664 的 xi 在第 100 项之后。停键再找低频音，不让每次敲键都查三页。
+                let generation = candidateGeneration
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+                    guard let self, self.candidateGeneration == generation,
+                          self.displayedCandidates.count == st.candidates.count else { return }
+                    self.scheduleNextCandidatePage(pages: 2)
+                }
+            }
+            candidateCollectionView.reloadData()
             candidateCollectionView.setContentOffset(.zero, animated: false)
+            if isCandidateDrawerOpen {
+                candidateDrawerCollectionView.reloadData()
+                candidateDrawerCollectionView.setContentOffset(.zero, animated: false)
+                candidateDrawerCollectionView.layoutIfNeeded()
+                updateDrawerActions()
+            }
         }
-
+        if showCandidates && displayedCandidates.isEmpty && hasMoreCandidates {
+            scheduleNextCandidatePage()
+        }
         if layout == .qwertyZh && panelPage == .letters {
-            shiftButton?.setTitle(st.isComposing ? "’" : "，", for: .normal)
+            shiftButton?.setTitle(st.isComposing ? "分词" : "，", for: .normal)
+            shiftButton?.titleLabel?.font = .systemFont(ofSize: st.isComposing ? 14 : 18)
         }
+        updateCompositionKeys()
         updateKeyProbabilityWeights()
-
-        if isCandidateDrawerOpen {
-            candidateDrawerCollectionView.reloadData()
-        }
         if layout == .t9Zh && panelPage == .letters {
             rebuildT9SideColumn()
-            t9ResetButton?.setTitle(st.isComposing ? "重输" : "。", for: .normal)
+            t9SeparatorButton?.updateT9Separator(composing: st.isComposing)
+        }
+    }
+
+    // willDisplay 发生在布局期间，下一次主循环只为同一串输入追加。追加不清空高亮或滚动位置。
+    private func scheduleNextCandidatePage(pages: Int = 1) {
+        guard hasMoreCandidates, pendingPageGeneration != candidateGeneration, !candidateBar.isHidden,
+              let engine = activeEngine as? NBRimeInputEngine else { return }
+        let generation = candidateGeneration
+        pendingPageGeneration = generation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.candidateGeneration == generation else { return }
+            self.pendingPageGeneration = nil
+            guard !self.candidateBar.isHidden, self.activeEngine === engine else { return }
+            let oldCount = self.displayedCandidates.count
+            engine.loadMoreCandidates(pages: pages)
+            let next = engine.state
+            if oldCount == 0 {
+                self.refreshCandidateUI()
+                return
+            }
+            if self.layout.isT9 {
+                self.composingLabel.display(next)
+                self.rebuildT9SideColumn()
+            }
+            let list = self.isCandidateDrawerOpen ? self.candidateDrawerCollectionView! : self.candidateCollectionView!
+            // 翻页请求可能与展开、收起交错，先让列表读取追加前的项数。
+            let canAppend = list.numberOfItems(inSection: 0) == oldCount
+            self.displayedCandidates = next.candidates
+            self.hasMoreCandidates = next.hasMoreCandidates
+            if next.candidates.count > oldCount {
+                let paths = (oldCount..<next.candidates.count).map { IndexPath(item: $0, section: 0) }
+                UIView.performWithoutAnimation {
+                    if canAppend { list.insertItems(at: paths) } else { list.reloadData() }
+                    if self.isCandidateDrawerOpen {
+                        list.layoutIfNeeded()
+                        self.updateDrawerActions()
+                    }
+                }
+            } else if next.hasMoreCandidates {
+                // 锁音时整页可能都不匹配。分次找下一页，期间可以继续打字或取消。
+                self.scheduleNextCandidatePage()
+            }
         }
     }
 
@@ -1732,28 +2223,36 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         let pal = palette()
         let syllables = activeEngine.state.syllables
         let selectedSyl = activeEngine.state.selectedSyllableIndex
-        let isSyllable = !syllables.isEmpty
-        let items = isSyllable ? syllables : ["，", "。", "？", "！", "、", "："]
-        let rowHeight: CGFloat = isSyllable ? 34 : 38
-
+        let isSyllable = activeEngine.state.isComposing
+        let items = isSyllable ? syllables : ["？", "！", "、", "：", "；", "…", "～"]
+        let appended = !t9SideCurrentItems.isEmpty && items.starts(with: t9SideCurrentItems)
+        let itemsChanged = t9SideCurrentItems != items && !appended
         t9SideCurrentItems = items
         t9SideIsSyllableMode = isSyllable
 
         // 复用按钮池，避免九宫格每敲一键销毁/重建整列 UIButton 与约束导致掉帧
         while t9SideButtonPool.count < items.count {
             let idx = t9SideButtonPool.count
-            let btn = UIButton(type: .system)
+            let btn = NBSyllableButton(type: .system)
             btn.tag = idx
-            btn.layer.cornerRadius = 6
+            btn.layer.cornerRadius = 9
             btn.layer.cornerCurve = .continuous
             btn.translatesAutoresizingMaskIntoConstraints = false
-            btn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            btn.titleLabel?.adjustsFontSizeToFitWidth = true
+            btn.titleLabel?.minimumScaleFactor = 0.70
+            let height = btn.heightAnchor.constraint(equalToConstant: t9SyllableScroll?.itemHeight ?? 40)
+            t9SyllableScroll?.itemHeights.append(height)
+            height.priority = .init(999)  // 让隐藏的复用按钮可以折叠到零高。
+            height.isActive = true
             btn.addTarget(self, action: #selector(handleT9SideButtonTap(_:)), for: .touchUpInside)
             t9SideButtonPool.append(btn)
             stack.addArrangedSubview(btn)
         }
 
         for (idx, btn) in t9SideButtonPool.enumerated() {
+            if btn.isTracking, !items.indices.contains(idx) || btn.currentTitle != items[idx] {
+                btn.cancelTracking(with: nil)
+            }
             guard idx < items.count else {
                 btn.isHidden = true
                 continue
@@ -1762,17 +2261,25 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             let title = items[idx]
             let isSelected = isSyllable && (selectedSyl == idx)
             btn.setTitle(title, for: .normal)
+            btn.titleLabel?.transform = isSyllable ? .identity : DefaultKeys.punctuationOffset(title)
             btn.titleLabel?.font = .systemFont(ofSize: isSyllable ? 14 : 18, weight: isSelected ? .bold : .regular)
-            btn.setTitleColor(isSelected ? pal.primaryInk : pal.ink, for: .normal)
-            btn.backgroundColor = isSelected ? pal.primaryFace : .clear
-            if let h = btn.constraints.first(where: { $0.firstAttribute == .height }) {
-                h.constant = rowHeight
+            btn.setTitleColor(pal.ink, for: .normal)
+            btn.backgroundColor = isSelected ? pal.keyFace : .clear
+            btn.accessibilityTraits = isSelected ? [.button, .selected] : .button
+        }
+        if itemsChanged, let scroll = t9SyllableScroll {
+            scroll.layoutIfNeeded()
+            if let selectedSyl, items.indices.contains(selectedSyl) {
+                let btn = t9SideButtonPool[selectedSyl]
+                scroll.scrollRectToVisible(btn.convert(btn.bounds, to: scroll), animated: false)
+            } else {
+                scroll.setContentOffset(.zero, animated: false)
             }
         }
-        t9SyllableScroll?.setContentOffset(.zero, animated: false)
     }
 
     @objc private func handleT9SideButtonTap(_ sender: UIButton) {
+        guard gridConfiguration?.kind == .t9, !isCandidateDrawerOpen else { return }
         let idx = sender.tag
         guard t9SideCurrentItems.indices.contains(idx) else { return }
         hapticSoft()
@@ -1780,11 +2287,13 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             activeEngine.selectSyllable(at: idx)
             refreshCandidateUI()
         } else {
-            delegate?.typingKeyboard(self, didInsertText: t9SideCurrentItems[idx])
+            handleSwipeUpCommit(t9SideCurrentItems[idx])
         }
     }
 
     private func handleSelectCandidate(at index: Int) {
+        guard displayedCandidates.indices.contains(index), activeEngine.state.candidates == displayedCandidates else { return }
+        lastSpaceTapTime = 0
         hapticSoft()
         if layout == .qwertyEn {
             let wordLen = englishEngine.currentWordLength
@@ -1796,8 +2305,8 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
                 delegate?.typingKeyboard(self, didInsertText: chosen)
             }
         }
-        isCandidateDrawerOpen = false
-        candidateDrawer.isHidden = true
+        // 局部确认后继续在原来的候选面板选下一段。
+        if !activeEngine.state.isComposing { setCandidateDrawer(open: false) }
         refreshCandidateUI()
     }
 
@@ -1809,10 +2318,10 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         popupHideWorkItem = nil
         let frameInSelf = button.convert(button.bounds, to: self)
         let popupWidth = max(48, frameInSelf.width + 16)
-        let popupHeight: CGFloat = 54
+        let popupHeight: CGFloat = metrics.inlinePreedit ? 40 : (candidateBar.isHidden ? 50 : 42)
         keyPopup.frame = CGRect(
             x: max(4, min(bounds.width - popupWidth - 4, frameInSelf.midX - popupWidth / 2)),
-            y: frameInSelf.minY - popupHeight - 3,
+            y: max(4, frameInSelf.minY - popupHeight - 3),
             width: popupWidth,
             height: popupHeight
         )
@@ -1870,57 +2379,20 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         let shadowOpacity: Float
     }
 
-    private static func dynamicColor(light: UIColor, dark: UIColor) -> UIColor {
-        UIColor { $0.userInterfaceStyle == .dark ? dark : light }
-    }
-
-    private static let dynamicKeyFace = dynamicColor(
-        light: UIColor(white: 1.0, alpha: 0.96),
-        dark: UIColor(white: 1.0, alpha: 0.25)
-    )
-    private static let dynamicFunctionFace = dynamicColor(
-        light: UIColor(white: 0.0, alpha: 0.125),
-        dark: UIColor(white: 1.0, alpha: 0.11)
-    )
-    private static let dynamicPrimaryFace = dynamicColor(
-        light: UIColor(white: 0.13, alpha: 1),
-        dark: UIColor(white: 0.94, alpha: 1)
-    )
-    private static let dynamicPrimaryInk = dynamicColor(
-        light: .white,
-        dark: UIColor(white: 0.08, alpha: 1)
-    )
-    private static let dynamicInk = dynamicColor(
-        light: UIColor(white: 0.08, alpha: 1),
-        dark: UIColor(white: 0.97, alpha: 1)
-    )
-    private static let dynamicMutedInk = dynamicColor(
-        light: UIColor(white: 0.38, alpha: 1),
-        dark: UIColor(white: 0.66, alpha: 1)
-    )
-    private static let dynamicAccentInk = dynamicColor(
-        light: UIColor(white: 0.06, alpha: 1),
-        dark: UIColor(white: 1.0, alpha: 1)
-    )
-    private static let dynamicAccentSoft = dynamicColor(
-        light: UIColor(white: 0.0, alpha: 0.075),
-        dark: UIColor(white: 1.0, alpha: 0.14)
-    )
-
     fileprivate func palette() -> Palette {
         let dark = traitCollection.userInterfaceStyle == .dark
         return Palette(
             backdrop: UIColor(white: 0.5, alpha: 0.006),
-            keyFace: Self.dynamicKeyFace,
-            functionFace: Self.dynamicFunctionFace,
-            primaryFace: Self.dynamicPrimaryFace,
-            primaryInk: Self.dynamicPrimaryInk,
-            ink: Self.dynamicInk,
-            mutedInk: Self.dynamicMutedInk,
-            accentInk: Self.dynamicAccentInk,
-            accentSoft: Self.dynamicAccentSoft,
+            keyFace: DefaultKeys.keyFace,
+            functionFace: DefaultKeys.functionFace,
+            primaryFace: DefaultKeys.primaryFace,
+            primaryInk: DefaultKeys.primaryInk,
+            ink: DefaultKeys.ink,
+            mutedInk: DefaultKeys.mutedInk,
+            accentInk: DefaultKeys.ink,
+            accentSoft: DefaultKeys.selectionFace,
             border: .clear,
-            shadowOpacity: dark ? 0.34 : 0.24
+            shadowOpacity: dark ? 0.14 : 0.055
         )
     }
 
@@ -1937,12 +2409,13 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         settingsButton.pillColor = .clear
         settingsButton.tintColor = pal.mutedInk
         dismissButton.tintColor = pal.mutedInk
-        composingLabel.textColor = pal.mutedInk
         trackpadHintLabel.textColor = pal.mutedInk
         expandCandidatesButton.tintColor = pal.mutedInk
+        drawerActions.tintColor = pal.mutedInk
+        for button in drawerActions.arrangedSubviews { button.backgroundColor = DefaultKeys.chipFace }
 
         t9SyllableScroll?.superview?.backgroundColor = pal.functionFace
-        for btn in allKeyButtons {
+        for btn in grid.keys {
             btn.applyPalette(pal)
         }
         candidateCollectionView.reloadData()
@@ -1975,7 +2448,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             switch btn.keyKind {
             case .delete:
                 AudioServicesPlaySystemSound(1155)
-            case .action, .space:
+            case .action, .command, .space:
                 AudioServicesPlaySystemSound(1156)
             case .letter, .symbol:
                 // 优先走苹果为键盘扩展开放的零延迟原生按键音通路
@@ -2020,51 +2493,168 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         selectionFeedback.prepare()
     }
 
-    private func pinFill(_ child: UIView, in parent: UIView) {
+    @discardableResult
+    private func pinFill(_ child: UIView, in parent: UIView) -> NSLayoutConstraint {
+        let top = child.topAnchor.constraint(equalTo: parent.topAnchor)
         NSLayoutConstraint.activate([
-            child.topAnchor.constraint(equalTo: parent.topAnchor),
+            top,
             child.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
             child.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
             child.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
         ])
+        return top
     }
 }
 
 // MARK: - 候选词 UICollectionView 数据源与代理
 
 extension NBTypingKeyboardView: UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === candidateDrawerCollectionView { updateDrawerActions() }
+    }
+
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        displayedCandidates.count
+        (collectionView === candidateDrawerCollectionView) == isCandidateDrawerOpen ? displayedCandidates.count : 0
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let item = displayedCandidates[indexPath.item]
-        let pal = palette()
-        if collectionView === candidateCollectionView {
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: NBCandidateChipCell.reuseID, for: indexPath) as! NBCandidateChipCell
-            cell.configure(text: item.text, isFirst: indexPath.item == 0, showLeadingDivider: indexPath.item > 0, palette: pal)
-            return cell
-        } else {
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: NBCandidateDrawerCell.reuseID, for: indexPath) as! NBCandidateDrawerCell
-            cell.configure(text: item.text, isFirst: indexPath.item == 0, palette: pal)
-            return cell
-        }
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: NBCandidateChipCell.reuseID, for: indexPath) as! NBCandidateChipCell
+        cell.configure(text: displayedCandidates[indexPath.item].text, isFirst: indexPath.item == 0,
+                       inDrawer: collectionView === candidateDrawerCollectionView, palette: palette())
+        return cell
+    }
+
+    private func isActiveCandidateList(_ list: UICollectionView) -> Bool {
+        !candidateBar.isHidden && list === (isCandidateDrawerOpen ? candidateDrawerCollectionView : candidateCollectionView)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        guard isActiveCandidateList(collectionView) else { return }
+        if indexPath.item + (isCandidateDrawerOpen ? 8 : 5) >= displayedCandidates.count { scheduleNextCandidatePage() }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+        guard isActiveCandidateList(collectionView) else { return }
+        hideKeyPopup()
+        pressedCandidate = (collectionView, indexPath, candidateGeneration)
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard isActiveCandidateList(collectionView), displayedCandidates.indices.contains(indexPath.item) else { return }
+        collectionView.deselectItem(at: indexPath, animated: false)
+        let press = pressedCandidate
+        pressedCandidate = nil
+        guard !collectionView.isDragging,
+              let cell = collectionView.cellForItem(at: indexPath),
+              cell.accessibilityLabel == displayedCandidates[indexPath.item].text else { return }
+        if let press {
+            guard press.view === collectionView, press.path == indexPath, press.generation == candidateGeneration else { return }
+        }
         handleSelectCandidate(at: indexPath.item)
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
+        guard displayedCandidates.indices.contains(indexPath.item) else { return .zero }
+        let text = displayedCandidates[indexPath.item].text as NSString
+        let font = NBCandidateChipCell.font(first: indexPath.item == 0)
+        let textWidth = ceil(text.size(withAttributes: [.font: font]).width)
         if collectionView === candidateCollectionView {
-            let text = displayedCandidates[indexPath.item].text
-            let font = UIFont.systemFont(ofSize: indexPath.item == 0 ? 20.5 : 19.5, weight: indexPath.item == 0 ? .semibold : .regular)
-            let width = ceil((text as NSString).size(withAttributes: [.font: font]).width) + 28
-            return CGSize(width: max(46, width), height: max(36, collectionView.bounds.height - 2))
-        } else {
-            let totalWidth = max(120, collectionView.bounds.width - 20 - 18)
-            return CGSize(width: floor(totalWidth / 4.0), height: 44)
+            return CGSize(width: max(46, textWidth + 26), height: max(1, collectionView.bounds.height))
         }
+        // 短词共享一行，长词按实测宽度跨列。极长的整句允许折行。
+        let scale = max(1, collectionView.traitCollection.displayScale)
+        let available = max(1, collectionView.bounds.width - 8)
+        let columns = max(1, floor(available / 51))
+        let unit = available / columns
+        let span = min(columns, max(1, ceil((textWidth + 10) / unit)))
+        let width = max(1, floor(span * unit * scale) / scale)
+        let rows = min(5, max(1, floor(collectionView.bounds.height / 44)))
+        var height = max(44, floor(collectionView.bounds.height * scale / rows) / scale)
+        if textWidth > width - 8 {
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byCharWrapping
+            let wrapped = text.boundingRect(with: CGSize(width: max(1, width - 8), height: .greatestFiniteMagnitude),
+                                            options: .usesLineFragmentOrigin,
+                                            attributes: [.font: font, .paragraphStyle: style], context: nil)
+            height = max(height, ceil(wrapped.height) + 10)
+        }
+        return CGSize(width: width, height: height)
+    }
+}
+
+/// 宽度决定列数，高度决定行数。旋转或切换键盘高度时一起重算。
+private final class NBCandidateDrawerLayout: UICollectionViewFlowLayout {
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        newBounds.size != collectionView?.bounds.size || super.shouldInvalidateLayout(forBoundsChange: newBounds)
+    }
+
+    override func invalidationContext(forBoundsChange newBounds: CGRect) -> UICollectionViewLayoutInvalidationContext {
+        let context = super.invalidationContext(forBoundsChange: newBounds)
+        if newBounds.size != collectionView?.bounds.size {
+            (context as? UICollectionViewFlowLayoutInvalidationContext)?.invalidateFlowLayoutDelegateMetrics = true
+        }
+        return context
+    }
+}
+
+private final class NBCandidateStrip: UICollectionView {
+    private let fade = CAGradientLayer()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyEdgeFade(fade)
+    }
+}
+
+private extension UIScrollView {
+    /// 只淡出可继续滑动的一侧，避免边缘残留截断的字形。
+    func applyEdgeFade(_ fade: CAGradientLayer) {
+        guard bounds.width > 0, contentSize.width > bounds.width else {
+            layer.mask = nil
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if layer.mask == nil {
+            fade.startPoint = CGPoint(x: 0, y: 0.5)
+            fade.endPoint = CGPoint(x: 1, y: 0.5)
+            let clear = UIColor.clear.cgColor, opaque = UIColor.black.cgColor
+            fade.colors = [clear, opaque, opaque, clear]
+            layer.mask = fade
+        }
+        let edge = min(0.2, 18 / bounds.width)
+        let left = bounds.minX > 0.5 ? edge : 0
+        let right = bounds.maxX < contentSize.width - 0.5 ? 1 - edge : 1
+        fade.locations = [0, NSNumber(value: Double(left)), NSNumber(value: Double(right)), 1]
+        fade.frame = bounds
+        CATransaction.commit()
+    }
+}
+
+private final class NBSyllableButton: UIButton {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        titleLabel?.center = CGPoint(x: bounds.midX, y: bounds.midY).applying(DefaultKeys.punctuationOffset(currentTitle))
+    }
+}
+
+// 纵向滑动时 UIScrollView 可以取消按钮的触摸，松手不会误选音节。
+private final class NBSyllableScrollView: UIScrollView {
+    var itemHeights: [NSLayoutConstraint] = []
+    private(set) var itemHeight: CGFloat = 40
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.height > 4 else { return }
+        let visible = bounds.height >= 144 ? 4 : 3
+        let height = (bounds.height - 4) / CGFloat(visible)
+        guard height != itemHeight else { return }
+        itemHeight = height
+        for constraint in itemHeights { constraint.constant = height }
+    }
+
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        view is UIButton || super.touchesShouldCancel(in: view)
     }
 }
 
@@ -2074,89 +2664,71 @@ private final class NBCandidateChipCell: UICollectionViewCell {
     static let reuseID = "NBCandidateChipCell"
 
     private let divider = UIView()
+    private var idleFace: UIColor = .clear
     private let pill = UIView()
+
+    static func font(first: Bool) -> UIFont {
+        .systemFont(ofSize: 19.5, weight: first ? .medium : .regular)
+    }
+
     private let label = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.backgroundColor = .separator
         pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.layer.cornerRadius = 7
+        pill.layer.cornerRadius = 12
         pill.layer.cornerCurve = .continuous
 
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
+        label.lineBreakMode = .byCharWrapping
 
         contentView.addSubview(divider)
         contentView.addSubview(pill)
-        pill.addSubview(label)
+        contentView.addSubview(label)
 
         NSLayoutConstraint.activate([
             divider.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            divider.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            divider.widthAnchor.constraint(equalToConstant: 0.5),
-            divider.heightAnchor.constraint(equalToConstant: 18),
+            divider.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            divider.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 0.5),
 
-            pill.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1),
-            pill.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -1),
+            pill.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+            pill.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
             pill.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 3),
-            pill.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -1),
+            pill.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -3),
 
-            label.centerXAnchor.constraint(equalTo: pill.centerXAnchor),
+            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
             label.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(text: String, isFirst: Bool, showLeadingDivider: Bool, palette: NBTypingKeyboardView.Palette) {
+    func configure(text: String, isFirst: Bool, inDrawer: Bool, palette: NBTypingKeyboardView.Palette) {
+        isAccessibilityElement = true
+        accessibilityLabel = text
+        accessibilityTraits = .button
         label.text = text
-        label.font = .systemFont(ofSize: isFirst ? 20.5 : 19.5, weight: isFirst ? .semibold : .regular)
-        label.textColor = isFirst ? palette.accentInk : palette.ink
-        pill.backgroundColor = isFirst ? palette.accentSoft : .clear
-        divider.isHidden = !showLeadingDivider
-        divider.backgroundColor = palette.mutedInk.withAlphaComponent(0.22)
+        label.numberOfLines = inDrawer ? 0 : 1
+        label.font = Self.font(first: isFirst)
+        idleFace = isFirst ? palette.accentSoft : .clear
+        updateHighlight()
+        divider.isHidden = !inDrawer
     }
 
     override var isHighlighted: Bool {
         didSet {
-            pill.alpha = isHighlighted ? 0.55 : 1.0
+            updateHighlight()
         }
     }
-}
 
-private final class NBCandidateDrawerCell: UICollectionViewCell {
-    static let reuseID = "NBCandidateDrawerCell"
-    private let label = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        contentView.layer.cornerRadius = 8
-        contentView.layer.cornerCurve = .continuous
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.textAlignment = .center
-        label.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
-            label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(text: String, isFirst: Bool, palette: NBTypingKeyboardView.Palette) {
-        label.text = text
-        label.font = .systemFont(ofSize: 18.5, weight: isFirst ? .semibold : .regular)
-        label.textColor = palette.ink
-        contentView.backgroundColor = palette.keyFace
-    }
-
-    override var isHighlighted: Bool {
-        didSet {
-            contentView.alpha = isHighlighted ? 0.65 : 1.0
-        }
+    private func updateHighlight() {
+        pill.backgroundColor = isHighlighted ? DefaultKeys.primaryFace : idleFace
+        label.textColor = isHighlighted ? DefaultKeys.primaryInk : DefaultKeys.ink
     }
 }
 
@@ -2165,6 +2737,7 @@ private final class NBCandidateDrawerCell: UICollectionViewCell {
 private final class NBKeyGridRouterView: UIView {
     var swipeUpEnabled = true
     var spaceTrackpadEnabled = true
+    var isComposingChinese: (() -> Bool)?
 
     var onKeyPressBegan: ((NBTypingKeyButton) -> Void)?
     var onKeyHighlightChanged: ((NBTypingKeyButton, Bool) -> Void)?
@@ -2182,6 +2755,7 @@ private final class NBKeyGridRouterView: UIView {
         var initialKey: NBTypingKeyButton
         var currentKey: NBTypingKeyButton
         var startPoint: CGPoint
+        var beganComposing: Bool
         var isSwipeUpActive: Bool = false
         var isTrackpadActive: Bool = false
         var isSpaceVoiceActive: Bool = false
@@ -2194,6 +2768,7 @@ private final class NBKeyGridRouterView: UIView {
     private var keys: [NBTypingKeyButton] = []
     private var cachedFrames: [ObjectIdentifier: CGRect] = [:]
     private var sessions: [ObjectIdentifier: TouchSession] = [:]
+    private var touchGeneration = 0
     /// 全域概率热区权重表（0.02 ~ 1.0）：根据当前语言与已输前缀实时驱动 Voronoi 变形场
     var letterWeights: [String: CGFloat] = [:]
 
@@ -2238,7 +2813,11 @@ private final class NBKeyGridRouterView: UIView {
     }
 
     func cancelAllTouches() {
-        for (_, session) in sessions {
+        // 结束语音或触控板的回调可能同步切页。先摘下旧会话，禁止重复结算。
+        touchGeneration &+= 1
+        let previous = sessions
+        sessions.removeAll()
+        for (_, session) in previous {
             session.spaceVoiceWorkItem?.cancel()
             session.currentKey.isKeyPressed = false
             if session.isTrackpadActive {
@@ -2249,38 +2828,25 @@ private final class NBKeyGridRouterView: UIView {
             }
             onKeyCancel?(session.currentKey)
         }
-        sessions.removeAll()
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        // 向下/左右/向上扩展承接边界，消除所有边缘与行间漏点
-        bounds.insetBy(dx: -16, dy: -16).contains(point)
+        // 仍接住全宽布局两侧 6pt 及底部 8pt 的留白。
+        bounds.insetBy(dx: -6, dy: -8).contains(point)
     }
 
-    /// 全域零死区 + 双语概率 Voronoi 命中引擎：
-    /// 1) 只要存在可见按键，永不返回 nil（杜绝点在缝隙/缩进空白处无响应）；
-    /// 2) 明确点在功能键内部时直接锁定功能键，防止删除/空格/回车被旁边高频字母吸走；
-    /// 3) 在字母区及任意四键交界（如 G/H/V/B 中间），用各向异性空间距离 + 语言概率偏置联合决策。
-    private func hitKey(at rawPoint: CGPoint, preferLettersOnly: Bool = false) -> NBTypingKeyButton? {
-        // 人眼俯视按屏存在约 2.5pt 向下视觉偏差，向上微调补偿
-        let point = CGPoint(x: rawPoint.x, y: rawPoint.y - 2.5)
-        let visibleKeys = keys.filter { !$0.isHidden && $0.alpha > 0.01 }
-        guard !visibleKeys.isEmpty else { return nil }
+    private func accepts(_ point: CGPoint, for key: NBTypingKeyButton) -> Bool {
+        frame(of: key).insetBy(dx: -6, dy: -8).contains(point)
+    }
 
-        let candidates = preferLettersOnly
-            ? visibleKeys.filter { $0.keyKind == .letter || $0.keyKind == .symbol }
-            : visibleKeys
-        let pool = candidates.isEmpty ? visibleKeys : candidates
-
-        // 若手指明确落在功能键（空格/删除/回车/123/中英）实体矩形内，直接命中不参与字母概率抢夺
-        if !preferLettersOnly {
-            for btn in pool where btn.keyKind != .letter && btn.keyKind != .symbol {
-                let rect = frame(of: btn)
-                if rect.contains(rawPoint) || rect.contains(point) {
-                    return btn
-                }
-            }
+    /// 键帽内按实际落点选择。只有键帽外的间隙才使用邻键距离和语言概率。
+    private func hitKey(at point: CGPoint, preferLettersOnly: Bool = false) -> NBTypingKeyButton? {
+        guard self.point(inside: point, with: nil) else { return nil }
+        let pool = keys.filter { key in
+            !key.isHidden && key.alpha > 0.01 && !frame(of: key).isEmpty
+                && (!preferLettersOnly || key.keyKind == .letter || key.keyKind == .symbol)
         }
+        if let direct = pool.first(where: { frame(of: $0).contains(point) }) { return direct }
 
         var best: NBTypingKeyButton?
         var bestScore = CGFloat.greatestFiniteMagnitude
@@ -2288,6 +2854,8 @@ private final class NBKeyGridRouterView: UIView {
 
         for btn in pool {
             let rect = frame(of: btn)
+            // 保留全键第二行的内缩留白，功能键和退格只在自身附近响应。
+            if (btn.isActionKey || btn.keyKind == .delete) && !accepts(point, for: btn) { continue }
             // 边缘距离（在键内为 0）与归一化中心距离组合，形成平滑无断层的 Voronoi 场
             let clampedX = max(rect.minX, min(point.x, rect.maxX))
             let clampedY = max(rect.minY, min(point.y, rect.maxY))
@@ -2298,12 +2866,8 @@ private final class NBKeyGridRouterView: UIView {
 
             if hasProbModel, btn.keyKind == .letter, let letter = btn.keyLetter {
                 let w = letterWeights[letter] ?? 0.35
-                // 仅在落点处于近邻竞争带（边缘外 26pt 内）才施加概率偏置，
-                // 高频合法字母获得最多 -9.5pt 虚拟距离优势，不可能字母（如中文首字 v）施加 +9pt 惩罚
-                if edgeDist <= 26 {
-                    let probBias = (w - 0.5) * 19.0
-                    score -= probBias
-                }
+                // 仅在相邻键的缝隙中作小幅修正。
+                if edgeDist <= 8 { score -= (w - 0.5) * 4 }
             }
 
             if score < bestScore {
@@ -2315,13 +2879,24 @@ private final class NBKeyGridRouterView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if cachedFrames.count != keys.count { rebuildFrameCache() }
-        for touch in touches {
+        // 栈内的按键可能在父视图 layoutSubviews 之后才完成布局（旋转、单手模式）。
+        rebuildFrameCache()
+        let generation = touchGeneration
+        for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
+            guard generation == touchGeneration else { return }
             let pt = touch.location(in: self)
-            guard let key = hitKey(at: pt) else { continue }
-
             // 全链路双指快打 Rollover：无论新按的是字母、空格、退格还是回车，
             // 只要前一根手指还按在字母/符号键上未抬起，立刻先结算前一键，杜绝吞最后一个字母！
+            guard point(inside: pt, with: event) else { continue }
+            // 另一指开始敲键时，不让悬着的切换、回车和退格在其后生效。
+            let interrupted = sessions.filter {
+                $0.value.initialKey.keyKind == .delete || $0.value.initialKey.keyKind == .command
+            }
+            for (id, held) in interrupted {
+                sessions.removeValue(forKey: id)
+                held.currentKey.isKeyPressed = false
+                onKeyCancel?(held.currentKey)
+            }
             let pendingIDs = sessions.compactMap { (id, s) -> ObjectIdentifier? in
                 guard !s.isTrackpadActive, !s.isSpaceVoiceActive,
                       (s.currentKey.keyKind == .letter || s.currentKey.keyKind == .symbol) else { return nil }
@@ -2334,12 +2909,16 @@ private final class NBKeyGridRouterView: UIView {
                 }
             }
 
+            // 双指快打结算前一键时，宿主可能同步切换了键面。
+            guard generation == touchGeneration else { return }
+            guard let key = hitKey(at: pt) else { continue }
             key.isKeyPressed = true
             let touchID = ObjectIdentifier(touch)
             var session = TouchSession(
                 initialKey: key,
                 currentKey: key,
                 startPoint: pt,
+                beganComposing: isComposingChinese?() == true,
                 trackpadLastX: pt.x
             )
 
@@ -2362,12 +2941,22 @@ private final class NBKeyGridRouterView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let generation = touchGeneration
         for touch in touches {
             let id = ObjectIdentifier(touch)
             guard var session = sessions[id] else { continue }
             let pt = touch.location(in: self)
             let dx = pt.x - session.startPoint.x
             let dy = pt.y - session.startPoint.y
+
+            if session.initialKey.isActionKey {
+                if !accepts(pt, for: session.initialKey) {
+                    sessions.removeValue(forKey: id)
+                    session.initialKey.isKeyPressed = false
+                    onKeyCancel?(session.initialKey)
+                }
+                continue
+            }
 
             // 0. 已进入长按空格语音态：上滑超过 46pt 切取消态，滑回恢复
             if session.isSpaceVoiceActive {
@@ -2393,6 +2982,7 @@ private final class NBKeyGridRouterView: UIView {
                     session.isTrackpadActive = true
                     session.trackpadLastX = pt.x
                     onSpaceTrackpadBegan?()
+                    guard generation == touchGeneration else { return }
                 }
                 if session.isTrackpadActive {
                     let stepWidth: CGFloat = 11
@@ -2401,6 +2991,7 @@ private final class NBKeyGridRouterView: UIView {
                     if steps != 0 {
                         session.trackpadLastX += CGFloat(steps) * stepWidth
                         onSpaceTrackpadStep?(steps)
+                        guard generation == touchGeneration else { return }
                     }
                     sessions[id] = session
                     continue
@@ -2413,14 +3004,30 @@ private final class NBKeyGridRouterView: UIView {
                     session.didTriggerDeleteSwipe = true
                     session.currentKey.isKeyPressed = false
                     onDeleteSwipeLeft?()
+                    guard generation == touchGeneration else { return }
                 }
                 sessions[id] = session
                 continue
             }
 
-            // 3. 26 键 / T9 上滑直出数字或符号（提高至 28pt + 1.35x 纵向比，防止快打扫过误触）
+            // 3. 组字时上移仍输入原键，不能选中首词后再插入数字，也不能串到上一排。
+            // 空码保留上滑直出。横向滑键和斜向改选仍按实际落点处理。
+            let upward = dy < -10 && abs(dy) > abs(dx) * 1.35
+            let protectInput = session.initialKey.keyKind == .letter
+                && (session.beganComposing || isComposingChinese?() == true)
+            if protectInput && upward {
+                if session.currentKey !== session.initialKey || session.isSwipeUpActive {
+                    session.currentKey.isKeyPressed = false
+                    session.currentKey = session.initialKey
+                    session.currentKey.isKeyPressed = true
+                    session.isSwipeUpActive = false
+                    onKeyHighlightChanged?(session.currentKey, false)
+                }
+                sessions[id] = session
+                continue
+            }
             if swipeUpEnabled, session.initialKey.swipeUpText != nil {
-                let wantSwipeUp = dy < -28 && abs(dy) > abs(dx) * 1.35
+                let wantSwipeUp = upward && dy < -28
                 if wantSwipeUp != session.isSwipeUpActive {
                     session.isSwipeUpActive = wantSwipeUp
                     // 上滑锁定在初始键上，避免误滑到上一行字母
@@ -2440,7 +3047,9 @@ private final class NBKeyGridRouterView: UIView {
             // 4. 滑键改选：加 10pt 移动死区，屏蔽大拇指肉垫形变与抬手微晃导致的串键
             if session.initialKey.keyKind == .letter || session.initialKey.keyKind == .symbol {
                 let movedDist = hypot(dx, dy)
-                if movedDist >= 10, let hovered = hitKey(at: pt, preferLettersOnly: true), hovered !== session.currentKey {
+                let stayedOnKey = frame(of: session.currentKey).insetBy(dx: -4, dy: -5).contains(pt)
+                if movedDist >= 10, !stayedOnKey,
+                   let hovered = hitKey(at: pt, preferLettersOnly: true), hovered !== session.currentKey {
                     session.currentKey.isKeyPressed = false
                     session.currentKey = hovered
                     session.currentKey.isKeyPressed = true
@@ -2472,7 +3081,11 @@ private final class NBKeyGridRouterView: UIView {
             }
 
             let pt = touch.location(in: self)
-            // 极度宽容抬手提交：只要没有明确向上滑出键盘超过 80pt（主动取消意图），一律提交当前高亮键
+            // 抬手可能没有最后一次移动回调，动作键仍需核实落点。
+            if session.initialKey.isActionKey && !accepts(pt, for: session.initialKey) {
+                onKeyCancel?(session.initialKey)
+                continue
+            }
             let draggedFarAway = pt.y < -80
             if session.isSwipeUpActive || !draggedFarAway {
                 onKeyCommit?(session.currentKey, session.isSwipeUpActive)
@@ -2499,6 +3112,131 @@ private final class NBKeyGridRouterView: UIView {
     }
 }
 
+/// 把拼音、已确认的前缀和锁定的读音放在同一可横滑行里。所有位置按 UTF-16 计算。
+private final class NBPreeditView: UIScrollView {
+    private let label = UILabel()
+    private let caret = UIView()
+    private let fade = CAGradientLayer()
+    private let font = UIFont.monospacedDigitSystemFont(ofSize: 14.5, weight: .medium)
+    private var line: CTLine?
+    private var emphasis: [UIView] = []
+    private var locks: [NSRange] = []
+    private var cursor: Int?
+    private var prefix = ""
+    private var contentWidth: CGFloat = 0
+    private var revealX: CGFloat?
+    var onPosition: ((Int) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        showsHorizontalScrollIndicator = false
+        alwaysBounceHorizontal = false
+        clipsToBounds = true
+        label.font = font
+        label.textAlignment = .left
+        addSubview(label)
+        caret.backgroundColor = .systemBlue
+        caret.layer.cornerRadius = 0.8
+        caret.isHidden = true
+        addSubview(caret)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(position(_:))))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: contentWidth, height: 20) }
+
+    @discardableResult
+    func display(_ state: NBInputEngineState) -> Bool {
+        let changed = state.composingText != label.text || locks != state.lockedSyllableRanges
+            || prefix != state.confirmedPrefix
+        guard changed || state.caretOffset != cursor else { return false }
+        locks = state.lockedSyllableRanges
+        cursor = state.caretOffset
+        prefix = state.confirmedPrefix
+        let attr = NSMutableAttributedString(string: state.composingText,
+            attributes: [.font: font, .foregroundColor: DefaultKeys.mutedInk])
+        if !prefix.isEmpty, state.composingText.hasPrefix(prefix) {
+            attr.addAttribute(.foregroundColor, value: DefaultKeys.ink,
+                              range: NSRange(location: 0, length: prefix.utf16.count))
+        }
+        if let tail = state.composingText.range(of: "  ·  ") {
+            attr.addAttribute(.foregroundColor, value: DefaultKeys.mutedInk.withAlphaComponent(0.72),
+                              range: NSRange(tail.lowerBound..., in: state.composingText))
+        }
+        for range in locks where NSMaxRange(range) <= attr.length {
+            attr.addAttribute(.foregroundColor, value: DefaultKeys.ink, range: range)
+            let end = NSMaxRange(range)
+            if end < attr.length {
+                attr.addAttribute(.kern, value: 7, range: NSRange(location: end, length: 1))
+            }
+        }
+        label.attributedText = attr
+        isHidden = attr.length == 0
+        let line = CTLineCreateWithAttributedString(attr)
+        self.line = line
+        func x(_ index: Int) -> CGFloat {
+            3 + CTLineGetOffsetForStringIndex(line, min(max(0, index), attr.length), nil)
+        }
+        contentWidth = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))) + 8
+        invalidateIntrinsicContentSize()
+        while emphasis.count < locks.count {
+            let segment = UIView()
+            segment.backgroundColor = DefaultKeys.selectionFace
+            segment.layer.cornerRadius = 5
+            segment.layer.cornerCurve = .continuous
+            insertSubview(segment, belowSubview: label)
+            emphasis.append(segment)
+        }
+        for (i, segment) in emphasis.enumerated() {
+            segment.isHidden = i >= locks.count
+            if !segment.isHidden {
+                let range = locks[i]
+                segment.frame = CGRect(x: x(range.location) - 2, y: 0,
+                                       width: x(NSMaxRange(range)) - x(range.location) + 4, height: 20)
+            }
+        }
+        caret.isHidden = cursor == nil
+        if let cursor {
+            let mark = x(cursor) + (cursor == attr.length ? 1 : -0.75)
+            caret.frame = CGRect(x: mark, y: 2, width: 1.6, height: 16)
+            revealX = mark
+        } else {
+            let active = locks.last.map(NSMaxRange) ?? prefix.utf16.count
+            revealX = x(active) + 30
+        }
+        setNeedsLayout()
+        return changed
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.frame = CGRect(x: 3, y: 0, width: max(0, contentWidth - 4), height: bounds.height)
+        let size = CGSize(width: contentWidth, height: bounds.height)
+        if size != contentSize { contentSize = size }
+        defer { applyEdgeFade(fade) }
+        guard bounds.width > 0, let x = revealX else { return }
+        revealX = nil
+        let margin = min(22, bounds.width / 4)
+        let offset = min(x - margin, max(bounds.minX, x - bounds.width + margin))
+        scroll(to: offset)
+    }
+
+    func panBy(_ steps: Int) { scroll(to: bounds.minX + CGFloat(steps) * 14) }
+
+    private func scroll(to requested: CGFloat) {
+        let x = max(0, min(contentWidth - bounds.width, requested))
+        if x != bounds.minX { setContentOffset(CGPoint(x: x, y: 0), animated: false) }
+    }
+
+    @objc private func position(_ tap: UITapGestureRecognizer) {
+        guard let line, let text = label.text, !text.isEmpty else { return }
+        let point = tap.location(in: label)
+        let index = CTLineGetStringIndexForPosition(line, CGPoint(x: max(0, point.x), y: 0))
+        onPosition?(index == kCFNotFound ? text.utf16.count : index)
+    }
+}
+
 // MARK: - 单个打字键帽与按压气泡
 
 private final class NBTypingKeyButton: UIButton {
@@ -2514,10 +3252,12 @@ private final class NBTypingKeyButton: UIButton {
         case space
         case delete
         case action
+        case command
     }
 
     let keyRole: Role
     let keyKind: Kind
+    var isActionKey: Bool { keyKind == .action || keyKind == .command }
     var keyLetter: String?
     var isPrimaryProminent: Bool = false
     var showsPopup: Bool = false
@@ -2539,11 +3279,12 @@ private final class NBTypingKeyButton: UIButton {
         }
     }
 
-    private let t9DigitLabel = UILabel()
-    private let t9LettersLabel = UILabel()
-    private let swipeHintLabel = UILabel()
-    private let spaceTitleLabel = UILabel()
-    private let spaceMicView = UIImageView()
+    // 键面复用时只保留该键真正使用的子视图。
+    private lazy var t9DigitLabel = UILabel()
+    private lazy var t9LettersLabel = UILabel()
+    private lazy var swipeHintLabel = UILabel()
+    private lazy var spaceTitleLabel = UILabel()
+    private lazy var spaceMicView = UIImageView()
     private var isT9Style = false
     private var isSpaceVoiceStyled = false
 
@@ -2552,17 +3293,23 @@ private final class NBTypingKeyButton: UIButton {
         self.keyKind = kind
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerRadius = 8.5
+        titleLabel?.adjustsFontSizeToFitWidth = true
+        titleLabel?.minimumScaleFactor = 0.65
+        layer.cornerRadius = 9
         layer.cornerCurve = .continuous
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOffset = CGSize(width: 0, height: 1)
-        layer.shadowRadius = 0
+        layer.shadowRadius = 1
         layer.borderWidth = 0
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// 空格键极简语音标识：居中「空格」+ 右侧轻淡麦克风小图标，一眼可知长按可语音
+    func updateSpaceTitle(_ text: String) {
+        spaceTitleLabel.text = text
+        accessibilityLabel = text
+    }
+
     func configureSpaceWithVoiceBadge(title: String) {
         isSpaceVoiceStyled = true
         spaceTitleLabel.text = title
@@ -2590,32 +3337,45 @@ private final class NBTypingKeyButton: UIButton {
     }
 
     func configureSwipeHint(_ hint: String?) {
-        swipeUpText = hint
+        swipeHintLabel.isHidden = hint == nil
         guard let hint else { return }
         swipeHintLabel.text = hint
+        guard swipeHintLabel.superview == nil else { return }
         swipeHintLabel.font = .systemFont(ofSize: 9.5, weight: .medium)
         swipeHintLabel.textAlignment = .right
         swipeHintLabel.isUserInteractionEnabled = false
         swipeHintLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(swipeHintLabel)
         NSLayoutConstraint.activate([
-            swipeHintLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            swipeHintLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3.5),
+            swipeHintLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            swipeHintLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
         ])
+    }
+
+    func updateT9Separator(composing: Bool) {
+        let title = composing ? "分词" : "，。？！"
+        t9LettersLabel.text = title
+        t9LettersLabel.font = .systemFont(ofSize: composing ? 14.5 : 13.5, weight: .medium)
+        accessibilityLabel = composing ? "分词" : "逗号，点按后可换标点"
     }
 
     func configureT9(digit: String, letters: String) {
         isT9Style = true
+        accessibilityLabel = digit + " " + letters
         t9DigitLabel.text = digit
-        t9DigitLabel.font = .systemFont(ofSize: 10, weight: .medium)
+        t9DigitLabel.font = .systemFont(ofSize: 11, weight: .medium)
         t9DigitLabel.textAlignment = .center
         t9DigitLabel.translatesAutoresizingMaskIntoConstraints = false
 
         t9LettersLabel.text = letters
-        t9LettersLabel.font = .systemFont(ofSize: digit == "1" ? 14.5 : 17.5, weight: .medium)
+        t9LettersLabel.font = .systemFont(ofSize: digit == "1" ? 13.5 : 17, weight: .medium)
         t9LettersLabel.textAlignment = .center
+        t9LettersLabel.adjustsFontSizeToFitWidth = true
+        t9LettersLabel.minimumScaleFactor = 0.72
+        t9LettersLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         t9LettersLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        // 数字与字母整体居中。矮键横向排，避免上下两行贴边。
         let stack = UIStackView(arrangedSubviews: [t9DigitLabel, t9LettersLabel])
         stack.axis = .vertical
         stack.alignment = .center
@@ -2623,26 +3383,57 @@ private final class NBTypingKeyButton: UIButton {
         stack.isUserInteractionEnabled = false
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        t9Labels = stack
         NSLayoutConstraint.activate([
+            stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -5),
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
+    private var t9Labels: UIStackView?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let titleLabel, currentTitle != nil {
+            if keyLetter != nil {
+                let size: CGFloat = bounds.width < 25 || bounds.height < 36 ? 20 : 23
+                if titleLabel.font.pointSize != size { titleLabel.font = .systemFont(ofSize: size) }
+            }
+            let hint = keyLetter != nil && !swipeHintLabel.isHidden && bounds.height >= 38
+            if keyRole == .letter {
+                let radius = min(9, bounds.width * 0.27)
+                if layer.cornerRadius != radius { layer.cornerRadius = radius }
+            }
+            // 切换「，/分词」「。/重输」时从键帽中心重新定位，避免沿用上一帧的标点偏移。
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            titleLabel.center = hint ? CGPoint(x: center.x, y: center.y + 1.5)
+                                     : center.applying(DefaultKeys.punctuationOffset(currentTitle))
+        }
+        if let t9Labels {
+            let horizontal = bounds.height < 38 && bounds.width >= 74
+            let axis: NSLayoutConstraint.Axis = horizontal ? .horizontal : .vertical
+            if t9Labels.axis != axis {
+                t9Labels.axis = axis
+                t9Labels.spacing = horizontal ? 6 : 0
+            }
+        }
+    }
+
     func applyPalette(_ pal: NBTypingKeyboardView.Palette) {
         layer.borderColor = pal.border.cgColor
         layer.shadowOpacity = pal.shadowOpacity
-        swipeHintLabel.textColor = pal.mutedInk.withAlphaComponent(0.62)
+        if keyLetter != nil { swipeHintLabel.textColor = pal.ink.withAlphaComponent(0.44) }
 
         switch keyRole {
         case .letter:
             normalFaceColor = pal.keyFace
-            pressedFaceColor = pal.functionFace
+            pressedFaceColor = DefaultKeys.pressedFace
             setTitleColor(pal.ink, for: .normal)
             tintColor = pal.ink
         case .function:
             normalFaceColor = pal.functionFace
-            pressedFaceColor = pal.keyFace
+            pressedFaceColor = DefaultKeys.pressedFace
             setTitleColor(pal.ink, for: .normal)
             tintColor = pal.ink
         case .primary:
@@ -2653,7 +3444,7 @@ private final class NBTypingKeyButton: UIButton {
                 tintColor = pal.primaryInk
             } else {
                 normalFaceColor = pal.functionFace
-                pressedFaceColor = pal.keyFace
+                pressedFaceColor = DefaultKeys.pressedFace
                 setTitleColor(pal.ink, for: .normal)
                 tintColor = pal.ink
             }
@@ -2700,17 +3491,15 @@ private final class NBKeyPopupView: UIView {
         label.text = text
         label.font = .systemFont(ofSize: text.count > 1 ? 22 : 28, weight: isAccent ? .semibold : .medium)
         label.textColor = isAccent ? palette.primaryInk : palette.ink
-        backgroundColor = isAccent ? palette.primaryFace : palette.keyFace
+        backgroundColor = isAccent ? palette.primaryFace : DefaultKeys.popupFace
         layer.borderColor = palette.border.cgColor
     }
 }
 
-/// 应急键盘顶栏图标按钮：宽大触控热区 + 宽松抬手判定，视觉底色收敛在居中 38×34pt 圆角胶囊内
+/// 应急键盘顶栏图标按钮：宽大触控热区 + 宽松抬手判定，视觉底色收敛在居中 44×34pt 圆角胶囊内
 private final class NBToolbarIconButton: UIButton {
     private let pillLayer = CALayer()
     var onForgivingTap: (() -> Void)?
-    /// 设为 true 时在手指按下瞬间（touchesBegan）即刻触发，高频连点 0 漏触
-    var triggersOnTouchDown: Bool = false
     private var tapSuppressed = false
 
     var pillColor: UIColor = .clear {
@@ -2738,7 +3527,7 @@ private final class NBToolbarIconButton: UIButton {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let w: CGFloat = min(bounds.width, 38)
+        let w: CGFloat = min(bounds.width, (currentTitle?.count ?? 0) > 2 ? 72 : 44)
         let h: CGFloat = min(bounds.height, 34)
         pillLayer.frame = CGRect(
             x: (bounds.width - w) * 0.5,
@@ -2755,11 +3544,8 @@ private final class NBToolbarIconButton: UIButton {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         tapSuppressed = false
-        if let tap = onForgivingTap {
+        if onForgivingTap != nil {
             isHighlighted = true
-            if triggersOnTouchDown {
-                tap()
-            }
             return
         }
         super.touchesBegan(touches, with: event)
@@ -2768,12 +3554,11 @@ private final class NBToolbarIconButton: UIButton {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let tap = onForgivingTap {
             isHighlighted = false
-            if triggersOnTouchDown { return }
             guard !tapSuppressed else {
                 tapSuppressed = false
                 return
             }
-            if let pt = touches.first?.location(in: self), bounds.insetBy(dx: -24, dy: -24).contains(pt) {
+            if let pt = touches.first?.location(in: self), bounds.insetBy(dx: -6, dy: -6).contains(pt) {
                 tap()
             }
             return

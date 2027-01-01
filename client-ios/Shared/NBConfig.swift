@@ -161,9 +161,9 @@ enum NBTypingHeightPreset: String, CaseIterable, Codable {
 
     var portraitHeight: CGFloat {
         switch self {
-        case .compact: return 256
-        case .standard: return 274
-        case .comfortable: return 296
+        case .compact: return 270
+        case .standard: return 288
+        case .comfortable: return 304
         }
     }
 
@@ -409,6 +409,8 @@ struct NBConfig: Codable, Equatable {
     var typingKeyPopup: Bool? = nil
     /// 26 键上滑直出数字与常用标点
     var typingSwipeUpSymbols: Bool? = nil
+    /// 只控制全键盘角标，上滑动作仍由 typingSwipeUpSymbols 决定。
+    var typingShowSwipeHints: Bool? = nil
     /// 空格键左右滑动移动光标
     var typingSpaceTrackpad: Bool? = nil
     /// 双击空格输入句号
@@ -470,6 +472,10 @@ struct NBConfig: Codable, Equatable {
     var activeTypingSwipeUpSymbols: Bool {
         get { typingSwipeUpSymbols ?? true }
         set { typingSwipeUpSymbols = newValue }
+    }
+    var activeTypingShowSwipeHints: Bool {
+        get { typingShowSwipeHints ?? true }
+        set { typingShowSwipeHints = newValue }
     }
 
     var activeTypingSpaceTrackpad: Bool {

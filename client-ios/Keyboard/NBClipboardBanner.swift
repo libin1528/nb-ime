@@ -59,7 +59,6 @@ final class NBClipboardBannerView: UIView {
             UIImage(systemName: "doc.on.clipboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)),
             for: .normal
         )
-        contentButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 2)
         contentButton.accessibilityLabel = "粘贴剪贴板"
         contentButton.addTarget(self, action: #selector(handlePasteTap), for: .touchUpInside)
 
@@ -68,7 +67,6 @@ final class NBClipboardBannerView: UIView {
             UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)),
             for: .normal
         )
-        closeButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 5, bottom: 5, right: 8)
         closeButton.accessibilityLabel = "忽略剪贴板"
         closeButton.addTarget(self, action: #selector(handleDismissTap), for: .touchUpInside)
 
@@ -79,7 +77,12 @@ final class NBClipboardBannerView: UIView {
         swipeDown.direction = .down
         addGestureRecognizer(swipeDown)
 
+        // 窄屏优先保留两个独立点击区，允许胶囊向右让出布局切换键的位置。
+        let pasteWidth = contentButton.widthAnchor.constraint(equalToConstant: 40)
+        pasteWidth.priority = .init(998)
         NSLayoutConstraint.activate([
+            pasteWidth,
+            contentButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
             contentButton.topAnchor.constraint(equalTo: topAnchor),
             contentButton.bottomAnchor.constraint(equalTo: bottomAnchor),
             contentButton.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -88,7 +91,7 @@ final class NBClipboardBannerView: UIView {
             closeButton.bottomAnchor.constraint(equalTo: bottomAnchor),
             closeButton.leadingAnchor.constraint(equalTo: contentButton.trailingAnchor),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor),
-            closeButton.widthAnchor.constraint(equalToConstant: 26),
+            closeButton.widthAnchor.constraint(equalToConstant: 32),
         ])
 
         applyAppearance()
@@ -223,18 +226,9 @@ final class NBClipboardBannerView: UIView {
             layer.borderWidth = 0.5
             layer.borderColor = ink.resolvedColor(with: traitCollection).withAlphaComponent(0.20).cgColor
         case .default:
-            // 默认皮肤下极度克制弱化，颜色与顶栏其他图标完全一致，像一枚轻透水印静静浮现
-            backgroundColor = Self.dynamicColor(
-                light: UIColor(white: 0.0, alpha: 0.04),
-                dark: UIColor(white: 1.0, alpha: 0.075)
-            )
-            let muted = Self.dynamicColor(
-                light: UIColor(white: 0.38, alpha: 1),
-                dark: UIColor(white: 0.66, alpha: 1)
-            )
-            contentButton.tintColor = muted
-            contentButton.setTitleColor(muted, for: .normal)
-            closeButton.tintColor = muted.withAlphaComponent(0.55)
+            backgroundColor = DefaultKeys.chipFace
+            contentButton.tintColor = DefaultKeys.mutedInk
+            closeButton.tintColor = DefaultKeys.mutedInk.withAlphaComponent(0.75)
             layer.borderWidth = 0
             layer.borderColor = UIColor.clear.cgColor
         }

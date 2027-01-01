@@ -55,12 +55,12 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
     private struct Destination: Equatable {
-        let document: UUID
+        let document: UUID?
         let before: String?
         let after: String?
         let selected: String?
         init(_ proxy: UITextDocumentProxy) {
-            document = proxy.documentIdentifier
+            document = NBKeyboardDocumentID(proxy)
             before = proxy.documentContextBeforeInput
             after = proxy.documentContextAfterInput
             selected = proxy.selectedText
@@ -92,6 +92,11 @@ final class KeyboardViewController: UIInputViewController {
     private let voiceTopBar = NBPassthroughStackView()
     private let voiceStageView = UIView()
     private let voiceBottomBar = UIStackView()
+    private var voiceHeaderHeight: NSLayoutConstraint!
+    private var voiceBottomHeight: NSLayoutConstraint!
+    private var voiceBottomInset: NSLayoutConstraint!
+    private var promptCenterY: NSLayoutConstraint!
+    private var transcriptCenterY: NSLayoutConstraint!
     private let modeChipButton = NBModeChipButton()
     private let previewLabel = UILabel()
     private let stageTranscript = UILabel()
@@ -119,19 +124,22 @@ final class KeyboardViewController: UIInputViewController {
     private let typingKeyboardView = NBTypingKeyboardView()
     private var isTypingMode = false
     private var keyboardVisible = false
+    private var hostInBackground = false
     private var temporaryTypingMode = false
     private var hostInput: HostInput?
+    private var pendingDraft: (anchor: Int, layout: NBTypingLayout, expires: Date, restore: () -> Void)?
+    private var draftExpiry: DispatchWorkItem?
 
     /// 只记录输入框的身份与特征，不缓存输入内容。
     private struct HostInput: Equatable {
-        let document: UUID
+        let document: UUID?
         let numberPad: Bool
         let sensitive: Bool
         let english: Bool
         let allowsCapitalization: Bool
 
         @MainActor init(_ proxy: UITextDocumentProxy) {
-            document = proxy.documentIdentifier
+            document = NBKeyboardDocumentID(proxy)
             let type = proxy.keyboardType ?? .default
             let content: UITextContentType? = proxy.textContentType ?? nil
             switch type {
@@ -187,11 +195,19 @@ final class KeyboardViewController: UIInputViewController {
         }
         setupBridge()
         setupASR()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(hostWillResignActive),
+                           name: .NSExtensionHostWillResignActive, object: nil)
+        center.addObserver(self, selector: #selector(hostDidEnterBackground),
+                           name: .NSExtensionHostDidEnterBackground, object: nil)
+        center.addObserver(self, selector: #selector(hostDidBecomeActive),
+                           name: .NSExtensionHostDidBecomeActive, object: nil)
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         keyboardVisible = true
+        hostInBackground = false
         bridge.setHostVisible(true)
         config = NBConfig.load()
         NBPersonalLexiconIndex.shared.reloadIfNeededAsync()
@@ -221,12 +237,10 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if !hostInBackground, pendingDraft == nil { captureDraftIfNeeded() }
         keyboardVisible = false
         hostInput = nil
-        clearAllGeneration &+= 1
-        clearAllNextTick = nil
-        clearAllFallbackWorkItem?.cancel()
-        clearAllFallbackWorkItem = nil
+        cancelClearAll()
         stopDeleteRepeat()
         armingWorkItem?.cancel()
         armingWorkItem = nil
@@ -256,10 +270,69 @@ final class KeyboardViewController: UIInputViewController {
         haloView.stopAnimating()
         invitePromptView.suspendPet()
         typingKeyboardView.resetComposition()
+        NBRimeInputEngine.releaseMemoryIfIdle()
+    }
+
+    // 只在内存中短暂保留组字。离开前、回来后都需核对同一普通输入框和光标上下文。
+    private func discardDraft() {
+        draftExpiry?.cancel()
+        draftExpiry = nil
+        pendingDraft = nil
+    }
+
+    private func captureDraftIfNeeded() {
+        guard isTypingMode, typingKeyboardView.hasPendingChinese else { return }
+        guard hostInput?.sensitive == false, hostInput?.numberPad == false,
+              let anchor = typingKeyboardInsertionAnchor(typingKeyboardView, after: ""),
+              let restore = typingKeyboardView.makeDraftRestore() else { return }
+        discardDraft()
+        pendingDraft = (anchor, typingKeyboardView.layout, Date().addingTimeInterval(120), restore)
+        let expiry = DispatchWorkItem { [weak self] in self?.discardDraft() }
+        draftExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: expiry)
+    }
+
+    private func restoreDraftIfPossible(for input: HostInput) {
+        guard let draft = pendingDraft else { return }
+        guard draft.expires > Date(), !input.sensitive, !input.numberPad,
+              isTypingMode, !typingKeyboardView.hasPendingChinese else {
+            discardDraft()
+            return
+        }
+        guard input.document != nil else { return }
+        discardDraft()
+        guard typingKeyboardInsertionAnchor(typingKeyboardView, after: "") == draft.anchor else { return }
+        if typingKeyboardView.layout != draft.layout { typingKeyboardView.setLayout(draft.layout) }
+        draft.restore()
+    }
+
+    // 短暂失焦时先取快照。若没有进入后台，继续用原会话。
+    @objc private func hostWillResignActive() {
+        guard keyboardVisible, !hostInBackground else { return }
+        if typingKeyboardView.hasPendingChinese { captureDraftIfNeeded() }
+        else { NBRimeInputEngine.releaseMemoryIfIdle() }
+    }
+
+    // 宿主进入后台时不一定会收起键盘。挂起前同步关库，旧的候选索引不能带入新会话。
+    @objc private func hostDidEnterBackground() {
+        guard keyboardVisible, !hostInBackground else { return }
+        if pendingDraft == nil { captureDraftIfNeeded() }
+        hostInBackground = true
+        stopDeleteRepeat()
+        cancelClearAll()
+        typingKeyboardView.resetComposition()
+        NBRimeInputEngine.releaseMemoryIfIdle()
+    }
+
+    @objc private func hostDidBecomeActive() {
+        hostInBackground = false
+        guard keyboardVisible else { return }
+        applyHostInputContextIfNeeded()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        guard !hostInBackground else { return }
         if let tick = clearAllNextTick {
             clearAllNextTick = nil
             clearAllFallbackWorkItem?.cancel()
@@ -268,6 +341,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         guard keyboardVisible else { return }
+        typingKeyboardView.checkQuickActionContext()
         let previousInput = hostInput
         applyHostInputContextIfNeeded()
         updateReturnButtonState()
@@ -277,8 +351,14 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        if keyboardVisible, isTypingMode { typingKeyboardView.checkQuickActionContext() }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        layoutVoiceBars()
         invitePromptView.updateStatusPosition()
     }
 
@@ -306,12 +386,23 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 只在进入输入框时选择面板，同一输入框内尊重用户之后的手动切换。
     private func applyHostInputContextIfNeeded() {
-        guard keyboardVisible else { return }
+        guard keyboardVisible, !hostInBackground else { return }
         let input = HostInput(textDocumentProxy)
         typingKeyboardView.setInputTraits(sensitive: input.sensitive, allowsCapitalization: input.allowsCapitalization)
-        guard input != hostInput else { return }
+        if input.sensitive || input.numberPad { discardDraft() }
         // 不因宿主焦点变化取消听写，回到空闲状态后再适配。
-        guard phase == .idle, !isMemoryProposalVisible else { return }
+        guard phase == .idle, !isMemoryProposalVisible else {
+            if input.sensitive, typingKeyboardView.hasPendingChinese { typingKeyboardView.resetComposition() }
+            return
+        }
+        defer { restoreDraftIfPossible(for: input) }
+        // 大写、邮箱等提示可以在同一输入框内瞬变，不能因此清空组字或覆盖用户手动选的键面。
+        if let previous = hostInput, previous.sensitive == input.sensitive,
+           previous.numberPad == input.numberPad,
+           (input.document == nil || previous.document == input.document || previous.document == nil) {
+            if input.document != nil { hostInput = input }
+            return
+        }
         hostInput = input
         let needsTyping = config.activeTypingAutoSwitchContext && (input.sensitive || input.numberPad)
         if needsTyping && !isTypingMode {
@@ -463,10 +554,11 @@ final class KeyboardViewController: UIInputViewController {
         stageTranscript.textColor = DefaultKeys.ink
         stageTranscript.isHidden = true
         voiceStage.addSubview(stageTranscript)
+        transcriptCenterY = stageTranscript.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor)
         NSLayoutConstraint.activate([
             stageTranscript.leadingAnchor.constraint(equalTo: voiceStage.leadingAnchor, constant: 18),
             stageTranscript.trailingAnchor.constraint(equalTo: voiceStage.trailingAnchor, constant: -18),
-            stageTranscript.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: -10),
+            transcriptCenterY,
         ])
 
         let touchControl = UIControl()
@@ -485,7 +577,7 @@ final class KeyboardViewController: UIInputViewController {
         let bottomBar = voiceBottomBar
         bottomBar.axis = .horizontal
         bottomBar.alignment = .fill
-        bottomBar.spacing = 8
+        bottomBar.spacing = 6
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
 
         // Leave space for punctuation on 320 pt layouts that also require the globe.
@@ -520,6 +612,7 @@ final class KeyboardViewController: UIInputViewController {
         punctStack.translatesAutoresizingMaskIntoConstraints = false
         punctContainer.translatesAutoresizingMaskIntoConstraints = false
         punctContainer.addSubview(punctStack)
+        for button in punctButtons { button.heightAnchor.constraint(equalTo: punctContainer.heightAnchor).isActive = true }
         NSLayoutConstraint.activate([
             punctStack.topAnchor.constraint(equalTo: punctContainer.topAnchor),
             punctStack.bottomAnchor.constraint(equalTo: punctContainer.bottomAnchor),
@@ -553,7 +646,7 @@ final class KeyboardViewController: UIInputViewController {
 
         // 最右下角黄金终结位：宽裕舒适的发送/换行主按钮
         returnButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        keyWidth(returnButton, preferred: 76, minimum: 56, priority: 997)
+        keyWidth(returnButton, preferred: NBKeyboardMetrics.returnWidth, minimum: 56, priority: 997)
         returnButton.addTarget(self, action: #selector(tapReturn), for: .touchUpInside)
 
         if needsInputModeSwitchKey {
@@ -597,6 +690,10 @@ final class KeyboardViewController: UIInputViewController {
         view.addSubview(voiceNoticeButton)
         noticeCenterX = voiceNoticeButton.centerXAnchor.constraint(equalTo: view.centerXAnchor)
         noticeCenterY = voiceNoticeButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor)
+        let metrics = NBKeyboardMetrics(height: view.bounds.height)
+        voiceHeaderHeight = topBar.heightAnchor.constraint(equalToConstant: metrics.headerHeight)
+        voiceBottomHeight = bottomBar.heightAnchor.constraint(equalToConstant: metrics.bottomKeyHeight)
+        voiceBottomInset = bottomBar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -metrics.bottomInset)
 
         NSLayoutConstraint.activate([
             mainVoiceStringRibbon.topAnchor.constraint(equalTo: topBar.topAnchor),
@@ -641,21 +738,22 @@ final class KeyboardViewController: UIInputViewController {
             haloView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             haloView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            topBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
-            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            topBar.heightAnchor.constraint(equalToConstant: 54),
+            topBar.topAnchor.constraint(equalTo: view.topAnchor),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 7),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -7),
+            voiceHeaderHeight,
 
             // 剪贴板胶囊直接锚定在屏幕绝对水平正中，与 26 键 / 九宫格 100% 像素对齐不跳动
             voiceClipboardBanner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             voiceClipboardBanner.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            voiceClipboardBanner.heightAnchor.constraint(equalToConstant: 30),
+            voiceClipboardBanner.heightAnchor.constraint(equalToConstant: NBKeyboardMetrics.clipboardHeight),
 
             voiceStage.topAnchor.constraint(equalTo: view.topAnchor),
             voiceStage.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             voiceStage.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
             invitePromptView.centerXAnchor.constraint(equalTo: voiceStage.centerXAnchor),
+            invitePromptView.widthAnchor.constraint(equalTo: voiceStage.widthAnchor, constant: -36),
 
             touchControl.topAnchor.constraint(equalTo: voiceStage.topAnchor),
             touchControl.bottomAnchor.constraint(equalTo: voiceStage.bottomAnchor),
@@ -663,18 +761,30 @@ final class KeyboardViewController: UIInputViewController {
             touchControl.trailingAnchor.constraint(equalTo: voiceStage.trailingAnchor),
 
             bottomBar.topAnchor.constraint(equalTo: voiceStage.bottomAnchor),
-            bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
-            bottomBar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
-            bottomBar.heightAnchor.constraint(equalToConstant: 46)
+            bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: NBKeyboardMetrics.sideInset),
+            bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -NBKeyboardMetrics.sideInset),
+            voiceBottomInset,
+            voiceBottomHeight,
         ])
 
-        let promptCenterY = invitePromptView.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor, constant: 16)
+        promptCenterY = invitePromptView.centerYAnchor.constraint(equalTo: voiceStage.centerYAnchor)
         promptCenterY.priority = .defaultHigh
         promptCenterY.isActive = true
         invitePromptView.centerYAnchor.constraint(lessThanOrEqualTo: voiceStage.bottomAnchor, constant: -18).isActive = true
 
         bridge.attach(to: view)
+    }
+
+    private func layoutVoiceBars() {
+        let metrics = NBKeyboardMetrics(height: view.bounds.height)
+        voiceHeaderHeight.constant = metrics.headerHeight
+        voiceBottomHeight.constant = metrics.bottomKeyHeight
+        voiceBottomInset.constant = -metrics.bottomInset
+        // 手势区保留整块画布，默认皮肤的图标和两行听写反馈在上下栏之间居中。
+        let center = metrics.headerHeight / 2
+        promptCenterY.constant = config.activeSkin == .default ? center : 16
+        transcriptCenterY.constant = config.activeSkin == .default ? center - 14 : -10
+        if !voiceNoticeButton.isHidden { noticeCenterY.constant = isMemoryProposalVisible ? 28 - center : 0 }
     }
 
     private func makePunctKey(_ punct: String) -> UIButton {
@@ -686,7 +796,6 @@ final class KeyboardViewController: UIInputViewController {
         preferred.priority = .defaultHigh
         preferred.isActive = true
         btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
-        btn.heightAnchor.constraint(equalToConstant: 46).isActive = true
         btn.addAction(UIAction { [weak self] _ in
             self?.textDocumentProxy.insertText(punct)
             self?.updateReturnButtonState()
@@ -720,8 +829,7 @@ final class KeyboardViewController: UIInputViewController {
             if skin == .jellyDragon || (skin == .azeroth && lower) {
                 button.titleLabel?.transform = CGAffineTransform(translationX: 4.3, y: lower ? -4 : 0)
             } else if skin == .default && lower {
-                let yShift: CGFloat = (button.currentTitle == "。") ? -2.6 : -1.4
-                button.titleLabel?.transform = CGAffineTransform(translationX: 3.2, y: yShift)
+                button.titleLabel?.transform = DefaultKeys.punctuationOffset(button.currentTitle)
             } else {
                 button.titleLabel?.transform = .identity
             }
@@ -740,6 +848,7 @@ final class KeyboardViewController: UIInputViewController {
         if iconSpace {
             for btn in punctButtons { btn.setTitleColor(DefaultKeys.ink, for: .normal) }
         }
+        layoutVoiceBars()
         applyPreviewColor()
         if phase != .idle { updateVoiceIndicators() }
         updateReturnButtonState()
@@ -779,6 +888,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func setTypingMode(_ typing: Bool, temporary: Bool = false) {
         guard isTypingMode != typing else { return }
+        discardDraft()
         isTypingMode = typing
         temporaryTypingMode = typing && temporary
         typingNoticeReset?.cancel()
@@ -803,6 +913,7 @@ final class KeyboardViewController: UIInputViewController {
             configureTypingLayout(for: input)
         } else {
             typingKeyboardView.resetComposition()
+            NBRimeInputEngine.releaseMemoryIfIdle()
             invitePromptView.resumePet()
             if phase == .idle {
                 invitePromptView.showIdleInvite()
@@ -903,17 +1014,23 @@ final class KeyboardViewController: UIInputViewController {
         return before + after
     }
 
+    private func cancelClearAll() {
+        clearAllGeneration &+= 1
+        clearAllNextTick = nil
+        clearAllFallbackWorkItem?.cancel()
+        clearAllFallbackWorkItem = nil
+    }
+
     /// 工业级全框清空并可选插入新正文（事件驱动 + 轻量批次 + 超时兜底）：
     /// - 每批轻量节流（<= 24 字），不堵死 SwiftUI TextEditor / 微信等重型宿主的 XPC 队列；
     /// - 依赖系统 textDidChange 回调立刻推进下一批，并用 65ms 超时定时器兜底；
     /// - 兼容长文本滑动窗口截断、多行换行符边界及光标位于文首/文中的情况。
     private func replaceAllInputText(with newText: String) {
-        clearAllGeneration &+= 1
-        clearAllNextTick = nil
-        clearAllFallbackWorkItem?.cancel()
-        clearAllFallbackWorkItem = nil
+        cancelClearAll()
+        guard keyboardVisible, !hostInBackground, let document = NBKeyboardDocumentID(textDocumentProxy) else { return }
         let generation = clearAllGeneration
         clearAllInputText(
+            document: document,
             generation: generation,
             remainingRounds: 180,
             consecutiveAfterStalls: 0,
@@ -921,7 +1038,8 @@ final class KeyboardViewController: UIInputViewController {
             stagnantRounds: 0,
             lastContextSnapshot: nil
         ) { [weak self] in
-            guard let self, self.clearAllGeneration == generation else { return }
+            guard let self, self.clearAllGeneration == generation,
+                  NBKeyboardDocumentID(self.textDocumentProxy) == document else { return }
             self.clearAllNextTick = nil
             self.clearAllFallbackWorkItem?.cancel()
             self.clearAllFallbackWorkItem = nil
@@ -948,6 +1066,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func clearAllInputText(
+        document: UUID,
         generation: Int,
         remainingRounds: Int,
         consecutiveAfterStalls: Int,
@@ -956,7 +1075,7 @@ final class KeyboardViewController: UIInputViewController {
         lastContextSnapshot: String?,
         completion: @escaping () -> Void
     ) {
-        guard clearAllGeneration == generation else { return }
+        guard clearAllGeneration == generation, NBKeyboardDocumentID(textDocumentProxy) == document else { return }
 
         // 0. 若存在选区，先单次删掉选区
         if let selected = textDocumentProxy.selectedText, !selected.isEmpty {
@@ -964,6 +1083,7 @@ final class KeyboardViewController: UIInputViewController {
             if remainingRounds > 0 {
                 scheduleNextClearStep(generation: generation, delay: 0.065) { [weak self] in
                     self?.clearAllInputText(
+                        document: document,
                         generation: generation,
                         remainingRounds: remainingRounds - 1,
                         consecutiveAfterStalls: 0,
@@ -988,6 +1108,7 @@ final class KeyboardViewController: UIInputViewController {
             if remainingRounds > 0 {
                 scheduleNextClearStep(generation: generation, delay: 0.065) { [weak self] in
                     self?.clearAllInputText(
+                        document: document,
                         generation: generation,
                         remainingRounds: remainingRounds - 1,
                         consecutiveAfterStalls: nextAfterStalls,
@@ -1036,6 +1157,7 @@ final class KeyboardViewController: UIInputViewController {
                     || !(self.textDocumentProxy.selectedText ?? "").isEmpty
                 if stillHasText {
                     self.clearAllInputText(
+                        document: document,
                         generation: generation,
                         remainingRounds: remainingRounds - 1,
                         consecutiveAfterStalls: consecutiveAfterStalls,
@@ -1224,10 +1346,11 @@ final class KeyboardViewController: UIInputViewController {
         if phase == .listening {
             if held < 0.18 {
                 cancelListening(silent: true)
-                let tip = isMemoryProposalVisible
-                    ? "按住 AI 说「记住」「不用」或调整规则"
-                    : "按住 AI 提问、改写或记住习惯"
-                aiToastBubble.show(message: tip, duration: 2.6)
+                if isMemoryProposalVisible {
+                    showProposalNotice("说记住或不用", isError: false)
+                } else {
+                    aiToastBubble.show(message: "按住 AI 提问、改写或记住习惯", duration: 2.6)
+                }
             } else {
                 finishListening()
             }
@@ -1621,12 +1744,12 @@ final class KeyboardViewController: UIInputViewController {
             // 发送 / 搜索 / 前往：输入框为空时明确禁用不可点；有内容时点亮高对比主按钮
             returnButton.isPrimaryProminent = true
             returnButton.isEnabled = hasContent
-            typingKeyboardView.updateReturnKey(title: title, prominent: hasContent)
+            typingKeyboardView.updateReturnKey(title: title, prominent: hasContent, icon: returnButton.currentImage)
         } else {
             // 普通换行 / 完成 / 下一项：使用克制常规键帽外观，与高对比「发送」形成一眼可辨的语义区分
             returnButton.isPrimaryProminent = (type == .done)
             returnButton.isEnabled = true
-            typingKeyboardView.updateReturnKey(title: title, prominent: type == .done)
+            typingKeyboardView.updateReturnKey(title: title, prominent: type == .done, icon: returnButton.currentImage)
         }
     }
 
@@ -1698,6 +1821,18 @@ final class KeyboardViewController: UIInputViewController {
         memoryProposalView.setVoiceStatus(nil)
     }
 
+    private func showProposalNotice(_ message: String, isError: Bool) {
+        clearProposalNotice()
+        memoryProposalView.setVoiceStatus(message, isError: isError)
+        let reset = DispatchWorkItem { [weak self] in
+            guard let self, self.phase == .idle, self.isMemoryProposalVisible else { return }
+            self.proposalNoticeReset = nil
+            self.memoryProposalView.setVoiceStatus(nil)
+        }
+        proposalNoticeReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: reset)
+    }
+
     private func finishWithoutSpeech(_ message: String) {
         deliveryID = nil
         transition(to: .idle)
@@ -1705,14 +1840,7 @@ final class KeyboardViewController: UIInputViewController {
         if isTypingMode {
             showTypingNotice(message)
         } else if isMemoryProposalVisible {
-            memoryProposalView.setVoiceStatus(message, isError: true)
-            let reset = DispatchWorkItem { [weak self] in
-                guard let self, self.phase == .idle, self.isMemoryProposalVisible else { return }
-                self.proposalNoticeReset = nil
-                self.memoryProposalView.setVoiceStatus(nil)
-            }
-            proposalNoticeReset = reset
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: reset)
+            showProposalNotice(message, isError: true)
         } else {
             flashCanvasFeedback(message, icon: nil)
         }
@@ -2049,8 +2177,11 @@ final class KeyboardViewController: UIInputViewController {
         transition(to: .idle)
         if isMemoryProposalVisible { memoryProposalView.setVoiceStatus(nil) }
         if !silent {
-            if isTypingMode { showTypingNotice("已取消") }
-            else { flashCanvasFeedback("已取消", icon: nil) }
+            if isTypingMode {
+                if !typingKeyboardView.hasPendingChinese { showTypingNotice("已取消") }
+            } else {
+                flashCanvasFeedback("已取消", icon: nil)
+            }
         }
     }
 
@@ -2117,7 +2248,8 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func canDeliver(_ id: String, target: Destination) -> Bool {
-        deliveryID == id && viewIfLoaded?.window != nil && Destination(textDocumentProxy) == target
+        target.document != nil && deliveryID == id && !hostInBackground
+            && viewIfLoaded?.window != nil && Destination(textDocumentProxy) == target
     }
 
     private func keepForReview(_ text: String, id: String) {
@@ -2185,7 +2317,8 @@ final class KeyboardViewController: UIInputViewController {
                     guard let self else { return }
                     switch matchResult {
                     case .matched(let ruleName, let output, let ruleMs):
-                        guard self.canDeliver(id, target: target) else {
+                        guard self.canDeliver(id, target: target),
+                              output.isEmpty || !self.isTypingMode || self.typingKeyboardView.prepareToInsertDictation() else {
                             self.keepForReview(output, id: id)
                             return
                         }
@@ -2280,11 +2413,15 @@ final class KeyboardViewController: UIInputViewController {
                 self.keepForReview(polished, id: id)
                 return
             }
-            self.deliveryID = nil
             let doneAt = Date()
             let polishMs = max(0, Int((doneAt.timeIntervalSince(asrReturnedAt) * 1000).rounded()))
             let totalMs = asrMs + polishMs
             let final = NBDeliveryFormat.finalize(polished, beforeInput: beforeInput, config: self.config)
+            guard final.isEmpty || !self.isTypingMode || self.typingKeyboardView.prepareToInsertDictation() else {
+                self.keepForReview(final, id: id)
+                return
+            }
+            self.deliveryID = nil
             if !final.isEmpty {
                 self.textDocumentProxy.insertText(final)
                 self.pushUndo(.removeInserted(final))
@@ -2525,7 +2662,7 @@ final class KeyboardViewController: UIInputViewController {
         voiceNoticeButton.setTitleColor(.label, for: .normal)
         // 语音顶栏左边一个 44pt 按钮，右边两个。使用中间空位，不占用两侧操作。
         noticeCenterX.constant = (!isTypingMode && !hideBar) ? -22 : 0
-        noticeCenterY.constant = proposal ? -3 : 0
+        noticeCenterY.constant = proposal ? 28 - voiceHeaderHeight.constant / 2 : 0
     }
 
     private func transition(to newPhase: CanvasPhase, completed: Bool = false) {
@@ -2642,7 +2779,7 @@ final class KeyboardViewController: UIInputViewController {
 // MARK: - 旗舰精工组件（原生级键帽微影 + 物理按压微缩 + 顶栏轻图标）
 
 /// 默认皮肤动态语义色：由 UIKit 在绘制时按实时 traitCollection 解析，避免因外观切换时序导致的静态白字残留。
-private enum DefaultKeys {
+enum DefaultKeys {
     private static func dynamic(light: UIColor, dark: UIColor) -> UIColor {
         UIColor { $0.userInterfaceStyle == .dark ? dark : light }
     }
@@ -2653,11 +2790,22 @@ private enum DefaultKeys {
     static let mutedInk = dynamic(light: UIColor(white: 0.38, alpha: 1), dark: UIColor(white: 0.66, alpha: 1))
     static let disabledMutedInk = dynamic(light: UIColor(white: 0.38, alpha: 0.55), dark: UIColor(white: 0.66, alpha: 0.55))
     static let keyFace = dynamic(light: UIColor(white: 1.0, alpha: 0.96), dark: UIColor(white: 1.0, alpha: 0.25))
-    static let functionFace = dynamic(light: UIColor(white: 0.0, alpha: 0.125), dark: UIColor(white: 1.0, alpha: 0.11))
+    static let functionFace = dynamic(light: UIColor(white: 1.0, alpha: 0.48), dark: UIColor(white: 1.0, alpha: 0.13))
+    static let pressedFace = dynamic(light: UIColor(white: 0.0, alpha: 0.11), dark: UIColor(white: 1.0, alpha: 0.4))
     static let primaryFace = dynamic(light: UIColor(white: 0.13, alpha: 1), dark: UIColor(white: 0.94, alpha: 1))
     static let primaryInk = dynamic(light: .white, dark: UIColor(white: 0.08, alpha: 1))
     static let chipFace = dynamic(light: UIColor(white: 0.0, alpha: 0.055), dark: UIColor(white: 1.0, alpha: 0.10))
-    static let idleTouchTint = dynamic(light: UIColor(white: 0.10, alpha: 0.28), dark: UIColor(white: 1.0, alpha: 0.30))
+    static let idleTouchTint = dynamic(light: UIColor(white: 0.10, alpha: 0.38), dark: UIColor(white: 1.0, alpha: 0.42))
+    static let selectionFace = dynamic(light: UIColor(white: 1, alpha: 0.62), dark: UIColor(white: 1, alpha: 0.17))
+    static let popupFace = dynamic(light: .white, dark: UIColor(white: 0.35, alpha: 1))
+
+    static func punctuationOffset(_ text: String?) -> CGAffineTransform {
+        switch text {
+        case "，", "。", "、": return CGAffineTransform(translationX: 4, y: -4)
+        case "：", "；": return CGAffineTransform(translationX: 4, y: 0)
+        default: return .identity
+        }
+    }
 
     static func jellyIdleTitleInk(online: Bool) -> UIColor {
         dynamic(
@@ -2822,7 +2970,7 @@ private final class NBKeySurfaceView: UIView {
         layer.shadowRadius = 2.0
         backgroundColor = DefaultKeys.keyFace
         layer.borderWidth = 0
-        layer.shadowOpacity = dark ? 0.28 : 0.13
+        layer.shadowOpacity = dark ? 0.14 : 0.055
     }
 }
 
@@ -2934,7 +3082,7 @@ private final class NBKeyButton: UIButton {
         }
 
         // 默认皮肤：原生现代大圆角微浮键帽质感（柔和散射阴影，有空气感不死板）
-        let keyShadow: Float = dark ? 0.28 : 0.13
+        let keyShadow: Float = dark ? 0.14 : 0.055
 
         layer.shadowOffset = CGSize(width: 0, height: 1)
         layer.shadowRadius = 2.0
@@ -3072,8 +3220,6 @@ private final class NBModeChipButton: UIButton {
         backgroundColor = UIColor(white: 0.5, alpha: 0.006)
         layer.cornerRadius = 12
         layer.cornerCurve = .continuous
-        titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBModeChipButton, _) in
             self.applyAppearance()
         }
@@ -3081,14 +3227,6 @@ private final class NBModeChipButton: UIButton {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func configure(symbol: String, title: String) {
-        setImage(
-            UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)),
-            for: .normal
-        )
-        setTitle(" " + title, for: .normal)
-    }
 
     func configureIconOnly(symbol: String) {
         setImage(
@@ -3148,22 +3286,14 @@ private final class NBModeChipButton: UIButton {
 
     private func applyAppearance() {
         RoseKeys.dress(self, skin)
-        let isIconOnly = (currentTitle ?? "").isEmpty
-        if isIconOnly {
-            contentEdgeInsets = UIEdgeInsets(top: 14, left: 10, bottom: 14, right: 10)
-            layer.cornerRadius = 10
-        } else {
-            contentEdgeInsets = skin == .jellyDragon ? UIEdgeInsets(top: 10, left: 13, bottom: 10, right: 13)
-                                                    : UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
-            layer.cornerRadius = 12
-        }
+        layer.cornerRadius = 10
         if skin == .jellyDragon { return }
         if skin == .azeroth {
             FishKeys.dress(self, image: FishKeys.finish(traitCollection).icon)
             return
         }
         layer.borderWidth = 0
-        backgroundColor = isIconOnly ? .clear : DefaultKeys.chipFace
+        backgroundColor = .clear
         tintColor = DefaultKeys.mutedInk
         setTitleColor(DefaultKeys.mutedInk, for: .normal)
     }
@@ -3226,7 +3356,7 @@ private final class NBInvitePromptView: UIView {
         idleTouchIcon.contentMode = .scaleAspectFit
         idleTouchIcon.image = UIImage(
             systemName: "hand.tap",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 23, weight: .ultraLight)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 25, weight: .thin)
         )
         idleTouchIcon.isHidden = true
         idleContainer.addSubview(idleTouchIcon)
@@ -3241,6 +3371,8 @@ private final class NBInvitePromptView: UIView {
         statusIcon.contentMode = .scaleAspectFit
         statusLabel.font = .systemFont(ofSize: 14.5, weight: .medium)
         statusLabel.textAlignment = .center
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusStack.addArrangedSubview(leftMeter)
         statusStack.addArrangedSubview(statusIcon)
         statusStack.addArrangedSubview(statusLabel)
@@ -3254,7 +3386,6 @@ private final class NBInvitePromptView: UIView {
             idleContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
             idleContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             idleContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
-            idleContainer.widthAnchor.constraint(equalToConstant: 160),
             idleContainer.heightAnchor.constraint(equalToConstant: 96),
 
             dragon.centerXAnchor.constraint(equalTo: idleContainer.centerXAnchor),
@@ -3268,6 +3399,7 @@ private final class NBInvitePromptView: UIView {
             idleTouchIcon.centerXAnchor.constraint(equalTo: idleContainer.centerXAnchor),
             idleTouchIcon.centerYAnchor.constraint(equalTo: idleContainer.centerYAnchor),
 
+            statusStack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
             statusStack.centerXAnchor.constraint(equalTo: centerXAnchor),
             statusStack.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
@@ -3299,11 +3431,11 @@ private final class NBInvitePromptView: UIView {
 
     func updateStatusPosition() {
         guard let stage = superview, stage.bounds.height > 0 else { return }
-        let ideal: CGFloat = skin == .jellyDragon ? 59 : (skin == .azeroth ? 61 : 0)
+        let ideal: CGFloat = skin == .jellyDragon ? 59 : (skin == .azeroth ? 61 : 14)
         let offset = min(ideal, max(0, stage.bounds.maxY - center.y - 18))
-        guard idleTitleLabel.transform.ty != offset else { return }
-        idleTitleLabel.transform = CGAffineTransform(translationX: 0, y: offset)
-        statusStack.transform = idleTitleLabel.transform
+        guard statusStack.transform.ty != offset else { return }
+        idleTitleLabel.transform = skin == .default ? .identity : CGAffineTransform(translationX: 0, y: offset)
+        statusStack.transform = CGAffineTransform(translationX: 0, y: offset)
     }
 
     private func updateIdleTitleText() {
@@ -3492,6 +3624,7 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
 
     func typingKeyboard(_ view: NBTypingKeyboardView, didInsertText text: String) {
         textDocumentProxy.insertText(text)
+        view.didCommit(text)
         updateReturnButtonState()
         typingKeyboardView.updateEnglishContext(beforeInput: textDocumentProxy.documentContextBeforeInput)
     }
@@ -3520,43 +3653,56 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
         typingKeyboardView.updateEnglishContext(beforeInput: textDocumentProxy.documentContextBeforeInput)
     }
 
-    func typingKeyboardDidDeleteWord(_ view: NBTypingKeyboardView) {
-        guard let before = textDocumentProxy.documentContextBeforeInput, !before.isEmpty else {
-            textDocumentProxy.deleteBackward()
-            updateReturnButtonState()
-            return
+    /// 只在手势开始时确定边界。按下已删一个字，左滑仅补删同一段的余下部分。
+    func typingKeyboardBeginDelete(_ view: NBTypingKeyboardView) -> (() -> Void)? {
+        let proxy = textDocumentProxy
+        guard hostInput?.sensitive == false, let doc = NBKeyboardDocumentID(proxy),
+              doc == hostInput?.document, (proxy.selectedText ?? "").isEmpty,
+              let before = proxy.documentContextBeforeInput, !before.isEmpty else {
+            typingKeyboardDidBackspace(view)
+            return nil
         }
-        // 向前智能删除一个英文单词、连续空格或最多 4 个中文字符/标点段
-        var deleteCount = 0
-        var trimmed = before
-        if trimmed.last?.isWhitespace == true {
-            while trimmed.last?.isWhitespace == true {
-                trimmed.removeLast()
-                deleteCount += 1
-            }
+        let extra = Self.deletionLength(before: before) - 1
+        let expected = before.dropLast().suffix(max(12, extra))
+        typingKeyboardDidBackspace(view)
+        guard extra > 0 else { return nil }
+        return { [weak self] in
+            guard let self, NBKeyboardDocumentID(self.textDocumentProxy) == doc,
+                  (self.textDocumentProxy.selectedText ?? "").isEmpty,
+                  self.textDocumentProxy.documentContextBeforeInput?.hasSuffix(expected) == true else { return }
+            for _ in 0..<extra { self.textDocumentProxy.deleteBackward() }
+            self.updateReturnButtonState()
+            self.typingKeyboardView.updateEnglishContext(beforeInput: self.textDocumentProxy.documentContextBeforeInput)
         }
-        if let last = trimmed.last {
-            if last.isASCII && (last.isLetter || last.isNumber || last == "_") {
-                while let c = trimmed.last, c.isASCII && (c.isLetter || c.isNumber || c == "_") {
-                    trimmed.removeLast()
-                    deleteCount += 1
-                }
-            } else {
-                // 中文按短词块（最多 4 字）回删，避免误删整段
-                var cjkCount = 0
-                while let c = trimmed.last, !c.isWhitespace, cjkCount < 4 {
-                    trimmed.removeLast()
-                    deleteCount += 1
-                    cjkCount += 1
-                    if "，。！？；：、,.!?;:\n".contains(c) { break }
-                }
-            }
+    }
+
+    static func deletionLength(before text: String) -> Int {
+        var rest = text[...]
+        while let ch = rest.last, ch.isWhitespace && !ch.isNewline { rest.removeLast() }
+        let spaces = text.distance(from: rest.endIndex, to: text.endIndex)
+        guard let last = rest.last else { return spaces }
+        func word(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber || c == "_") }
+        if word(last) {
+            return spaces + rest.reversed().prefix(while: word).count
         }
-        for _ in 0..<max(1, deleteCount) {
-            textDocumentProxy.deleteBackward()
-        }
-        updateReturnButtonState()
-        typingKeyboardView.updateEnglishContext(beforeInput: textDocumentProxy.documentContextBeforeInput)
+        // 标点、换行、表情各自止步，中文至多删四个字，不穿过前一个词界。
+        guard last.isLetter else { return max(1, spaces) }
+        return spaces + rest.reversed().prefix(4).prefix(while: { $0.isLetter && !$0.isASCII }).count
+    }
+
+    /// 临时操作只保留位置指纹。焦点、光标或周围文字变化时，不能替换正文。
+    func typingKeyboardInsertionAnchor(_ view: NBTypingKeyboardView, after text: String) -> Int? {
+        let proxy = textDocumentProxy
+        guard isTypingMode, hostInput?.sensitive == false, let doc = NBKeyboardDocumentID(proxy),
+              doc == hostInput?.document,
+              (proxy.selectedText ?? "").isEmpty else { return nil }
+        let before = proxy.documentContextBeforeInput ?? ""
+        guard text.isEmpty || before.hasSuffix(text) else { return nil }
+        var anchor = Hasher()
+        anchor.combine(doc)
+        anchor.combine(before.suffix(32))
+        anchor.combine(proxy.documentContextAfterInput?.prefix(12))
+        return anchor.finalize()
     }
 
     func typingKeyboard(_ view: NBTypingKeyboardView, didMoveCursorBy offset: Int) {
@@ -3569,6 +3715,8 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
     }
 
     func typingKeyboard(_ view: NBTypingKeyboardView, didChangeLayout layout: NBTypingLayout) {
+        temporaryTypingMode = false
+        discardDraft()
         config = NBConfig.load()
         config.activeTypingLayout = layout
         config.save()

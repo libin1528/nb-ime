@@ -1,0 +1,51 @@
+__build_info:
+  rime_version: 1.18.0
+  timestamps:
+    default: 1798186069
+    default.custom: 0
+    nb_t9.custom: 0
+    nb_t9.schema: 1798774429
+engine:
+  filters:
+    - uniquifier
+  processors:
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - script_translator
+    - "script_translator@short"
+menu:
+  page_size: 9
+schema:
+  dependencies:
+    - nb_t9_abbrev
+  name: "NB 九宫格拼音"
+  schema_id: nb_t9
+  version: 1.1
+short:
+  dictionary: nb_pinyin
+  enable_completion: false
+  enable_sentence: false
+  enable_user_dict: false
+  initial_quality: "-25.0"
+  prism: nb_t9_abbrev
+  spelling_hints: 16
+speller:
+  algebra:
+    - "erase/^xx$/"
+    - "xlit/abcdefghijklmnopqrstuvwxyz/22233344455566677778889999/"
+  alphabet: "23456789'"
+  delimiter: " '"
+translator:
+  dictionary: nb_pinyin
+  enable_completion: true
+  enable_sentence: true
+  enable_user_dict: true
+  initial_quality: 1.0
+  prism: nb_t9
+  spelling_hints: 16

@@ -21,6 +21,8 @@ final class NBAIToastBubbleView: UIView {
     private let starShapeLayer = CAShapeLayer()
 
     private let textLabel = UILabel()
+    private let messageFont = UIFont.systemFont(ofSize: 13.5, weight: .medium)
+    private var textWidthLimit: NSLayoutConstraint!
     private let actionButton = UIButton(type: .system)
 
     private let drainBeamHost = UIView()
@@ -49,8 +51,6 @@ final class NBAIToastBubbleView: UIView {
         CATransaction.setDisableActions(true)
         clipHost.frame = bounds
         softWashLayer.frame = bounds
-        starShapeLayer.frame = starHost.bounds
-        starShapeLayer.path = Self.cleanStarPath(in: starHost.bounds).cgPath
         drainBeamLayer.frame = drainBeamHost.bounds
         CATransaction.commit()
     }
@@ -59,9 +59,11 @@ final class NBAIToastBubbleView: UIView {
         hideWorkItem?.cancel()
         isWarningMode = isError
         textLabel.text = message
+        // 以单行实测宽度为首选值，先用尽剩余宽度再折行，避免 UILabel 记住上次的窄宽度。
+        textWidthLimit.constant = ceil((message as NSString).size(withAttributes: [.font: messageFont]).width)
 
         if let actionTitle, !actionTitle.isEmpty {
-            actionButton.setTitle(actionTitle, for: .normal)
+            actionButton.configuration?.title = actionTitle
             actionButton.isHidden = false
         } else {
             actionButton.isHidden = true
@@ -146,23 +148,35 @@ final class NBAIToastBubbleView: UIView {
         // 2. 单颗简洁静止四芒星
         starHost.translatesAutoresizingMaskIntoConstraints = false
         starHost.isUserInteractionEnabled = false
+        let iconSize: CGFloat = 14
+        starShapeLayer.frame = CGRect(x: 0, y: 0, width: iconSize, height: iconSize)
+        starShapeLayer.path = Self.cleanStarPath(in: starShapeLayer.bounds).cgPath
         starHost.layer.addSublayer(starShapeLayer)
 
         // 3. 克制高可读文案
         textLabel.translatesAutoresizingMaskIntoConstraints = false
-        textLabel.font = .systemFont(ofSize: 13.5, weight: .medium)
+        textLabel.font = messageFont
+        textWidthLimit = textLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 0)
+        textWidthLimit.isActive = true
         textLabel.numberOfLines = 2
         textLabel.lineBreakMode = .byTruncatingTail
 
-        // 4. 极轻无框操作胶囊
+        // 4. 视觉上只占 32pt，点击区覆盖 44pt，避免点到旁边的关闭区域。
         actionButton.translatesAutoresizingMaskIntoConstraints = false
-        actionButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        actionButton.layer.cornerRadius = 13
-        actionButton.layer.cornerCurve = .continuous
-        actionButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        var action = UIButton.Configuration.plain()
+        action.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+        action.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var result = attributes
+            result.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            return result
+        }
+        action.cornerStyle = .fixed
+        action.background.cornerRadius = 11
+        action.background.backgroundInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
+        actionButton.configuration = action
         actionButton.isHidden = true
         actionButton.setContentHuggingPriority(.required, for: .horizontal)
-        actionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        actionButton.setContentCompressionResistancePriority(.init(999), for: .horizontal)
         actionButton.addTarget(self, action: #selector(tapAction), for: .touchUpInside)
 
         let stack = UIStackView(arrangedSubviews: [starHost, textLabel, actionButton])
@@ -171,6 +185,9 @@ final class NBAIToastBubbleView: UIView {
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        let fill = stack.widthAnchor.constraint(equalTo: widthAnchor, constant: -36)
+        fill.priority = .init(998)
+        fill.isActive = true
 
         // 5. 底缘 1pt 发丝级柔和收束线（无发光阴影）
         drainBeamHost.translatesAutoresizingMaskIntoConstraints = false
@@ -186,17 +203,19 @@ final class NBAIToastBubbleView: UIView {
         addGestureRecognizer(tap)
 
         NSLayoutConstraint.activate([
-            starHost.widthAnchor.constraint(equalToConstant: 14),
-            starHost.heightAnchor.constraint(equalToConstant: 14),
+            starHost.widthAnchor.constraint(equalToConstant: iconSize),
+            starHost.heightAnchor.constraint(equalToConstant: iconSize),
 
-            actionButton.heightAnchor.constraint(equalToConstant: 26),
+            actionButton.heightAnchor.constraint(equalToConstant: 44),
 
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 540),
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            drainBeamHost.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
-            drainBeamHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
+            drainBeamHost.centerXAnchor.constraint(equalTo: centerXAnchor),
+            drainBeamHost.widthAnchor.constraint(equalTo: stack.widthAnchor),
             drainBeamHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
             drainBeamHost.heightAnchor.constraint(equalToConstant: 1),
         ])
@@ -229,8 +248,8 @@ final class NBAIToastBubbleView: UIView {
             UIColor.clear.cgColor,
         ]
 
-        actionButton.setTitleColor(fg, for: .normal)
-        actionButton.backgroundColor = accent.withAlphaComponent(dark ? 0.16 : 0.08)
+        actionButton.configuration?.baseForegroundColor = fg
+        actionButton.configuration?.background.backgroundColor = accent.withAlphaComponent(dark ? 0.16 : 0.08)
 
         switch skin {
         case .jellyDragon:
@@ -439,7 +458,8 @@ final class NBMemoryProposalView: UIView {
         ])
 
         let hSpacer = UIView()
-        hSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        // 长语音预览优先截断，避免标题与状态文字重叠。
+        hSpacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
 
         headerStack.axis = .horizontal
         headerStack.alignment = .center
@@ -474,21 +494,21 @@ final class NBMemoryProposalView: UIView {
         previewLabel.font = .systemFont(ofSize: 15, weight: .medium)
         previewLabel.textColor = .label
 
-        // 底部原生级大拇指操作栏（42pt 高）
+        // 保证操作区高度，短屏下让正文独立滚动。
         confirmButton.setTitle("记住", for: .normal)
         confirmButton.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .semibold)
         confirmButton.setTitleColor(.white, for: .normal)
         confirmButton.backgroundColor = Self.aiAccent
         confirmButton.layer.cornerRadius = 13
         confirmButton.layer.cornerCurve = .continuous
-        confirmButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 22, bottom: 0, right: 22)
+        confirmButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         confirmButton.addTarget(self, action: #selector(tapConfirm), for: .touchUpInside)
 
         ignoreButton.setTitle("不用", for: .normal)
         ignoreButton.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .medium)
         ignoreButton.layer.cornerRadius = 13
         ignoreButton.layer.cornerCurve = .continuous
-        ignoreButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
+        ignoreButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         ignoreButton.addTarget(self, action: #selector(tapDismiss), for: .touchUpInside)
 
         voiceHintLabel.text = "按住 AI 可改"
@@ -529,7 +549,7 @@ final class NBMemoryProposalView: UIView {
             bodyScroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor),
             bodyScroll.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
             bodyScroll.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -6),
-            bodyScroll.bottomAnchor.constraint(equalTo: footerStack.topAnchor, constant: -4),
+            bodyScroll.bottomAnchor.constraint(equalTo: footerStack.topAnchor, constant: -6),
             content.widthAnchor.constraint(equalTo: viewport.widthAnchor),
             content.heightAnchor.constraint(greaterThanOrEqualTo: viewport.heightAnchor),
             fitHeight,
@@ -541,8 +561,10 @@ final class NBMemoryProposalView: UIView {
 
             footerStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
             footerStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -16),
-            footerStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -6),
-            footerStack.heightAnchor.constraint(equalToConstant: 42),
+            footerStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -8),
+            footerStack.heightAnchor.constraint(equalToConstant: 44),
+            confirmButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 76),
+            ignoreButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 68),
         ])
     }
 

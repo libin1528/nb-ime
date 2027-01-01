@@ -528,6 +528,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = {TEAM_ID};
 				INFOPLIST_FILE = Keyboard/Info.plist;
+				SWIFT_OBJC_BRIDGING_HEADER = Keyboard/NBKeyboardBridge.h;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -549,6 +550,7 @@ PBXPROJ = f"""// !$*UTF8*$!
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = {TEAM_ID};
 				INFOPLIST_FILE = Keyboard/Info.plist;
+				SWIFT_OBJC_BRIDGING_HEADER = Keyboard/NBKeyboardBridge.h;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

@@ -1,0 +1,23 @@
+__build_info:
+  rime_version: 1.18.0
+  timestamps:
+    default: 1798186069
+    default.custom: 0
+    nb_t9_abbrev.custom: 0
+    nb_t9_abbrev.schema: 1798776904
+menu:
+  page_size: 9
+schema:
+  name: "NB 九宫格简拼索引"
+  schema_id: nb_t9_abbrev
+  version: 1.1
+speller:
+  algebra:
+    - "erase/^xx$/"
+    - "xlit/abcdefghijklmnopqrstuvwxyz/22233344455566677778889999/"
+    - "abbrev/^([2-9]).+$/$1/"
+  alphabet: "23456789'"
+  delimiter: " '"
+translator:
+  dictionary: nb_pinyin
+  prism: nb_t9_abbrev

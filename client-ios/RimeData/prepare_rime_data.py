@@ -49,6 +49,7 @@ base_entries = parse_dict_entries(base_path)
 base_entries.sort(key=lambda x: x[2], reverse=True)
 selected_base = base_entries[:MAX_BASE_ENTRIES]
 
+# 两种布局共用这张表。显式导入主表和手工维护的移动端补充表，重建时只覆盖主表。
 dict_out = os.path.join(OUT_DIR, "nb_pinyin.dict.yaml")
 with open(dict_out, "w", encoding="utf-8") as f:
     f.write(
@@ -57,9 +58,12 @@ with open(dict_out, "w", encoding="utf-8") as f:
 # Derived from iDvel/rime-ice (GPL-3.0) trimmed for mobile keyboard extension memory budget.
 ---
 name: nb_pinyin
-version: "1.0"
+version: "1.1"
 sort: by_weight
 use_preset_vocabulary: false
+import_tables:
+  - nb_pinyin
+  - nb_mobile
 ...
 """
     )
@@ -156,7 +160,9 @@ nb_t9_schema = """# Rime schema: NB 中文九宫格 (T9)
 schema:
   schema_id: nb_t9
   name: NB 九宫格拼音
-  version: "1.0"
+  version: "1.1"
+  dependencies:
+    - nb_t9_abbrev
 
 engine:
   processors:
@@ -169,6 +175,7 @@ engine:
     - fallback_segmentor
   translators:
     - script_translator
+    - script_translator@short
   filters:
     - uniquifier
 
@@ -187,9 +194,43 @@ translator:
   enable_completion: true
   spelling_hints: 16
   initial_quality: 1.0
+
+# 不把简拼引入主索引，避免整音和高频单字被缩写抢位。保留读音供侧栏选音。
+short:
+  dictionary: nb_pinyin
+  prism: nb_t9_abbrev
+  enable_user_dict: false
+  enable_sentence: false
+  enable_completion: false
+  spelling_hints: 16
+  initial_quality: -25.0
+"""
+
+nb_t9_abbrev_schema = """# 仅供 nb_t9 构建简拼索引，不作为独立键盘提供。
+schema:
+  schema_id: nb_t9_abbrev
+  name: NB 九宫格简拼索引
+  version: "1.1"
+
+speller:
+  alphabet: "23456789'"
+  delimiter: " '"
+  algebra:
+    - erase/^xx$/
+    - xlit/abcdefghijklmnopqrstuvwxyz/22233344455566677778889999/
+    # 单键成音的 2、3、6 也能作声母。例如 456 包含 h-k-n，可选「很可能」。
+    # 仅副索引允许简拼，保留 a/e/o 单音供锁音后续打（如 25 选 a li）。
+    - abbrev/^([2-9]).+$/$1/
+
+translator:
+  dictionary: nb_pinyin
+  prism: nb_t9_abbrev
 """
 
 with open(os.path.join(OUT_DIR, "nb_t9.schema.yaml"), "w", encoding="utf-8") as f:
     f.write(nb_t9_schema)
 
-print("Generated default.yaml, nb_pinyin.schema.yaml, nb_t9.schema.yaml")
+with open(os.path.join(OUT_DIR, "nb_t9_abbrev.schema.yaml"), "w", encoding="utf-8") as f:
+    f.write(nb_t9_abbrev_schema)
+
+print("Generated default.yaml, nb_pinyin.schema.yaml, nb_t9.schema.yaml, nb_t9_abbrev.schema.yaml")

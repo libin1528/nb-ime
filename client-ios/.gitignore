@@ -1,4 +1,16 @@
 build/
+# Rime 在键盘扩展内只读取预编译词库。仅允许下列打包资源，排除用户数据。
+!/RimeResources/RimeData/build/
+/RimeResources/RimeData/build/*
+!/RimeResources/RimeData/build/default.yaml
+!/RimeResources/RimeData/build/nb_pinyin.schema.yaml
+!/RimeResources/RimeData/build/nb_pinyin.prism.bin
+!/RimeResources/RimeData/build/nb_pinyin.reverse.bin
+!/RimeResources/RimeData/build/nb_pinyin.table.bin
+!/RimeResources/RimeData/build/nb_t9.schema.yaml
+!/RimeResources/RimeData/build/nb_t9.prism.bin
+!/RimeResources/RimeData/build/nb_t9_abbrev.schema.yaml
+!/RimeResources/RimeData/build/nb_t9_abbrev.prism.bin
 build-sim/
 DerivedData/
 xcuserdata/

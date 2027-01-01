@@ -1,0 +1,83 @@
+# Rime dictionary
+# encoding: utf-8
+# 补充精简基础表缺失的整词。权重低于本版基础词表截点 7375，优先于同音自组句。
+# 「明天晚上」「明天早上」九键同码，保留原先的首选，同时允许改选。
+---
+name: nb_mobile
+version: "1.1"
+sort: by_weight
+use_preset_vocabulary: false
+...
+
+# 键盘与输入法
+九键	jiu jian	7100
+二十六键	er shi liu jian	7100
+九键拼音	jiu jian pin yin	7300
+九键输入法	jiu jian shu ru fa	7300
+九键键盘	jiu jian jian pan	7300
+拼音键盘	pin yin jian pan	7300
+全拼	quan pin	7100
+简拼	jian pin	7100
+候选栏	hou xuan lan	7300
+输入法设置	shu ru fa she zhi	7300
+上屏	shang ping	7100
+中文输入法	zhong wen shu ru fa	7300
+手写输入法	shou xie shu ru fa	7300
+九宫格	jiu gong ge	7300
+九宫格键盘	jiu gong ge jian pan	7300
+全键盘	quan jian pan	7300
+候选词	hou xuan ci	7300
+候选字	hou xuan zi	7300
+自动纠错	zi dong jiu cuo	7300
+首选词	shou xuan ci	7300
+语音转文字	yu yin zhuan wen zi	7300
+语音转写	yu yin zhuan xie	7300
+
+# 手机与消息
+微信群	wei xin qun	7300
+微信号	wei xin hao	7300
+微信群聊	wei xin qun liao	7300
+微信支付	wei xin zhi fu	7300
+发微信	fa wei xin	7300
+表情包	biao qing bao	7300
+群消息	qun xiao xi	7300
+回消息	hui xiao xi	7300
+发个消息	fa ge xiao xi	7300
+分享链接	fen xiang lian jie	7300
+复制链接	fu zhi lian jie	7300
+实时位置	shi shi wei zhi	7300
+扫一扫	sao yi sao	7300
+手机支付	shou ji zhi fu	7300
+移动支付	yi dong zhi fu	7300
+深色模式	shen se mo shi	7300
+应用商店	ying yong shang dian	7300
+人脸识别	ren lian shi bie	7300
+隐私政策	yin si zheng ce	7300
+免打扰	mian da rao	7300
+勿扰模式	wu rao mo shi	7300
+大语言模型	da yu yan mo xing	7300
+
+# 聊天与日常
+在家上班	zai jia shang ban	7300
+在家办公	zai jia ban gong	7300
+我在开会	wo zai kai hui	7300
+我在路上	wo zai lu shang	7300
+帮我看一下	bang wo kan yi xia	7300
+现在有空吗	xian zai you kong ma	7300
+一会儿见	yi hui er jian	7300
+晚点再说	wan dian zai shuo	7300
+到家了吗	dao jia le ma	7300
+你到了吗	ni dao le ma	7300
+稍等一下	shao deng yi xia	7300
+我收到了	wo shou dao le	7300
+不着急	bu zhao ji	7300
+麻烦你了	ma fan ni le	7300
+有时间吗	you shi jian ma	7300
+有空吗	you kong ma	7300
+方便吗	fang bian ma	7300
+你在干嘛	ni zai gan ma	7300
+吃饭了吗	chi fan le ma	7300
+明天晚上	ming tian wan shang	7300
+明天早上	ming tian zao shang	7100
+早点休息	zao dian xiu xi	7300
+一路顺风	yi lu shun feng	7300
