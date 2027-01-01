@@ -2999,6 +2999,7 @@ private final class NBTopIconButton: UIButton {
     init(symbol: String) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        backgroundColor = UIColor(white: 0.5, alpha: 0.006)
         layer.cornerRadius = 10
         layer.cornerCurve = .continuous
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: NBTopIconButton, _) in
@@ -3068,6 +3069,7 @@ private final class NBModeChipButton: UIButton {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        backgroundColor = UIColor(white: 0.5, alpha: 0.006)
         layer.cornerRadius = 12
         layer.cornerCurve = .continuous
         titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -3097,13 +3099,15 @@ private final class NBModeChipButton: UIButton {
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -10, dy: -12).contains(point)
+        bounds.insetBy(dx: -16, dy: -14).contains(point)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         tapSuppressed = false
         if onForgivingTap != nil {
             isHighlighted = true
+            let gen = UIImpactFeedbackGenerator(style: .rigid)
+            gen.impactOccurred(intensity: 0.45)
             return
         }
         super.touchesBegan(touches, with: event)
@@ -3614,9 +3618,38 @@ extension KeyboardViewController: NBTypingKeyboardDelegate {
 
 /// 空白区域透传触摸事件的容器：确保顶栏空白处也能直接按下触发说话
 private final class NBPassthroughStackView: UIStackView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // 向外扩展 14pt 水平 / 10pt 垂直承接语音顶栏四周外边距，确保左上角切键盘与右上角删除/收起零漏触
+        bounds.insetBy(dx: -14, dy: -10).contains(point)
+    }
+
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let hit = super.hitTest(point, with: event)
-        return hit === self ? nil : hit
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled, self.point(inside: point, with: event) else {
+            return nil
+        }
+        if let hit = super.hitTest(point, with: event), hit !== self {
+            return hit
+        }
+        // 外边距/按钮间隙容错吸附：只吸附真实可交互按钮（忽略中间透传区）
+        var best: UIView?
+        var bestDist: CGFloat = 22
+        func scan(_ view: UIView) {
+            guard !view.isHidden, view.alpha > 0.01 else { return }
+            if view is UIControl {
+                let rect = view.convert(view.bounds, to: self)
+                let cx = max(rect.minX, min(point.x, rect.maxX))
+                let cy = max(rect.minY, min(point.y, rect.maxY))
+                let d = hypot(point.x - cx, point.y - cy)
+                if d < bestDist {
+                    bestDist = d
+                    best = view
+                }
+                return
+            }
+            for sub in view.subviews { scan(sub) }
+        }
+        for sub in subviews { scan(sub) }
+        return best
     }
 }
 

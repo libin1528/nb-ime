@@ -81,6 +81,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
 
     private var isTrackpadHintVisible = false
     private var voiceRibbonMode: VoiceRibbonMode = .hidden
+    private var currentEnglishPrefix: String = ""
 
     private static let bottomRowHeight: CGFloat = 42
     private static let bottomRowSpacing: CGFloat = 11
@@ -273,6 +274,8 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     func updateEnglishContext(beforeInput: @autoclosure () -> String?) {
         guard layout == .qwertyEn, panelPage == .letters, !isSensitiveField else { return }
         let context = beforeInput()
+        let wordChars = (context ?? "").reversed().prefix(while: { $0.isASCII && $0.isLetter })
+        currentEnglishPrefix = String(wordChars.reversed()).lowercased()
         englishEngine.updateContext(beforeInput: context)
         applyAutoCapitalizationIfNeeded(beforeInput: context)
         refreshCandidateUI()
@@ -371,10 +374,13 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         clipsToBounds = false
 
         topBar.translatesAutoresizingMaskIntoConstraints = false
+        // 铺设肉眼不可见的 0.006 透明度承接层，防止 iOS 键盘扩展合成层对透明区域漏触
+        topBar.backgroundColor = UIColor(white: 0.5, alpha: 0.006)
         addSubview(topBar)
 
         // 1. 顶栏工具条
         toolbarContainer.translatesAutoresizingMaskIntoConstraints = false
+        toolbarContainer.backgroundColor = UIColor(white: 0.5, alpha: 0.006)
         topBar.addSubview(toolbarContainer)
 
         func configureToolbarIcon(_ btn: NBToolbarIconButton, symbol: String, size: CGFloat, weight: UIImage.SymbolWeight = .regular, label: String) {
@@ -385,13 +391,12 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             )
             btn.accessibilityLabel = label
             NSLayoutConstraint.activate([
-                btn.widthAnchor.constraint(equalToConstant: 44),
-                btn.heightAnchor.constraint(equalToConstant: 52),
+                btn.widthAnchor.constraint(equalToConstant: 46),
+                btn.heightAnchor.constraint(equalToConstant: 48),
             ])
         }
 
-        // 备选键盘左侧三枚切换键均采用「按下即刻响应（triggersOnTouchDown = true）」，杜绝高频连点漏触
-        // （设置入口已独立放在右上角齿轮图标，无需再借 mic 键长按）
+        // 顶栏全部 5 枚图标均采用「按下即刻响应（triggersOnTouchDown = true）」，零延迟、零漏触
         configureToolbarIcon(voiceBackButton, symbol: "mic", size: 17.5, label: "返回语音输入")
         voiceBackButton.triggersOnTouchDown = true
         voiceBackButton.onForgivingTap = { [weak self] in self?.tapVoiceBack() }
@@ -428,9 +433,11 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         }
 
         configureToolbarIcon(settingsButton, symbol: "gearshape", size: 16.5, label: "打开设置")
+        settingsButton.triggersOnTouchDown = true
         settingsButton.onForgivingTap = { [weak self] in self?.tapOpenSettings() }
 
         configureToolbarIcon(dismissButton, symbol: "chevron.down", size: 17, label: "收起键盘")
+        dismissButton.triggersOnTouchDown = true
         dismissButton.onForgivingTap = { [weak self] in self?.tapDismiss() }
 
         rightActionsStack.axis = .horizontal
@@ -521,6 +528,8 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         gridAreaHost.addSubview(oneHandedSideBar)
 
         keyGridRouter.translatesAutoresizingMaskIntoConstraints = false
+        keyGridRouter.backgroundColor = UIColor(white: 0.5, alpha: 0.006)
+        gridAreaHost.backgroundColor = UIColor(white: 0.5, alpha: 0.006)
         gridAreaHost.addSubview(keyGridRouter)
 
         // 4. 展开候选词抽屉（UICollectionView 复用网格）
@@ -728,6 +737,103 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             guard let self else { return }
             self.delegate?.typingKeyboard(self, didEndSpaceVoiceCancelled: cancelled)
         }
+    }
+
+    /// 全域零死区触控路由：保证整个备用键盘矩形内（含外边距、顶栏缝隙、按钮间隙、键间空白）任意点击 100% 均有明确归属与反馈。
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled, bounds.contains(point) else {
+            return super.hitTest(point, with: event)
+        }
+
+        // 1. 候选词抽屉展开时，优先交由抽屉及其顶栏处理
+        if isCandidateDrawerOpen, !candidateDrawer.isHidden {
+            let pDrawer = convert(point, to: candidateDrawer)
+            if candidateDrawer.bounds.contains(pDrawer) {
+                return candidateDrawer.hitTest(pDrawer, with: event) ?? candidateDrawerCollectionView
+            }
+        }
+
+        // 2. 顶栏区域（包含顶部 2pt 外边距及下方 2pt 过渡区）
+        let topBarBottom = topBar.frame.maxY + 2
+        if point.y <= topBarBottom {
+            // 候选栏显示态：吸附到展开按钮或候选列表
+            if !candidateBar.isHidden {
+                let expandFrame = expandCandidatesButton.convert(expandCandidatesButton.bounds, to: self)
+                if point.x >= expandFrame.minX - 8 {
+                    return expandCandidatesButton
+                }
+                return candidateCollectionView
+            }
+            // 工具栏显示态：彻底消灭按钮之间、边缘留白、以及切换区周边的死区
+            if !toolbarContainer.isHidden {
+                if !clipboardBanner.isHidden {
+                    let clipFrame = clipboardBanner.convert(clipboardBanner.bounds, to: self)
+                    if clipFrame.insetBy(dx: -8, dy: -8).contains(point) {
+                        let pClip = convert(point, to: clipboardBanner)
+                        return clipboardBanner.hitTest(pClip, with: event) ?? clipboardBanner
+                    }
+                }
+                let leftButtons = [voiceBackButton, qwertyModeButton, t9ModeButton]
+                let rightButtons = [settingsButton, dismissButton]
+                let leftBound = leftModesStack.convert(leftModesStack.bounds, to: self).maxX + 18
+                let rightBound = rightActionsStack.convert(rightActionsStack.bounds, to: self).minX - 18
+
+                if point.x <= leftBound {
+                    return nearestView(to: point, among: leftButtons)
+                }
+                if point.x >= rightBound {
+                    return nearestView(to: point, among: rightButtons)
+                }
+                // 中间空白区：偏下方归属主键区第一排（方便按上排字母时偏高兜底），偏上方吸附最近顶栏按钮
+                if point.y >= topBar.frame.midY + 6 {
+                    return keyGridRouter
+                }
+                return nearestView(to: point, among: leftButtons + rightButtons)
+            }
+        }
+
+        // 3. 单手模式侧边栏
+        if !oneHandedSideBar.isHidden {
+            let sideFrame = oneHandedSideBar.convert(oneHandedSideBar.bounds, to: self)
+            if sideFrame.insetBy(dx: -6, dy: -16).contains(point) {
+                return nearestView(to: point, among: [oneHandedExpandButton, oneHandedFlipButton])
+            }
+        }
+
+        // 4. 九宫格左侧滚动栏（音节/常用标点）
+        if let scroll = t9SyllableScroll, !scroll.isHidden, scroll.window != nil {
+            let scrollFrame = scroll.convert(scroll.bounds, to: self)
+            if scrollFrame.insetBy(dx: -4, dy: -4).contains(point) {
+                let pScroll = convert(point, to: scroll)
+                if let hit = scroll.hitTest(pScroll, with: event) {
+                    return hit
+                }
+                let visibleSideButtons = t9SideButtonPool.filter { !$0.isHidden }
+                if let nearest = nearestView(to: point, among: visibleSideButtons) {
+                    return nearest
+                }
+                return scroll
+            }
+        }
+
+        // 5. 其余全域（主键区 + 所有外边距、行间缝隙、第二行左右缩进留白）100% 路由至集中式 Voronoi 触摸引擎
+        return keyGridRouter
+    }
+
+    private func nearestView(to point: CGPoint, among views: [UIView]) -> UIView? {
+        var best: UIView?
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for v in views where !v.isHidden && v.alpha > 0.01 {
+            let rect = v.convert(v.bounds, to: self)
+            let dx = point.x - rect.midX
+            let dy = point.y - rect.midY
+            let dist = dx * dx + dy * dy
+            if dist < bestDist {
+                bestDist = dist
+                best = v
+            }
+        }
+        return best
     }
 
     private func updateOneHandedConstraints(animated: Bool) {
@@ -1297,6 +1403,10 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
                 shiftState = .lower
                 updateShiftVisuals()
             }
+            // 即时用刚敲的字母刷新英文概率热区，不等宿主 textDidChange 回调
+            let nextPrefix = currentEnglishPrefix + lower
+            currentEnglishPrefix = String(nextPrefix.suffix(12))
+            updateKeyProbabilityWeights()
             return
         }
 
@@ -1590,12 +1700,8 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
 
         if layout == .qwertyZh && panelPage == .letters {
             shiftButton?.setTitle(st.isComposing ? "’" : "，", for: .normal)
-            keyGridRouter.nextPreferredLetters = st.isComposing
-                ? Self.preferredNextPinyinLetters(for: st.composingText)
-                : []
-        } else {
-            keyGridRouter.nextPreferredLetters = []
         }
+        updateKeyProbabilityWeights()
 
         if isCandidateDrawerOpen {
             candidateDrawerCollectionView.reloadData()
@@ -1606,48 +1712,18 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         }
     }
 
-    /// 轻量预测中文 26 键下一个大概率合法的拼音字母，动态放大其隐形热区（0 额外内存、微秒级）
-    private static func preferredNextPinyinLetters(for preedit: String) -> Set<String> {
-        let letters = preedit.lowercased().filter { $0 >= "a" && $0 <= "z" }
-        guard let last = letters.last else { return [] }
-        let tail2 = String(letters.suffix(2))
-        let vowels: Set<String> = ["a", "e", "i", "o", "u"]
-        if tail2 == "zh" || tail2 == "ch" || tail2 == "sh" {
-            return ["a", "e", "i", "o", "u"]
+    private func updateKeyProbabilityWeights() {
+        guard panelPage == .letters else {
+            keyGridRouter.letterWeights = [:]
+            return
         }
-        switch last {
-        case "z", "c", "s":
-            return ["h", "a", "e", "i", "o", "u"]
-        case "j", "q", "x":
-            return ["i", "u"]
-        case "b", "p", "m":
-            return ["a", "e", "i", "o", "u"]
-        case "f":
-            return ["a", "e", "o", "u"]
-        case "d", "t", "k", "h":
-            return ["a", "e", "i", "o", "u"]
-        case "n", "l":
-            return ["a", "e", "i", "o", "u", "v"]
-        case "r":
-            return ["a", "e", "i", "o", "u"]
-        case "w":
-            return ["a", "e", "o", "u"]
-        case "y":
-            return ["a", "e", "i", "o", "u"]
-        case "a":
-            return ["i", "o", "n"]
-        case "e":
-            return ["i", "n", "r"]
-        case "i":
-            return ["a", "e", "n", "u", "o"]
-        case "o":
-            return ["u", "n"]
-        case "u":
-            return ["a", "e", "i", "o", "n"]
-        case "g":
-            return vowels
-        default:
-            return []
+        switch layout {
+        case .qwertyZh:
+            keyGridRouter.letterWeights = NBKeyProbabilityModel.chineseWeights(for: activeEngine.state.composingText)
+        case .qwertyEn:
+            keyGridRouter.letterWeights = NBKeyProbabilityModel.englishWeights(for: currentEnglishPrefix)
+        case .t9Zh:
+            keyGridRouter.letterWeights = [:]
         }
     }
 
@@ -1834,7 +1910,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     fileprivate func palette() -> Palette {
         let dark = traitCollection.userInterfaceStyle == .dark
         return Palette(
-            backdrop: .clear,
+            backdrop: UIColor(white: 0.5, alpha: 0.006),
             keyFace: Self.dynamicKeyFace,
             functionFace: Self.dynamicFunctionFace,
             primaryFace: Self.dynamicPrimaryFace,
@@ -2118,12 +2194,13 @@ private final class NBKeyGridRouterView: UIView {
     private var keys: [NBTypingKeyButton] = []
     private var cachedFrames: [ObjectIdentifier: CGRect] = [:]
     private var sessions: [ObjectIdentifier: TouchSession] = [:]
-    /// 中文 26 键下一合法拼音字母集：赋予隐形热区加权，减少相邻键误触
-    var nextPreferredLetters: Set<String> = []
+    /// 全域概率热区权重表（0.02 ~ 1.0）：根据当前语言与已输前缀实时驱动 Voronoi 变形场
+    var letterWeights: [String: CGFloat] = [:]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
+        backgroundColor = UIColor(white: 0.5, alpha: 0.006)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2176,56 +2253,65 @@ private final class NBKeyGridRouterView: UIView {
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        // 向下/左右微扩触控边界，彻底消除屏幕边缘与底栏边缘漏点
-        bounds.insetBy(dx: -6, dy: -6).contains(point)
+        // 向下/左右/向上扩展承接边界，消除所有边缘与行间漏点
+        bounds.insetBy(dx: -16, dy: -16).contains(point)
     }
 
+    /// 全域零死区 + 双语概率 Voronoi 命中引擎：
+    /// 1) 只要存在可见按键，永不返回 nil（杜绝点在缝隙/缩进空白处无响应）；
+    /// 2) 明确点在功能键内部时直接锁定功能键，防止删除/空格/回车被旁边高频字母吸走；
+    /// 3) 在字母区及任意四键交界（如 G/H/V/B 中间），用各向异性空间距离 + 语言概率偏置联合决策。
     private func hitKey(at rawPoint: CGPoint, preferLettersOnly: Bool = false) -> NBTypingKeyButton? {
-        // 人眼俯视按屏天然存在 2~3pt 向下视觉偏移，做 -2.5pt 垂直补偿显著降低误触下一行
+        // 人眼俯视按屏存在约 2.5pt 向下视觉偏差，向上微调补偿
         let point = CGPoint(x: rawPoint.x, y: rawPoint.y - 2.5)
-        var best: NBTypingKeyButton?
-        var bestScore = CGFloat.greatestFiniteMagnitude
-        for btn in keys where !btn.isHidden && btn.alpha > 0.01 {
-            if preferLettersOnly && btn.keyKind != .letter && btn.keyKind != .symbol {
-                continue
-            }
-            let rect = frame(of: btn)
-            let isPreferred = !nextPreferredLetters.isEmpty
-                && btn.keyKind == .letter
-                && (btn.keyLetter.map { nextPreferredLetters.contains($0) } ?? false)
-            let hitPadX: CGFloat = isPreferred ? 9 : 6
-            let hitPadY: CGFloat = isPreferred ? 10 : 8
-            if rect.insetBy(dx: -hitPadX, dy: -hitPadY).contains(point) {
-                let dx = point.x - rect.midX
-                let dy = point.y - rect.midY
-                let dist = hypot(dx, dy)
-                // 对高概率下一拼音字母赋予 0.72 距离加权（等价于隐形热区向外扩大 ~35%）
-                let score = isPreferred ? dist * 0.72 : dist
-                if score < bestScore {
-                    bestScore = score
-                    best = btn
+        let visibleKeys = keys.filter { !$0.isHidden && $0.alpha > 0.01 }
+        guard !visibleKeys.isEmpty else { return nil }
+
+        let candidates = preferLettersOnly
+            ? visibleKeys.filter { $0.keyKind == .letter || $0.keyKind == .symbol }
+            : visibleKeys
+        let pool = candidates.isEmpty ? visibleKeys : candidates
+
+        // 若手指明确落在功能键（空格/删除/回车/123/中英）实体矩形内，直接命中不参与字母概率抢夺
+        if !preferLettersOnly {
+            for btn in pool where btn.keyKind != .letter && btn.keyKind != .symbol {
+                let rect = frame(of: btn)
+                if rect.contains(rawPoint) || rect.contains(point) {
+                    return btn
                 }
             }
         }
-        if let best { return best }
 
-        // 二级吸附兜底：点在 26 键第二行左右缩进留白或键间缝隙时，吸附距离边缘最近的键（≤ 24pt）
-        var fallback: NBTypingKeyButton?
-        var fallbackEdgeDist = CGFloat.greatestFiniteMagnitude
-        for btn in keys where !btn.isHidden && btn.alpha > 0.01 {
-            if preferLettersOnly && btn.keyKind != .letter && btn.keyKind != .symbol {
-                continue
-            }
+        var best: NBTypingKeyButton?
+        var bestScore = CGFloat.greatestFiniteMagnitude
+        let hasProbModel = !letterWeights.isEmpty
+
+        for btn in pool {
             let rect = frame(of: btn)
+            // 边缘距离（在键内为 0）与归一化中心距离组合，形成平滑无断层的 Voronoi 场
             let clampedX = max(rect.minX, min(point.x, rect.maxX))
             let clampedY = max(rect.minY, min(point.y, rect.maxY))
             let edgeDist = hypot(point.x - clampedX, point.y - clampedY)
-            if edgeDist <= 24, edgeDist < fallbackEdgeDist {
-                fallbackEdgeDist = edgeDist
-                fallback = btn
+            // 水平容错略宽、垂直略严（降低上下串行），与边缘距离叠加
+            let centerDist = hypot((point.x - rect.midX) * 0.85, (point.y - rect.midY) * 1.10)
+            var score = edgeDist * 1.25 + centerDist * 0.45
+
+            if hasProbModel, btn.keyKind == .letter, let letter = btn.keyLetter {
+                let w = letterWeights[letter] ?? 0.35
+                // 仅在落点处于近邻竞争带（边缘外 26pt 内）才施加概率偏置，
+                // 高频合法字母获得最多 -9.5pt 虚拟距离优势，不可能字母（如中文首字 v）施加 +9pt 惩罚
+                if edgeDist <= 26 {
+                    let probBias = (w - 0.5) * 19.0
+                    score -= probBias
+                }
+            }
+
+            if score < bestScore {
+                bestScore = score
+                best = btn
             }
         }
-        return fallback
+        return best
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -2386,8 +2472,9 @@ private final class NBKeyGridRouterView: UIView {
             }
 
             let pt = touch.location(in: self)
-            let keyFrame = frame(of: session.currentKey)
-            if session.isSwipeUpActive || keyFrame.insetBy(dx: -36, dy: -36).contains(pt) {
+            // 极度宽容抬手提交：只要没有明确向上滑出键盘超过 80pt（主动取消意图），一律提交当前高亮键
+            let draggedFarAway = pt.y < -80
+            if session.isSwipeUpActive || !draggedFarAway {
                 onKeyCommit?(session.currentKey, session.isSwipeUpActive)
             } else {
                 onKeyCancel?(session.currentKey)
@@ -2632,6 +2719,7 @@ private final class NBToolbarIconButton: UIButton {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        backgroundColor = UIColor(white: 0.5, alpha: 0.006)
         pillLayer.cornerRadius = 10
         pillLayer.cornerCurve = .continuous
         layer.insertSublayer(pillLayer, at: 0)
@@ -2704,10 +2792,15 @@ private final class NBToolbarIconButton: UIButton {
 
     override var isHighlighted: Bool {
         didSet {
-            UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.90, y: 0.90) : .identity
-                self.alpha = self.isHighlighted ? 0.65 : 1.0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if isHighlighted {
+                let dark = traitCollection.userInterfaceStyle == .dark
+                pillLayer.backgroundColor = (dark ? UIColor(white: 1.0, alpha: 0.24) : UIColor(white: 0.0, alpha: 0.14)).cgColor
+            } else {
+                pillLayer.backgroundColor = pillColor.resolvedColor(with: traitCollection).cgColor
             }
+            CATransaction.commit()
         }
     }
 
@@ -3232,5 +3325,182 @@ final class NBVoiceParticleRibbonView: UIView {
                 ctx.restoreGState()
             }
         }
+    }
+}
+
+// MARK: - 中英双语上下文概率热区模型（驱动 26 键 Voronoi 变形场）
+
+private enum NBKeyProbabilityModel {
+    private static let allLetters = Array("abcdefghijklmnopqrstuvwxyz").map { String($0) }
+
+    /// 中文 26 键全拼起手字母先验权重（v 永远不能作中文拼音首字母，i/u 极低，高频声母高权）
+    private static let zhStartWeights: [String: CGFloat] = [
+        "d": 0.98, "s": 0.96, "z": 0.96, "y": 0.95, "j": 0.95, "w": 0.94, "x": 0.93,
+        "h": 0.92, "g": 0.91, "b": 0.90, "l": 0.90, "m": 0.88, "n": 0.88, "q": 0.86,
+        "t": 0.86, "c": 0.85, "f": 0.82, "k": 0.82, "p": 0.78, "r": 0.75,
+        "a": 0.72, "e": 0.72, "o": 0.65,
+        "i": 0.08, "u": 0.08, "v": 0.02,
+    ]
+
+    /// 英文起手字母先验权重
+    private static let enStartWeights: [String: CGFloat] = [
+        "t": 1.00, "a": 0.96, "s": 0.95, "i": 0.94, "o": 0.92, "c": 0.90, "p": 0.88,
+        "m": 0.86, "w": 0.86, "h": 0.85, "b": 0.84, "f": 0.82, "d": 0.82, "r": 0.80,
+        "e": 0.80, "n": 0.78, "l": 0.76, "g": 0.74, "u": 0.70, "k": 0.62, "v": 0.56,
+        "j": 0.52, "y": 0.58, "q": 0.45, "z": 0.30, "x": 0.25,
+    ]
+
+    /// 英文高频 2-gram 条件后继表（按频次递减）
+    private static let enBigrams: [Character: [String]] = [
+        "a": ["n", "t", "r", "l", "s", "c", "i", "d", "m", "p", "y", "g"],
+        "b": ["e", "o", "a", "u", "i", "l", "r", "y"],
+        "c": ["o", "h", "a", "e", "k", "l", "i", "r", "t", "u"],
+        "d": ["e", "i", "o", "a", "s", "u", "r", "y"],
+        "e": ["r", "n", "s", "d", "a", "l", "t", "c", "m", "v", "x", "e"],
+        "f": ["o", "i", "e", "a", "r", "u", "l", "t"],
+        "g": ["e", "o", "h", "a", "r", "i", "u", "l", "s", "n"],
+        "h": ["e", "a", "i", "o", "u", "t", "y"],
+        "i": ["n", "s", "t", "c", "l", "o", "g", "d", "m", "r", "f", "e"],
+        "j": ["u", "o", "a", "e", "i"],
+        "k": ["e", "i", "n", "s", "a", "o"],
+        "l": ["e", "i", "o", "a", "l", "y", "u", "d", "s"],
+        "m": ["e", "a", "o", "i", "u", "p", "b", "y"],
+        "n": ["g", "d", "t", "e", "o", "i", "s", "a", "c", "k", "u"],
+        "o": ["n", "r", "u", "f", "t", "m", "l", "w", "s", "p", "o", "d"],
+        "p": ["e", "r", "o", "a", "l", "i", "u", "h", "p"],
+        "q": ["u"],
+        "r": ["e", "i", "o", "a", "s", "t", "y", "u", "d", "n"],
+        "s": ["t", "e", "h", "o", "a", "i", "u", "s", "p", "c", "k", "m"],
+        "t": ["h", "e", "o", "i", "a", "r", "u", "s", "y", "t"],
+        "u": ["r", "s", "n", "t", "l", "p", "c", "m", "e", "g", "d"],
+        "v": ["e", "i", "a", "o"],
+        "w": ["h", "i", "a", "e", "o", "r"],
+        "x": ["p", "t", "c", "i", "e", "a"],
+        "y": ["o", "e", "s", "i", "a", "t"],
+        "z": ["e", "a", "o", "i", "z"],
+    ]
+
+    /// 中文 26 键根据当前拼音串返回 26 个字母的上下文概率权重（0.02 ~ 1.0）
+    static func chineseWeights(for preedit: String) -> [String: CGFloat] {
+        // 只取最后一个正在拼写的音节片段（以空格/分词符 ' 切分）
+        let rawTail = preedit.lowercased().split(whereSeparator: { $0 == " " || $0 == "'" || $0 == "’" }).last.map(String.init) ?? ""
+        let letters = rawTail.filter { $0 >= "a" && $0 <= "z" }
+        guard let last = letters.last else {
+            return zhStartWeights
+        }
+
+        // 先给所有字母设置基础权重（简拼新音节的底分），再按当前音节状态拉高合法后继
+        var w: [String: CGFloat] = [:]
+        for ch in allLetters {
+            w[ch] = (zhStartWeights[ch] ?? 0.5) * 0.42
+        }
+        w["v"] = 0.02
+
+        let tail2 = String(letters.suffix(2))
+        let tail3 = String(letters.suffix(3))
+
+        // 1. 鼻韵尾 an / en / in / on → 下一个极高频是 g（ang / eng / ing / ong），如点在 GHVB 之间必中 G
+        if tail2 == "an" || tail2 == "en" || tail2 == "in" || tail2 == "on" {
+            w["g"] = 1.00
+            // 也可能直接开启下一个音节，适当拉高声母
+            for (k, base) in zhStartWeights where k != "v" && k != "i" && k != "u" {
+                w[k] = max(w[k] ?? 0.3, base * 0.72)
+            }
+            return w
+        }
+
+        // 2. 双字母声母 zh / ch / sh → 紧接必然是韵母
+        if tail2 == "zh" || tail2 == "ch" || tail2 == "sh" {
+            for (k, v) in ["a": 0.98, "e": 0.98, "i": 1.00, "o": 0.90, "u": 0.98] as [String: CGFloat] {
+                w[k] = v
+            }
+            return w
+        }
+
+        // 3. 完整后鼻音 ang / eng / ing / ong → 音节已结束，大概率开启新音节声母
+        if tail3 == "ang" || tail3 == "eng" || tail3 == "ing" || tail3 == "ong" {
+            return zhStartWeights
+        }
+
+        // 4. 按尾字母分流
+        switch last {
+        case "z", "c", "s":
+            // z/c/s 之后最高频是 h（zh/ch/sh），其次是合法韵母
+            w["h"] = 1.00
+            for (k, v) in ["a": 0.90, "e": 0.88, "i": 0.92, "o": 0.88, "u": 0.92] as [String: CGFloat] {
+                w[k] = v
+            }
+        case "j", "q", "x":
+            // j/q/x 只能接 i / u（如 ji/qi/xi/ju/qu/xu）
+            w["i"] = 1.00
+            w["u"] = 0.98
+            w["a"] = 0.14; w["e"] = 0.14; w["o"] = 0.14
+        case "n", "l":
+            // n/l 支持韵母含 v（nv/lv），同时也可以开启新音节
+            for (k, v) in ["i": 0.98, "a": 0.95, "e": 0.95, "o": 0.88, "u": 0.92, "v": 0.78] as [String: CGFloat] {
+                w[k] = v
+            }
+        case "b", "p", "m":
+            for (k, v) in ["a": 0.98, "e": 0.94, "i": 0.98, "o": 0.94, "u": 0.94] as [String: CGFloat] {
+                w[k] = v
+            }
+        case "f":
+            for (k, v) in ["a": 0.98, "e": 0.96, "o": 0.90, "u": 0.98] as [String: CGFloat] {
+                w[k] = v
+            }
+            w["i"] = 0.10
+        case "d", "t", "g", "k", "h", "r":
+            for (k, v) in ["a": 0.96, "e": 0.98, "i": 0.94, "o": 0.92, "u": 0.96] as [String: CGFloat] {
+                w[k] = v
+            }
+            if last == "g" || last == "k" || last == "h" || last == "r" {
+                w["i"] = 0.15
+            }
+        case "w":
+            for (k, v) in ["o": 1.00, "e": 0.98, "a": 0.96, "u": 0.94] as [String: CGFloat] {
+                w[k] = v
+            }
+            w["i"] = 0.10
+        case "y":
+            for (k, v) in ["i": 1.00, "a": 0.96, "e": 0.96, "o": 0.96, "u": 0.96] as [String: CGFloat] {
+                w[k] = v
+            }
+        case "a":
+            // a 可接 i/o/n 或开启新音节
+            for (k, base) in zhStartWeights where k != "v" { w[k] = base * 0.70 }
+            w["n"] = 1.00; w["i"] = 0.96; w["o"] = 0.96
+        case "e":
+            for (k, base) in zhStartWeights where k != "v" { w[k] = base * 0.72 }
+            w["n"] = 1.00; w["i"] = 0.95; w["r"] = 0.85
+        case "i":
+            for (k, base) in zhStartWeights where k != "v" { w[k] = base * 0.70 }
+            w["n"] = 1.00; w["a"] = 0.96; w["e"] = 0.94; w["u"] = 0.92; w["o"] = 0.88
+        case "o":
+            for (k, base) in zhStartWeights where k != "v" { w[k] = base * 0.70 }
+            w["u"] = 0.98; w["n"] = 0.98
+        case "u":
+            for (k, base) in zhStartWeights where k != "v" { w[k] = base * 0.70 }
+            w["a"] = 0.96; w["e"] = 0.94; w["i"] = 0.96; w["o"] = 0.96; w["n"] = 0.96
+        default:
+            return zhStartWeights
+        }
+        return w
+    }
+
+    /// 英文 26 键根据当前已输前缀返回 26 个字母的 2-gram 条件概率权重（0.15 ~ 1.0）
+    static func englishWeights(for prefix: String) -> [String: CGFloat] {
+        guard let last = prefix.lowercased().last else {
+            return enStartWeights
+        }
+        var w: [String: CGFloat] = [:]
+        for ch in allLetters { w[ch] = 0.22 }
+        if let nexts = enBigrams[last] {
+            for (idx, ch) in nexts.enumerated() {
+                // 排名越靠前后继权重越高（1.00 递减至 0.62）
+                let score = max(0.62, 1.00 - CGFloat(idx) * 0.045)
+                w[ch] = score
+            }
+        }
+        return w
     }
 }
