@@ -1730,7 +1730,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         defer { refreshCandidateUI() }
         repeat {
             let previous = activeEngine.state
-            if previous.candidates.isEmpty {
+            guard let first = previous.candidates.first, !first.requiresExplicitSelection else {
                 // 九键数字是待选的拼音编码，只有明确点「数字」才能原样上屏。
                 guard !layout.isT9, allowRaw, !previous.hasMoreCandidates, previous.selectedSyllableIndex == nil,
                       let raw = activeEngine.commitRaw() else { return false }
@@ -2519,7 +2519,8 @@ extension NBTypingKeyboardView: UICollectionViewDataSource, UICollectionViewDele
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: NBCandidateChipCell.reuseID, for: indexPath) as! NBCandidateChipCell
-        cell.configure(text: displayedCandidates[indexPath.item].text, isFirst: indexPath.item == 0,
+        let item = displayedCandidates[indexPath.item]
+        cell.configure(text: item.text, isFirst: indexPath.item == 0 && !item.requiresExplicitSelection,
                        inDrawer: collectionView === candidateDrawerCollectionView, palette: palette())
         return cell
     }
@@ -2556,7 +2557,7 @@ extension NBTypingKeyboardView: UICollectionViewDataSource, UICollectionViewDele
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
         guard displayedCandidates.indices.contains(indexPath.item) else { return .zero }
         let text = displayedCandidates[indexPath.item].text as NSString
-        let font = NBCandidateChipCell.font(first: indexPath.item == 0)
+        let font = NBCandidateChipCell.font(first: indexPath.item == 0 && !displayedCandidates[indexPath.item].requiresExplicitSelection)
         let textWidth = ceil(text.size(withAttributes: [.font: font]).width)
         if collectionView === candidateCollectionView {
             return CGSize(width: max(46, textWidth + 26), height: max(1, collectionView.bounds.height))

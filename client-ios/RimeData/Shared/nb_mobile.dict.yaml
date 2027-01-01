@@ -2,9 +2,10 @@
 # encoding: utf-8
 # 补充精简基础表缺失的整词。权重低于本版基础词表截点 7375，优先于同音自组句。
 # 「明天晚上」「明天早上」九键同码，保留原先的首选，同时允许改选。
+# 「你在吗」「你在哪」九键同码，优先显示问候语。
 ---
 name: nb_mobile
-version: "1.1"
+version: "1.2"
 sort: by_weight
 use_preset_vocabulary: false
 ...
@@ -81,3 +82,58 @@ use_preset_vocabulary: false
 明天早上	ming tian zao shang	7100
 早点休息	zao dian xiu xi	7300
 一路顺风	yi lu shun feng	7300
+
+# 通话和消息
+回电话	hui dian hua	7300
+# 轻量补足「下班／晚点再回电话」，同时保留「正在」的分词，避免「我正再回电话」。
+再回电话	zai hui dian hua	30
+正在回电话	zheng zai hui dian hua	500
+回个电话	hui ge dian hua	7300
+接个电话	jie ge dian hua	7300
+回信息	hui xin xi	7300
+回微信	hui wei xin	7300
+回个消息	hui ge xiao xi	7300
+你在吗	ni zai ma	7300
+发定位	fa ding wei	7300
+发地址	fa di zhi	7300
+发链接	fa lian jie	7300
+发文件	fa wen jian	7300
+把地址	ba di zhi	7300
+把文件	ba wen jian	7300
+
+# 会议和工具
+开完会	kai wan hui	7300
+开个会	kai ge hui	7300
+在开会	zai kai hui	7300
+开会前	kai hui qian	7300
+开会后	kai hui hou	7300
+语音输入法	yu yin shu ru fa	7300
+共享屏幕	gong xiang ping mu	7300
+想试试	xiang shi shi	7300
+我想试试	wo xiang shi shi	7300
+
+# 约时间
+晚点回	wan dian hui	7300
+晚点到	wan dian dao	7300
+晚点发	wan dian fa	7300
+晚点见	wan dian jian	7300
+我晚点	wo wan dian	7300
+什么时候到	shen me shi hou dao	7300
+什么时候来	shen me shi hou lai	7300
+什么时候走	shen me shi hou zou	7300
+什么时候回	shen me shi hou hui	7300
+什么时候有空	shen me shi hou you kong	7300
+有空了	you kong le	7300
+
+# 出行和接送
+去公司	qu gong si	7300
+去学校	qu xue xiao	7300
+去机场	qu ji chang	7300
+去车站	qu che zhan	7300
+你在哪	ni zai na	7200
+你到了没	ni dao le mei	7300
+来接我	lai jie wo	7300
+我去接你	wo qu jie ni	7300
+到家没	dao jia mei	7300
+到家后	dao jia hou	7300
+几点到家	ji dian dao jia	7300

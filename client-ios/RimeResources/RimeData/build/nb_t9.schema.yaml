@@ -4,7 +4,7 @@ __build_info:
     default: 1798186069
     default.custom: 0
     nb_t9.custom: 0
-    nb_t9.schema: 1798774429
+    nb_t9.schema: 1798778701
 engine:
   filters:
     - uniquifier
@@ -47,5 +47,8 @@ translator:
   enable_sentence: true
   enable_user_dict: true
   initial_quality: 1.0
+  max_homophones: 3
+  max_sentences: 3
   prism: nb_t9
+  sentence_cutoff_threshold: 0.01
   spelling_hints: 16

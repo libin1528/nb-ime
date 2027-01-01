@@ -4,7 +4,7 @@ __build_info:
     default: 1798186069
     default.custom: 0
     nb_pinyin.custom: 0
-    nb_pinyin.schema: 1798186069
+    nb_pinyin.schema: 1798778701
 engine:
   filters:
     - uniquifier
@@ -47,4 +47,7 @@ translator:
   enable_sentence: true
   enable_user_dict: true
   initial_quality: 1.0
+  max_homophones: 3
+  max_sentences: 3
   prism: nb_pinyin
+  sentence_cutoff_threshold: 0.01

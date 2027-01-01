@@ -149,6 +149,10 @@ translator:
   prism: nb_pinyin
   enable_user_dict: true
   enable_sentence: true
+  max_homophones: 3
+  max_sentences: 3
+  # 收窄低置信度的组句备选，给整词和分段选字留出位置。
+  sentence_cutoff_threshold: 0.01
   enable_completion: true
   initial_quality: 1.0
 """
@@ -191,6 +195,10 @@ translator:
   prism: nb_t9
   enable_user_dict: true
   enable_sentence: true
+  max_homophones: 3
+  max_sentences: 3
+  # 收窄低置信度的组句备选，给整词和分段选字留出位置。
+  sentence_cutoff_threshold: 0.01
   enable_completion: true
   spelling_hints: 16
   initial_quality: 1.0

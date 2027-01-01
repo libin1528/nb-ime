@@ -24,6 +24,8 @@ public struct NBRimeSnapshot: Equatable, Sendable {
     public let rawInput: String
     public let confirmedPrefix: String
     public let hasMoreCandidates: Bool
+    /// 当前高亮的转换段之后是否还有原码。例如 wifi 只转换了首字母 w。
+    public fileprivate(set) var hasUnconvertedTail = false
     // 仅同一轮组字可续取，即使重打了完全相同的拼音也不复用旧候选。
     fileprivate var revision: UInt64 = 0
 
@@ -314,6 +316,7 @@ public final class NBRimeSession {
             preedit: snapshot.preedit, candidates: items, rawInput: snapshot.rawInput,
             confirmedPrefix: snapshot.confirmedPrefix, hasMoreCandidates: hasMore
         )
+        next.hasUnconvertedTail = snapshot.hasUnconvertedTail
         next.revision = revision
         return next
     }
@@ -405,6 +408,8 @@ public final class NBRimeSession {
             preedit: preedit, candidates: page.items, committed: committed, rawInput: raw,
             confirmedPrefix: confirmed, hasMoreCandidates: page.hasMore
         )
+        let end = Int(context.composition.sel_end)
+        snapshot.hasUnconvertedTail = end > offset && end < preedit.utf8.count
         snapshot.revision = revision
         return snapshot
     }

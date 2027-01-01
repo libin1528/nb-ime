@@ -6,13 +6,16 @@ import Darwin
 struct NBCandidateItem: Equatable {
     let text: String
     let comment: String?
-    /// 若来自 Rime 原生候选，记录其真实索引以保持词频自学习；nil 表示来自个人热词置顶层
+    /// 原生候选即使调序也按真实索引确认和学习。个人词、英文直出没有索引。
     let rimeIndex: Int?
+    /// 弱匹配只允许手动点选，不能由空格、标点、切换键或听写代选。
+    let requiresExplicitSelection: Bool
 
-    init(_ text: String, comment: String? = nil, rimeIndex: Int? = nil) {
+    init(_ text: String, comment: String? = nil, rimeIndex: Int? = nil, requiresExplicitSelection: Bool = false) {
         self.text = text
         self.comment = comment
         self.rimeIndex = rimeIndex
+        self.requiresExplicitSelection = requiresExplicitSelection
     }
 }
 
@@ -54,9 +57,16 @@ protocol NBInputEngine: AnyObject {
 final class NBPersonalLexiconIndex {
     static let shared = NBPersonalLexiconIndex()
 
+    enum Kind: Equatable { case full, initials, prefix }
+    struct Hit: Equatable {
+        let word: String
+        let kind: Kind
+    }
+
     private struct Entry {
         let word: String
         let fullPinyin: String
+        let syllableEnds: [Int]
         let initials: String
         let t9Full: String
         let t9Initials: String
@@ -84,35 +94,22 @@ final class NBPersonalLexiconIndex {
         lock.unlock()
         guard !unchanged else { return }
 
-        var words: [String] = []
+        var words: [HotwordLexicon.Entry] = []
         var seen = Set<String>()
 
-        func addCandidate(_ raw: String) {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.count >= 2, trimmed.count <= 16, !seen.contains(trimmed) else { return }
-            // 仅索引含中文或纯英文专有名词
-            let hasLetterOrCJK = trimmed.unicodeScalars.contains {
-                CharacterSet.letters.contains($0) || (0x4E00...0x9FFF).contains($0.value)
-            }
-            guard hasLetterOrCJK else { return }
-            seen.insert(trimmed)
-            words.append(trimmed)
+        func addCandidate(_ entry: HotwordLexicon.Entry) {
+            let term = entry.term
+            guard words.count < 400, (2...16).contains(term.count),
+                  term.contains(where: \.isLetter), seen.insert(term.lowercased()).inserted else { return }
+            words.append(entry)
         }
 
-        // 1. hotwords.txt：每行一个热词，支持 "正确词 -> 纠错" 或纯词条
-        for line in hotwordsRaw.components(separatedBy: .newlines) {
-            let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if clean.isEmpty || clean.hasPrefix("#") { continue }
-            if let arrow = clean.range(of: "->") {
-                addCandidate(String(clean[..<arrow.lowerBound]))
-            } else if let eq = clean.range(of: "=") {
-                addCandidate(String(clean[..<eq.lowerBound]))
-            } else {
-                addCandidate(clean)
-            }
+        // 与设置页共用 ReplaceRule 的解析及归并规则。只有 ~= 的左侧可作额外读音。
+        for entry in HotwordLexicon.parse(hotwordsRaw.components(separatedBy: .newlines)).entries {
+            addCandidate(entry)
         }
 
-        // 2. memory.md：提取常见列表项/引号词/专有名词（如 "- 张三：..." 中的 "张三"）
+        // memory.md 只收录列表项的名称，例如「- 张三：…」中的「张三」。
         for line in memoryRaw.components(separatedBy: .newlines) {
             var s = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if s.isEmpty || s.hasPrefix("#") { continue }
@@ -122,65 +119,97 @@ final class NBPersonalLexiconIndex {
             for sep in ["：", ":", "（", "(", "—", " - "] {
                 if let r = s.range(of: sep) {
                     let head = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
-                    if head.count >= 2 && head.count <= 10 {
-                        addCandidate(head)
+                    if head.count >= 2 && head.count <= 10 && !ReplaceRule.isRule(head) {
+                        addCandidate(HotwordLexicon.Entry(term: head))
                     }
                     break
                 }
             }
         }
 
-        let built = words.prefix(400).compactMap { Self.buildEntry(for: $0) }
+        let built = words.flatMap { entry in
+            ([entry.term] + entry.aliases).flatMap { Self.buildEntries(word: entry.term, reading: $0) }
+        }
         lock.lock()
         entries = built
         lastSignature = sig
         lock.unlock()
     }
 
-    func match(input: String, isT9: Bool) -> [String] {
-        let key = input.lowercased().replacingOccurrences(of: "'", with: "").replacingOccurrences(of: " ", with: "")
+    func match(input: String, isT9: Bool) -> [Hit] {
+        var key = ""
+        var cuts: [Int] = []
+        for ch in input.lowercased() {
+            if ch == "'" || ch == " " || ch == "’" {
+                guard !key.isEmpty, cuts.last != key.utf8.count else { return [] }
+                cuts.append(key.utf8.count)
+            } else {
+                let letter: Character = ch == "ü" ? "v" : ch
+                guard letter.isASCII, isT9 ? ("2"..."9").contains(letter) : (letter.isLetter || letter.isNumber)
+                else { return [] }
+                key.append(letter)
+            }
+        }
+        guard key.utf8.count >= 2 else { return [] }
         lock.lock()
         let snapshot = entries
         lock.unlock()
-        guard key.count >= 2, !snapshot.isEmpty else { return [] }
 
-        var exact: [String] = []
-        var prefix: [String] = []
+        var fullHits: [Hit] = []
+        var initialHits: [Hit] = []
+        var prefixHits: [Hit] = []
+        let allowPrefix = key.utf8.count >= 3
         for entry in snapshot {
             let full = isT9 ? entry.t9Full : entry.fullPinyin
             let initCode = isT9 ? entry.t9Initials : entry.initials
-            if full == key || initCode == key {
-                exact.append(entry.word)
-            } else if key.count >= 3 && (full.hasPrefix(key) || initCode.hasPrefix(key)) {
-                prefix.append(entry.word)
+            // 全拼显式分界必须落在音节末尾（fan'gan 与 fang'an）。简拼每个字符都是一个音节。
+            let fullMatch = full.hasPrefix(key) && cuts.allSatisfy(entry.syllableEnds.contains)
+            if fullMatch && full == key {
+                fullHits.append(Hit(word: entry.word, kind: .full))
+            } else if initCode == key {
+                initialHits.append(Hit(word: entry.word, kind: .initials))
+            } else if allowPrefix && (fullMatch || initCode.hasPrefix(key)) {
+                prefixHits.append(Hit(word: entry.word, kind: .prefix))
             }
-            if exact.count + prefix.count >= 4 { break }
         }
-        return Array((exact + prefix).prefix(3))
+        // 同一标准词可对应多个读音，扫完整个索引后再按最强匹配去重、截断。
+        var seen = Set<String>()
+        var hits: [Hit] = []
+        for group in [fullHits, initialHits, prefixHits] {
+            for hit in group where seen.insert(hit.word).inserted {
+                hits.append(hit)
+                if hits.count == 3 { return hits }
+            }
+        }
+        return hits
     }
 
-    private static func buildEntry(for word: String) -> Entry? {
-        let mutable = NSMutableString(string: word) as CFMutableString
-        CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
-        CFStringTransform(mutable, nil, kCFStringTransformStripCombiningMarks, false)
-        let latin = (mutable as String).lowercased()
-
-        let tokens = latin
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }
-        guard !tokens.isEmpty else { return nil }
-
-        let fullPinyin = tokens.joined()
-        let initials = tokens.compactMap { $0.first.map(String.init) }.joined()
-        guard !fullPinyin.isEmpty else { return nil }
-
-        return Entry(
-            word: word,
-            fullPinyin: fullPinyin,
-            initials: initials,
-            t9Full: toT9(fullPinyin),
-            t9Initials: toT9(initials)
+    private static func buildEntries(word: String, reading: String) -> [Entry] {
+        // 保留整段汉字供系统按上下文转写多音字，避免「学校AI」的末音与英文粘连。
+        let source = reading.replacingOccurrences(
+            of: #"(?<=\p{Han})(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=\p{Han})"#,
+            with: " ", options: .regularExpression
         )
+        let mutable = NSMutableString(string: source) as CFMutableString
+        CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        let latin = (mutable as String).lowercased()
+        // 去声调前识别 ü，保留原有 u 拼法，同时支持标准键位 v。
+        let withV = String(latin.map { "üǖǘǚǜ".contains($0) ? "v" : $0 })
+        return (withV == latin ? [latin] : [withV, latin]).compactMap { variant in
+            let tokens = variant.folding(options: .diacriticInsensitive, locale: nil)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+            guard !tokens.isEmpty else { return nil }
+            var full = ""
+            var ends: [Int] = []
+            for token in tokens {
+                full += token
+                ends.append(full.utf8.count)
+            }
+            let initials = String(tokens.compactMap(\.first))
+            return Entry(word: word, fullPinyin: full, syllableEnds: ends, initials: initials,
+                         t9Full: toT9(full), t9Initials: toT9(initials))
+        }
     }
 
     private static func toT9(_ text: String) -> String {
@@ -196,7 +225,7 @@ final class NBPersonalLexiconIndex {
             case "p", "q", "r", "s": out.append("7")
             case "t", "u", "v": out.append("8")
             case "w", "x", "y", "z": out.append("9")
-            default: break
+            default: out.append(ch)
             }
         }
         return out
@@ -629,7 +658,7 @@ final class NBRimeInputEngine: NBInputEngine {
         NBRimeSession.shared.clearComposition()
     }
 
-    // MARK: - 组装候选词、T9 音节筛选与个人热词置顶
+    // MARK: - 组装候选词、T9 音节筛选与个人词调序
 
     private func rebuildState() {
         let rawInput = lastSnapshot.rawInput
@@ -650,56 +679,15 @@ final class NBRimeInputEngine: NBInputEngine {
         var items: [NBCandidateItem] = []
         var seenText = Set<String>()
 
-        // 1. 个人热词与记忆优先置顶（未锁定音节时生效）
-        if !hasConfirmedText && lockedSyllables.isEmpty {
-            let hotHits = NBPersonalLexiconIndex.shared.match(input: rawInput, isT9: isT9)
-            for word in hotHits where !seenText.contains(word) {
-                seenText.insert(word)
-                items.append(NBCandidateItem(word, comment: "记忆", rimeIndex: nil))
-            }
-        }
-
         // 按完整的读音序列过滤，再按候选文本去重。ni 不能把 ning 混进来。
         for c in lastSnapshot.candidates {
             guard !isT9 || t9Choices.include(c, locks: lockedSyllables), seenText.insert(c.text).inserted else { continue }
             items.append(NBCandidateItem(c.text, comment: c.comment, rimeIndex: c.index))
         }
 
-        // 2.5 常用模糊音轻量补全（无需重编 prism，实时生效）
-        if !hasConfirmedText && !isT9 && fuzzyPinyinEnabled && items.count < 8 {
-            let fuzzyVariants = Self.generateFuzzyVariants(for: rawInput)
-            for variant in fuzzyVariants where variant != rawInput {
-                let extraHits = NBPersonalLexiconIndex.shared.match(input: variant, isT9: false)
-                for word in extraHits where !seenText.contains(word) {
-                    seenText.insert(word)
-                    items.append(NBCandidateItem(word, comment: "模糊", rimeIndex: nil))
-                }
-            }
-        }
-
-        // 2.6 中文 26 键免切中英混输（带缓存，避免每敲一字母都在主线程阻塞查系统词典）
-        if !hasConfirmedText && !isT9 && mixedEnglishEnabled && rawInput.count >= 2 && rawInput.count <= 14
-            && rawInput.allSatisfy({ $0.isASCII && $0.isLetter }) {
-            let lowerRaw = rawInput.lowercased()
-            let isRealEnglish: Bool
-            if let cached = englishWordCache[lowerRaw] {
-                isRealEnglish = cached
-            } else {
-                let nsRaw = rawInput as NSString
-                let range = NSRange(location: 0, length: nsRaw.length)
-                let ok = englishChecker.rangeOfMisspelledWord(in: rawInput, range: range, startingAt: 0, wrap: false, language: "en_US").location == NSNotFound
-                if englishWordCache.count > 512 { englishWordCache.removeAll(keepingCapacity: true) }
-                englishWordCache[lowerRaw] = ok
-                isRealEnglish = ok
-            }
-            if isRealEnglish && !seenText.contains(rawInput) {
-                seenText.insert(rawInput)
-                let insertPos = min(items.count, items.isEmpty ? 0 : 2)
-                items.insert(NBCandidateItem(rawInput, comment: "EN", rimeIndex: nil), at: insertPos)
-            } else if !seenText.contains(rawInput) {
-                seenText.insert(rawInput)
-                items.append(NBCandidateItem(rawInput, comment: "EN", rimeIndex: nil))
-            }
+        // 已确认的文字和显式选音是硬约束。整串匹配不能绕过这些约束。
+        if !hasConfirmedText && lockedSyllables.isEmpty {
+            mergeSuggestions(into: &items, seen: &seenText, raw: rawInput)
         }
 
         state = NBInputEngineState(
@@ -709,6 +697,72 @@ final class NBRimeInputEngine: NBInputEngine {
             confirmedPrefix: lastSnapshot.confirmedPrefix
         )
         if isT9 { updateT9Display() } else { updateCaretStops() }
+    }
+
+    /// 仅在原码改变时合并一次。分页沿用原始索引，只向尾部追加。
+    private func mergeSuggestions(into items: inout [NBCandidateItem], seen: inout Set<String>, raw: String) {
+        let lexicon = NBPersonalLexiconIndex.shared
+        let hits = lexicon.match(input: raw, isT9: isT9)
+        let nativeCount = items.count
+        // 完整的引擎首选包含用户学习结果，不能被同音专名覆盖。原码只转换了一半时，
+        // 可以优先给完整的个人词，例如带英文的专有名词。
+        var position = lastSnapshot.hasUnconvertedTail ? 0 : min(1, nativeCount)
+        for hit in hits where hit.kind == .full {
+            let item: NBCandidateItem
+            if seen.insert(hit.word).inserted {
+                item = NBCandidateItem(hit.word, comment: "记忆")
+            } else {
+                guard let index = items.firstIndex(where: { $0.text == hit.word }), index >= position else { continue }
+                item = items.remove(at: index)
+            }
+            items.insert(item, at: position)
+            position += 1
+        }
+
+        // 保住前三项中文候选。简拼和前缀不能覆盖 Rime 的同文候选，也不自动上屏。
+        var suggestionIndex = max(position, min(3, items.count))
+        for hit in hits where hit.kind != .full && seen.insert(hit.word).inserted {
+            let item = NBCandidateItem(hit.word, comment: hit.kind == .initials ? "简拼" : "补全",
+                                       requiresExplicitSelection: true)
+            items.insert(item, at: suggestionIndex)
+            suggestionIndex += 1
+        }
+
+        if !isT9 && mixedEnglishEnabled && (2...14).contains(raw.utf8.count)
+            && raw.allSatisfy({ $0.isASCII && $0.isLetter }) && seen.insert(raw).inserted {
+            let word = isEnglishWord(raw)
+            // 没有中文解码时保留原码入口。短英文与合法拼音重合时让出常用汉字。
+            let index: Int
+            if nativeCount == 0 || (word && lastSnapshot.hasUnconvertedTail) {
+                index = position
+            } else if word {
+                index = max(suggestionIndex, min(items.count, raw.count <= 3 ? 5 : 3))
+            } else {
+                index = items.count
+            }
+            items.insert(NBCandidateItem(raw, comment: "EN"), at: index)
+        }
+
+        if !isT9 && fuzzyPinyinEnabled && items.count < 8 && !raw.contains("'") {
+            for variant in Self.generateFuzzyVariants(for: raw) {
+                for hit in lexicon.match(input: variant, isT9: false)
+                    where hit.kind == .full && seen.insert(hit.word).inserted {
+                    items.append(NBCandidateItem(hit.word, comment: "模糊", requiresExplicitSelection: true))
+                }
+            }
+        }
+    }
+
+    private func isEnglishWord(_ raw: String) -> Bool {
+        let key = raw.lowercased()
+        if let cached = englishWordCache[key] { return cached }
+        let range = NSRange(location: 0, length: raw.utf16.count)
+        let result = englishChecker.rangeOfMisspelledWord(
+            in: raw, range: range, startingAt: 0, wrap: false, language: "en_US"
+        ).location == NSNotFound
+        if englishWordCache.count >= 512 { englishWordCache.removeAll(keepingCapacity: true) }
+        englishWordCache[key] = result
+        return result
     }
 
     // MARK: - 九键分段选音
