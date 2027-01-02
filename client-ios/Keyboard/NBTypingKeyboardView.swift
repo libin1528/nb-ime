@@ -27,6 +27,7 @@ protocol NBTypingKeyboardDelegate: AnyObject {
 struct NBKeyboardMetrics: Equatable {
     let inlinePreedit: Bool
     let headerHeight: CGFloat
+    let toolbarOffsetY: CGFloat
     let bottomInset: CGFloat
     let bottomKeyHeight: CGFloat
     let rowSpacing: CGFloat
@@ -37,7 +38,8 @@ struct NBKeyboardMetrics: Equatable {
     init(height: CGFloat) {
         let h = height > 0 ? height : NBTypingHeightPreset.standard.portraitHeight
         inlinePreedit = h < 240
-        headerHeight = inlinePreedit ? 52 : 72
+        headerHeight = inlinePreedit ? 52 : 64
+        toolbarOffsetY = inlinePreedit ? 0 : -6
         bottomInset = inlinePreedit ? 5 : 8
         rowSpacing = inlinePreedit ? 4 : (h < 280 ? 8 : 10)
         let available = h - headerHeight - 2 - bottomInset - 3 * rowSpacing
@@ -161,12 +163,16 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
     }
 
     private var displayedCandidates: [NBCandidateItem] = []
+    private var candidateWidthCache: [String: CGFloat] = [:]
     private var hasMoreCandidates = false
     private var candidateGeneration = 0
     private var pendingPageGeneration: Int?
     private var pressedCandidate: (view: UICollectionView, path: IndexPath, generation: Int)?
     private var drawerEntry: (generation: Int, stripX: CGFloat, drawerY: CGFloat)?
     private var headerHeight: NSLayoutConstraint!
+    private var toolbarLeftCenterY: NSLayoutConstraint!
+    private var toolbarRightCenterY: NSLayoutConstraint!
+    private var toolbarClipboardCenterY: NSLayoutConstraint!
     private var gridBottom: NSLayoutConstraint!
 
     // 顶栏（工具栏态 / 候选词态 / 光标移动提示态）
@@ -643,11 +649,9 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
 
         expandCandidatesButton.translatesAutoresizingMaskIntoConstraints = false
         expandCandidatesButton.setImage(
-            UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+            dismissButton.image(for: .normal),
             for: .normal
         )
-        expandCandidatesButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        expandCandidatesButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
         expandCandidatesButton.accessibilityLabel = "展开候选词"
         expandCandidatesButton.addTarget(self, action: #selector(toggleCandidateDrawer), for: .touchUpInside)
         expandDivider.isUserInteractionEnabled = false
@@ -714,12 +718,12 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         disableScrollEdgeBlur(candidateDrawerCollectionView)
         candidateDrawer.addSubview(candidateDrawerCollectionView)
         drawerActions.axis = .vertical
-        drawerActions.spacing = 2
+        drawerActions.spacing = 6
         drawerActions.distribution = .fillEqually
         drawerActions.translatesAutoresizingMaskIntoConstraints = false
         candidateDrawer.addSubview(drawerActions)
-        for (button, symbol, title) in [(drawerPrevious, "chevron.up", "上一页候选词"),
-                                        (drawerNext, "chevron.down", "下一页候选词"),
+        for (button, symbol, title) in [(drawerPrevious, "chevron.up.2", "上一页候选词"),
+                                        (drawerNext, "chevron.down.2", "下一页候选词"),
                                         (drawerBackspace, "delete.left", "退回上一步组字")] {
             button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)), for: .normal)
             button.layer.cornerRadius = 11
@@ -734,11 +738,14 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         addSubview(keyPopup)
 
         headerHeight = topBar.heightAnchor.constraint(equalToConstant: metrics.headerHeight)
+        toolbarLeftCenterY = leftModesStack.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor, constant: metrics.toolbarOffsetY)
+        toolbarRightCenterY = rightActionsStack.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor, constant: metrics.toolbarOffsetY)
+        toolbarClipboardCenterY = clipboardBanner.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor, constant: metrics.toolbarOffsetY)
         gridBottom = gridAreaHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -metrics.bottomInset)
         preeditCenter = composingLabel.centerYAnchor.constraint(equalTo: candidateBar.centerYAnchor)
         inlinePreeditWidth = composingLabel.widthAnchor.constraint(lessThanOrEqualTo: candidateBar.widthAnchor, multiplier: 0.28)
-        candidateCenter = candidateCollectionView.centerYAnchor.constraint(equalTo: candidateBar.centerYAnchor)
-        drawerTop = candidateDrawer.topAnchor.constraint(equalTo: candidateBar.topAnchor, constant: 30)
+        candidateCenter = candidateCollectionView.centerYAnchor.constraint(equalTo: candidateBar.centerYAnchor, constant: metrics.inlinePreedit ? 0 : 11)
+        drawerTop = candidateDrawer.topAnchor.constraint(equalTo: candidateBar.topAnchor, constant: 26)
         candidateLeading = candidateCollectionView.leadingAnchor.constraint(equalTo: candidateBar.leadingAnchor)
         inlineCandidateLeading = candidateCollectionView.leadingAnchor.constraint(equalTo: composingLabel.trailingAnchor, constant: 12)
         gridLeadingConstraint = keyGridRouter.leadingAnchor.constraint(equalTo: gridAreaHost.leadingAnchor)
@@ -758,14 +765,14 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             toolbarContainer.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
 
             leftModesStack.leadingAnchor.constraint(equalTo: toolbarContainer.leadingAnchor),
-            leftModesStack.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
+            toolbarLeftCenterY,
 
             rightActionsStack.trailingAnchor.constraint(equalTo: toolbarContainer.trailingAnchor),
-            rightActionsStack.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
+            toolbarRightCenterY,
 
             clipboardBanner.leadingAnchor.constraint(greaterThanOrEqualTo: leftModesStack.trailingAnchor, constant: 6),
             clipboardBanner.trailingAnchor.constraint(lessThanOrEqualTo: rightActionsStack.leadingAnchor, constant: -6),
-            clipboardBanner.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
+            toolbarClipboardCenterY,
             clipboardBanner.heightAnchor.constraint(equalToConstant: NBKeyboardMetrics.clipboardHeight),
 
             trackpadHintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: topBar.leadingAnchor, constant: 10),
@@ -785,17 +792,19 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             preeditCenter,
             composingLabel.leadingAnchor.constraint(equalTo: candidateBar.leadingAnchor, constant: 14),
             composingLabel.trailingAnchor.constraint(lessThanOrEqualTo: expandCandidatesButton.leadingAnchor, constant: -4),
-            composingLabel.heightAnchor.constraint(equalToConstant: 20),
+            composingLabel.heightAnchor.constraint(equalToConstant: 18),
 
             candidateCenter,
             candidateLeading,
             candidateCollectionView.trailingAnchor.constraint(equalTo: expandCandidatesButton.leadingAnchor),
-            candidateCollectionView.heightAnchor.constraint(equalToConstant: 44),
+            candidateCollectionView.heightAnchor.constraint(equalToConstant: 40),
             noMatchHint.leadingAnchor.constraint(equalTo: candidateCollectionView.leadingAnchor, constant: 14),
             noMatchHint.trailingAnchor.constraint(lessThanOrEqualTo: candidateBar.trailingAnchor, constant: -10),
             noMatchHint.centerYAnchor.constraint(equalTo: candidateCollectionView.centerYAnchor),
 
-            expandCandidatesButton.trailingAnchor.constraint(equalTo: candidateBar.trailingAnchor),
+            expandCandidatesButton.widthAnchor.constraint(equalTo: dismissButton.widthAnchor),
+            expandCandidatesButton.heightAnchor.constraint(equalTo: dismissButton.heightAnchor),
+            expandCandidatesButton.trailingAnchor.constraint(equalTo: dismissButton.trailingAnchor),
             expandCandidatesButton.centerYAnchor.constraint(equalTo: candidateCollectionView.centerYAnchor),
             expandDivider.leadingAnchor.constraint(equalTo: expandCandidatesButton.leadingAnchor),
             expandDivider.centerYAnchor.constraint(equalTo: expandCandidatesButton.centerYAnchor),
@@ -1085,10 +1094,10 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             candidateLeading.isActive = !inline
         }
         // 横屏展开后也把拼音放到网格上方，长拼音可用完整的标题宽度。
-        let stacked = !metrics.inlinePreedit && hasPair
-        preeditCenter.constant = stacked ? -18 : (isCandidateDrawerOpen && hasPair ? -10 : 0)
-        candidateCenter.constant = stacked ? 14 : 0
-        drawerTop.constant = composingLabel.isHidden ? 8 : 30
+        let stacked = !metrics.inlinePreedit && !composingLabel.isHidden
+        preeditCenter.constant = stacked ? -21 : (isCandidateDrawerOpen && hasPair ? -10 : 0)
+        candidateCenter.constant = metrics.inlinePreedit ? 0 : 11
+        drawerTop.constant = composingLabel.isHidden ? 8 : 26
         candidateCollectionView.isHidden = isCandidateDrawerOpen || displayedCandidates.isEmpty
         expandDivider.isHidden = isCandidateDrawerOpen
     }
@@ -1099,6 +1108,9 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         if next != metrics {
             metrics = next
             headerHeight.constant = metrics.headerHeight
+            toolbarLeftCenterY.constant = metrics.toolbarOffsetY
+            toolbarRightCenterY.constant = metrics.toolbarOffsetY
+            toolbarClipboardCenterY.constant = metrics.toolbarOffsetY
             gridBottom.constant = -metrics.bottomInset
             updateRowSpacing()
             clearQuickActions()
@@ -1525,7 +1537,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             languageWidth,
             ret.widthAnchor.constraint(equalToConstant: NBKeyboardMetrics.returnWidth),
         ])
-        for button in [sym, lang, space, ret] { button.layer.cornerRadius = 12 }
+        for button in [sym, lang, space, ret] { button.layer.cornerRadius = 10 }
         return r4
     }
 
@@ -1630,7 +1642,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         let center = quickBar.centerXAnchor.constraint(equalTo: toolbarContainer.centerXAnchor)
         center.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            quickBar.centerYAnchor.constraint(equalTo: toolbarContainer.centerYAnchor),
+            quickBar.centerYAnchor.constraint(equalTo: leftModesStack.centerYAnchor),
             quickBar.leadingAnchor.constraint(greaterThanOrEqualTo: leftModesStack.trailingAnchor, constant: 3),
             quickBar.trailingAnchor.constraint(lessThanOrEqualTo: rightActionsStack.leadingAnchor, constant: -3),
             quickBar.heightAnchor.constraint(equalToConstant: 44), center,
@@ -2070,8 +2082,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
         layoutCandidateHeader()
         expandCandidatesButton.accessibilityLabel = open ? "收起候选词" : "展开候选词"
         expandCandidatesButton.setImage(
-            UIImage(systemName: open ? "chevron.up" : "chevron.down",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+            open ? UIImage(systemName: "chevron.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)) : dismissButton.image(for: .normal),
             for: .normal
         )
         if open {
@@ -2262,7 +2273,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             let isSelected = isSyllable && (selectedSyl == idx)
             btn.setTitle(title, for: .normal)
             btn.titleLabel?.transform = isSyllable ? .identity : DefaultKeys.punctuationOffset(title)
-            btn.titleLabel?.font = .systemFont(ofSize: isSyllable ? 14 : 18, weight: isSelected ? .bold : .regular)
+            btn.titleLabel?.font = .systemFont(ofSize: isSyllable ? 16 : 18, weight: isSelected ? .bold : .regular)
             btn.setTitleColor(pal.ink, for: .normal)
             btn.backgroundColor = isSelected ? pal.keyFace : .clear
             btn.accessibilityTraits = isSelected ? [.button, .selected] : .button
@@ -2392,7 +2403,7 @@ final class NBTypingKeyboardView: UIView, UIInputViewAudioFeedback {
             accentInk: DefaultKeys.ink,
             accentSoft: DefaultKeys.selectionFace,
             border: .clear,
-            shadowOpacity: dark ? 0.14 : 0.055
+            shadowOpacity: dark ? 0.2 : 0.13
         )
     }
 
@@ -2556,11 +2567,27 @@ extension NBTypingKeyboardView: UICollectionViewDataSource, UICollectionViewDele
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
         guard displayedCandidates.indices.contains(indexPath.item) else { return .zero }
-        let text = displayedCandidates[indexPath.item].text as NSString
-        let font = NBCandidateChipCell.font(first: indexPath.item == 0 && !displayedCandidates[indexPath.item].requiresExplicitSelection)
-        let textWidth = ceil(text.size(withAttributes: [.font: font]).width)
+        let rawText = displayedCandidates[indexPath.item].text
+        let isFirst = indexPath.item == 0 && !displayedCandidates[indexPath.item].requiresExplicitSelection
+        let cacheKey = isFirst ? "1:\(rawText)" : "0:\(rawText)"
+        let text = rawText as NSString
+        let font = NBCandidateChipCell.font(first: isFirst)
+        let textWidth: CGFloat
+        if let cached = candidateWidthCache[cacheKey] {
+            textWidth = cached
+        } else {
+            let measured = ceil(text.size(withAttributes: [.font: font]).width)
+            if candidateWidthCache.count > 512 { candidateWidthCache.removeAll(keepingCapacity: true) }
+            candidateWidthCache[cacheKey] = measured
+            textWidth = measured
+        }
         if collectionView === candidateCollectionView {
-            return CGSize(width: max(46, textWidth + 26), height: max(1, collectionView.bounds.height))
+            let available = max(1, collectionView.bounds.width)
+            let slots = max(1, floor(available / 46))
+            let scale = max(1, collectionView.traitCollection.displayScale)
+            let unit = floor(available * scale / slots) / scale
+            let span = ceil((textWidth + 14) / unit)
+            return CGSize(width: unit * span, height: max(1, collectionView.bounds.height))
         }
         // 短词共享一行，长词按实测宽度跨列。极长的整句允许折行。
         let scale = max(1, collectionView.traitCollection.displayScale)
@@ -2669,7 +2696,7 @@ private final class NBCandidateChipCell: UICollectionViewCell {
     private let pill = UIView()
 
     static func font(first: Bool) -> UIFont {
-        .systemFont(ofSize: 19.5, weight: first ? .medium : .regular)
+        .systemFont(ofSize: 20, weight: first ? .semibold : .regular)
     }
 
     private let label = UILabel()
@@ -3118,7 +3145,7 @@ private final class NBPreeditView: UIScrollView {
     private let label = UILabel()
     private let caret = UIView()
     private let fade = CAGradientLayer()
-    private let font = UIFont.monospacedDigitSystemFont(ofSize: 14.5, weight: .medium)
+    private let font = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .medium)
     private var line: CTLine?
     private var emphasis: [UIView] = []
     private var locks: [NSRange] = []
@@ -3136,7 +3163,7 @@ private final class NBPreeditView: UIScrollView {
         label.font = font
         label.textAlignment = .left
         addSubview(label)
-        caret.backgroundColor = .systemBlue
+        caret.backgroundColor = DefaultKeys.ink
         caret.layer.cornerRadius = 0.8
         caret.isHidden = true
         addSubview(caret)
@@ -3156,13 +3183,13 @@ private final class NBPreeditView: UIScrollView {
         cursor = state.caretOffset
         prefix = state.confirmedPrefix
         let attr = NSMutableAttributedString(string: state.composingText,
-            attributes: [.font: font, .foregroundColor: DefaultKeys.mutedInk])
+            attributes: [.font: font, .foregroundColor: DefaultKeys.ink])
         if !prefix.isEmpty, state.composingText.hasPrefix(prefix) {
             attr.addAttribute(.foregroundColor, value: DefaultKeys.ink,
                               range: NSRange(location: 0, length: prefix.utf16.count))
         }
         if let tail = state.composingText.range(of: "  ·  ") {
-            attr.addAttribute(.foregroundColor, value: DefaultKeys.mutedInk.withAlphaComponent(0.72),
+            attr.addAttribute(.foregroundColor, value: DefaultKeys.mutedInk,
                               range: NSRange(tail.lowerBound..., in: state.composingText))
         }
         for range in locks where NSMaxRange(range) <= attr.length {
@@ -3200,7 +3227,7 @@ private final class NBPreeditView: UIScrollView {
         caret.isHidden = cursor == nil
         if let cursor {
             let mark = x(cursor) + (cursor == attr.length ? 1 : -0.75)
-            caret.frame = CGRect(x: mark, y: 2, width: 1.6, height: 16)
+            caret.frame = CGRect(x: mark, y: 3, width: 1.6, height: 14)
             revealX = mark
         } else {
             let active = locks.last.map(NSMaxRange) ?? prefix.utf16.count
@@ -3342,7 +3369,7 @@ private final class NBTypingKeyButton: UIButton {
         guard let hint else { return }
         swipeHintLabel.text = hint
         guard swipeHintLabel.superview == nil else { return }
-        swipeHintLabel.font = .systemFont(ofSize: 9.5, weight: .medium)
+        swipeHintLabel.font = .systemFont(ofSize: 10, weight: .medium)
         swipeHintLabel.textAlignment = .right
         swipeHintLabel.isUserInteractionEnabled = false
         swipeHintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -3364,7 +3391,7 @@ private final class NBTypingKeyButton: UIButton {
         isT9Style = true
         accessibilityLabel = digit + " " + letters
         t9DigitLabel.text = digit
-        t9DigitLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        t9DigitLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         t9DigitLabel.textAlignment = .center
         t9DigitLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -3393,6 +3420,8 @@ private final class NBTypingKeyButton: UIButton {
     }
 
     private var t9Labels: UIStackView?
+    private var lastShadowBounds: CGRect = .zero
+    private var lastShadowRadius: CGFloat = -1
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -3403,7 +3432,7 @@ private final class NBTypingKeyButton: UIButton {
             }
             let hint = keyLetter != nil && !swipeHintLabel.isHidden && bounds.height >= 38
             if keyRole == .letter {
-                let radius = min(9, bounds.width * 0.27)
+                let radius = min(10, bounds.width * 0.29)
                 if layer.cornerRadius != radius { layer.cornerRadius = radius }
             }
             // 切换「，/分词」「。/重输」时从键帽中心重新定位，避免沿用上一帧的标点偏移。
@@ -3419,12 +3448,17 @@ private final class NBTypingKeyButton: UIButton {
                 t9Labels.spacing = horizontal ? 6 : 0
             }
         }
+        if bounds != lastShadowBounds || layer.cornerRadius != lastShadowRadius {
+            lastShadowBounds = bounds
+            lastShadowRadius = layer.cornerRadius
+            layer.shadowPath = bounds.isEmpty ? nil : UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+        }
     }
 
     func applyPalette(_ pal: NBTypingKeyboardView.Palette) {
         layer.borderColor = pal.border.cgColor
         layer.shadowOpacity = pal.shadowOpacity
-        if keyLetter != nil { swipeHintLabel.textColor = pal.ink.withAlphaComponent(0.44) }
+        if keyLetter != nil { swipeHintLabel.textColor = pal.mutedInk }
 
         switch keyRole {
         case .letter:
@@ -3464,6 +3498,15 @@ private final class NBTypingKeyButton: UIButton {
 
 private final class NBKeyPopupView: UIView {
     private let label = UILabel()
+    private var lastShadowBounds: CGRect = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds != lastShadowBounds {
+            lastShadowBounds = bounds
+            layer.shadowPath = bounds.isEmpty ? nil : UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -3621,7 +3664,6 @@ final class NBVoiceParticleRibbonView: UIView {
     private static let stepSec: Double = 8333.0 / 1_000_000.0
     private static let slots: Int = 256
     private static let stringSpeed: Double = 420.0
-    private static let stringReach: Double = 320.0
     private static let stringMurmur: Double = 0.12
     private static let stringSwing: CGFloat = 15.0
     private static let sweepPeriodUs: Int = 1_500_000
@@ -3914,10 +3956,8 @@ final class NBVoiceParticleRibbonView: UIView {
         let far = pastLevels[(newestSlot + i + 1) & (Self.slots - 1)]
         let then = near + (far - near) * min(1.0, at - Double(i))
         let t = Double(totalUs) / 1_000_000.0
-        let envelope = pow(sin(Double.pi * u), 0.8) * exp(-d / Self.stringReach)
-        let wave = 0.68 * sin(d * 0.066 - t * 15.0 + phase) +
-                   0.34 * sin(d * 0.125 - t * 23.0 + phase * 1.6)
-        let activeSwing = then * (1.0 - stillness * 0.92) * scale * min(1.0, stringVisible * 2.0) * (1.0 - stringDanger) * envelope * wave
+        let wave = NBVoiceStaff.ripple(u, time: t, phase: phase)
+        let activeSwing = then * (1.0 - stillness * 0.92) * scale * min(1.0, stringVisible * 2.0) * (1.0 - stringDanger) * wave
         let calmTide = stillness * 0.05 * scale * (1.0 - stringDanger) * sin(Double.pi * u) * sin(t * (2.0 * Double.pi / Self.breathePeriodSec) + phase * 0.35)
         let swing = activeSwing + calmTide
         return CGFloat(max(-1.0, min(1.0, swing))) * maxSwing
@@ -4050,7 +4090,7 @@ final class NBVoiceParticleRibbonView: UIView {
 
         for line in NBVoiceStaff.lines {
             let alpha = line.offset == 0 ? primaryAlpha : vis * echo * line.opacity
-            let width = line.offset == 0 ? (line.width - still * 0.75) : line.width
+            let width = line.offset == 0 ? (line.width - still * 0.25) : line.width
             drawString(alpha: alpha, lineWidth: width, scale: line.scale, phase: line.phase, yOffset: line.offset)
         }
 

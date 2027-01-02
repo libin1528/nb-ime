@@ -3,12 +3,19 @@ import UIKit
 /// 语音画布、打字键盘和外观预览共用同一套五线琴谱。
 enum NBVoiceStaff {
     static let lines: [(offset: CGFloat, scale: Double, phase: Double, opacity: CGFloat, width: CGFloat)] = [
-        (-8, 0.42, 2.4, 0.22, 1.0),
-        (-4, 0.72, 1.1, 0.46, 1.35),
-        ( 0, 1.05, 0.0, 1.00, 2.25),
-        ( 4, 0.72, 1.6, 0.46, 1.35),
-        ( 8, 0.42, 2.9, 0.22, 1.0)
+        (-6, 0.62, -1.70, 0.29, 0.53),
+        (-3, 0.81, -0.85, 0.46, 0.74),
+        ( 0, 1.00,  0.00, 1.00, 1.10),
+        ( 3, 0.81,  0.85, 0.46, 0.74),
+        ( 6, 0.62,  1.70, 0.29, 0.53)
     ]
+
+    static func ripple(_ u: Double, time: Double, phase: Double) -> Double {
+        let x = (u - 0.5) * 372
+        let e = sin(.pi * u)
+        let wave = sin(x * 0.049 - time * 6 + phase) + 0.28 * sin(x * 0.095 - time * 9 + phase)
+        return e * e * e * e * wave
+    }
 
     static let rose: UInt32 = 0xFB7185
 
@@ -348,7 +355,7 @@ final class NBAntigravityHaloView: UIView {
             trailTint.g += (goal.g - trailTint.g) * blend
             trailTint.b += (goal.b - trailTint.b) * blend
         } else if trailAlpha > 0 {
-            trailAlpha = max(0.0, trailAlpha - CGFloat(dt * 5.0))
+            trailAlpha = max(0.0, trailAlpha - CGFloat(dt * 8.0))
             if trailAlpha <= 0.01 { fadingTrail = [] }
         }
         if var spell = activeSpell {
@@ -640,8 +647,8 @@ final class NBAntigravityHaloView: UIView {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        // 只取最近 28 个点，保持丝滑流体尾迹感并随时间自然隐尾
-        let pts = activePts.count > 28 ? Array(activePts.suffix(28)) : activePts
+        // 只取最近 18 个点，保持丝滑流体尾迹感并随时间自然隐尾
+        let pts = activePts.count > 18 ? Array(activePts.suffix(18)) : activePts
         let n = pts.count
         let tint = trailTint
 
@@ -658,9 +665,9 @@ final class NBAntigravityHaloView: UIView {
             ctx.beginPath()
             ctx.move(to: mid0)
             ctx.addQuadCurve(to: mid1, control: pPrev)
-            let glowAlpha = fade * (dark ? 0.22 : 0.16)
+            let glowAlpha = fade * (dark ? 0.08 : 0.05)
             ctx.setStrokeColor(UIColor(red: tint.r, green: tint.g, blue: tint.b, alpha: glowAlpha).cgColor)
-            ctx.setLineWidth(5.5 + 8.5 * progress)
+            ctx.setLineWidth(1.2 + 2.8 * progress)
             ctx.strokePath()
 
             // 2. 内层流光细芯（头亮尾隐）
@@ -672,13 +679,13 @@ final class NBAntigravityHaloView: UIView {
             let coreG = min(1, tint.g + (dark ? 0.20 : 0.06))
             let coreB = min(1, tint.b + (dark ? 0.20 : 0.06))
             ctx.setStrokeColor(UIColor(red: coreR, green: coreG, blue: coreB, alpha: coreAlpha).cgColor)
-            ctx.setLineWidth(1.0 + 2.4 * progress)
+            ctx.setLineWidth(0.4 + 1.7 * progress)
             ctx.strokePath()
         }
 
         // 3. 指尖末端微光星核（像魔杖尖端在空中划过）
         if let tip = pts.last {
-            let tipAlpha = trailAlpha * (dark ? 0.42 : 0.30)
+            let tipAlpha = trailAlpha * (dark ? 0.26 : 0.20)
             let color = UIColor(red: tint.r, green: tint.g, blue: tint.b, alpha: 1)
             let stops = [tipAlpha, tipAlpha * 0.45, 0.0].map { color.withAlphaComponent($0).cgColor }
             if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: stops as CFArray, locations: [0, 0.45, 1]) {

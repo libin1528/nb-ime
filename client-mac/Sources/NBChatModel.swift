@@ -174,8 +174,8 @@ final class NBChatModel: ObservableObject {
         } else if retry != nil {
             actions = [.init(id: "retry", title: "重试")]
         } else if messages.isEmpty {
-            actions = [.init(id: "example", title: "项目叫青禾，禾苗的禾。"),
-                       .init(id: "punctuation", title: "以后短句末尾别加句号。")]
+            actions = [.init(id: "example", title: "把这句话改得自然一点："),
+                       .init(id: "memoryExample", title: "项目叫青禾，禾苗的禾。")]
         } else {
             actions = followUp
         }
@@ -188,7 +188,7 @@ final class NBChatModel: ObservableObject {
             if let (instruction, ref) = retry { begin(instruction, ref, retrying: true) }
         case "save":
             if let failedWrite { apply(failedWrite.edit, undoing: failedWrite.undoing) }
-        case "example", "punctuation": draft = action.title
+        case "example", "memoryExample": draft = action.title
         case "edit": draft = "改成"
         case "correct": draft = "这句里，"
         case "memory": showMemory()

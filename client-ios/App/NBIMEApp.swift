@@ -147,7 +147,7 @@ final class NBAppModel: ObservableObject {
 
     var warning: String? {
         if !keyboardEnabled { return "设置 NB 键盘与听写权限" }
-        if micPermission != .granted { return "麦克风未授权，仍可打字" }
+        if micPermission != .granted { return "听写需麦克风权限，仍可打字" }
         if !isProbing && !asrConnected { return "听写连接中断，检查服务" }
         if !isProbing && config.autoPolishEnabled && polishOK == false { return "润色服务未连接" }
         return nil
@@ -158,8 +158,8 @@ final class NBAppModel: ObservableObject {
     }
 
     var status: String {
-        if !keyboardEnabled { return "待启用" }
-        if micPermission != .granted { return "待授权" }
+        if !keyboardEnabled { return "需启用键盘" }
+        if micPermission != .granted { return "需开启麦克风" }
         if isProbing { return "检测中" }
         return servicesReady ? "已连接" : "连接异常"
     }
@@ -581,7 +581,7 @@ private struct NBHistoryTab: View {
             .overlay {
                 if model.history.isEmpty {
                     ContentUnavailableView("暂无听写记录", systemImage: "clock",
-                        description: Text("听写和改稿的文字会显示在这里，可以复制，也可以引用到 AI 对话。"))
+                        description: Text("听写和改稿会保存在这里，可复制或引用到 AI。"))
                 }
             }
             .navigationTitle("听写记录")
@@ -929,7 +929,9 @@ private struct SettingsTab: View {
         NavigationLink(value: destination) {
             LabeledContent {
                 if !detail.isEmpty {
-                    Text(detail).font(.subheadline).lineLimit(1).truncationMode(.middle)
+                    Text(detail).font(.subheadline)
+                        .foregroundStyle(destination == .connection && (!model.keyboardEnabled || model.micPermission != .granted) ? Color.accentColor : Color.secondary)
+                        .multilineTextAlignment(.trailing).lineLimit(2)
                 }
             } label: {
                 Label(title, systemImage: icon).layoutPriority(1)
@@ -1450,10 +1452,8 @@ private struct NBDefaultSkinBannerPreview: View {
                         for step in 0...steps {
                             let u = CGFloat(step) / CGFloat(steps)
                             let x = left + (right - left) * u
-                            let env = sin(.pi * Double(u))
-                            let wave = sin(Double(u) * 14.0 - t * 8.0 + phase) * 0.7
-                                     + sin(Double(u) * 24.0 - t * 13.0 + phase * 1.4) * 0.3
-                            let y = midY + yOff - CGFloat(env * wave * line.scale) * baseAmp
+                            let wave = NBVoiceStaff.ripple(Double(u), time: t, phase: phase)
+                            let y = midY + yOff - CGFloat(wave * line.scale) * baseAmp
                             if step == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
                         }
                         ctx.opacity = Double(line.opacity)
@@ -1792,7 +1792,7 @@ private struct NBGestureSettingsView: View {
                 .foregroundStyle(.primary)
                 .layoutPriority(1)
             }
-            .frame(minHeight: 32)
+            .frame(minHeight: 40)
         }
     }
 }

@@ -33,7 +33,7 @@ private struct ChatStyle {
     var tint: Color { color(0xf2f1fd, 0x29263e) }
     var success: Color { color(0x167953, 0x65d7ad) }
     var warning: Color { color(0xad4823, 0xffb28e) }
-    var primaryFill: Color { color(0x6b5ce0, 0x7364e8) }
+    var primaryFill: Color { color(0x6b5ce0, 0x695ada) }
     var destructiveFill: Color { color(0xb54420, 0xc74d28) }
     var buttonSize: CGFloat { mobile ? 44 : 36 }
     var body: Font { mobile ? .callout : .system(size: 14) }
@@ -175,6 +175,7 @@ struct NBChatView: View {
                 Image(systemName: "exclamationmark.circle")
                 Text(warning).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
+                Text("查看").fontWeight(.medium)
                 Image(systemName: "chevron.right").font(.caption)
             }
             .font(style.caption).foregroundStyle(style.accent)
@@ -193,7 +194,7 @@ struct NBChatView: View {
                 ScrollView {
                     if includeHeader { chatHeader.padding(.horizontal, edge) }
                     if empty {
-                        emptyView
+                        emptyView(compact: style.mobile && viewport.size.height < 370)
                             .padding(.horizontal, edge)
                             .frame(minHeight: viewport.size.height)
                     } else {
@@ -254,18 +255,26 @@ struct NBChatView: View {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { proxy.scrollTo("end", anchor: .bottom) }
     }
 
-    private var emptyView: some View {
+    private func emptyView(compact: Bool) -> some View {
         VStack(spacing: 9) {
-            style.sparkles(style.mobile ? 34 : 32).padding(.bottom, 6)
+            if compact {
+                style.sparkles(32)
+            } else {
+                HStack(spacing: 4) {
+                    ForEach(Array([5, 10, 18, 10, 26, 42, 28, 16, 32, 48, 26, 11, 20, 10, 5].enumerated()), id: \.offset) { _, height in
+                        SwiftUI.Capsule().fill(style.spark).frame(width: 4, height: CGFloat(height))
+                    }
+                }.padding(.bottom, 6).accessibilityHidden(true)
+            }
             Text(welcome ? "想让我怎么写？" : "想怎么改？")
                 .font(style.mobile ? .title3.weight(.semibold) : .system(size: 21, weight: .semibold))
             Text(welcome ? "告诉我常用的名字和写作习惯，下次听写我会记得。" : "发送后，引用的内容才会进入对话。")
                 .font(style.label).foregroundStyle(style.muted).lineSpacing(4).frame(maxWidth: style.mobile ? 275 : 410)
             if welcome && !hasText {
                 if style.mobile {
-                    VStack(spacing: 6) { starters }.padding(.top, 12)
+                    VStack(spacing: 8) { starters(compact: compact) }.padding(.top, compact ? 4 : 12)
                 } else {
-                    HStack(spacing: 10) { starters }.padding(.top, 16)
+                    HStack(spacing: 10) { starters(compact: false) }.padding(.top, 16)
                 }
             }
         }
@@ -273,11 +282,11 @@ struct NBChatView: View {
         .padding(.vertical, 20).frame(maxWidth: .infinity)
     }
 
-    private var starters: some View {
-        ForEach(model.actions) { action in
+    private func starters(compact: Bool) -> some View {
+        ForEach(model.actions.filter { !compact || $0.id != "memoryExample" }) { action in
             Button { perform(action) } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: action.id == "punctuation" ? "text.alignleft" : "pencil")
+                    Image(systemName: action.id == "memoryExample" ? "book" : "pencil")
                         .font(.system(size: style.mobile ? 15 : 13, weight: .medium))
                         .foregroundStyle(style.accent)
                     Text(action.title).font(style.label)

@@ -93,6 +93,7 @@ final class KeyboardViewController: UIInputViewController {
     private let voiceStageView = UIView()
     private let voiceBottomBar = UIStackView()
     private var voiceHeaderHeight: NSLayoutConstraint!
+    private var voiceClipboardCenterY: NSLayoutConstraint!
     private var voiceBottomHeight: NSLayoutConstraint!
     private var voiceBottomInset: NSLayoutConstraint!
     private var promptCenterY: NSLayoutConstraint!
@@ -442,6 +443,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func setupUI() {
         view.backgroundColor = .clear
+        view.isOpaque = false
 
         let h = view.heightAnchor.constraint(equalToConstant: config.activeTypingHeightPreset.portraitHeight)
         h.priority = UILayoutPriority(999)
@@ -691,7 +693,10 @@ final class KeyboardViewController: UIInputViewController {
         noticeCenterX = voiceNoticeButton.centerXAnchor.constraint(equalTo: view.centerXAnchor)
         noticeCenterY = voiceNoticeButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor)
         let metrics = NBKeyboardMetrics(height: view.bounds.height)
+        voiceTopBar.isLayoutMarginsRelativeArrangement = true
+        voiceTopBar.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: -metrics.toolbarOffsetY * 2, right: 0)
         voiceHeaderHeight = topBar.heightAnchor.constraint(equalToConstant: metrics.headerHeight)
+        voiceClipboardCenterY = voiceClipboardBanner.centerYAnchor.constraint(equalTo: topBar.centerYAnchor, constant: metrics.toolbarOffsetY)
         voiceBottomHeight = bottomBar.heightAnchor.constraint(equalToConstant: metrics.bottomKeyHeight)
         voiceBottomInset = bottomBar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -metrics.bottomInset)
 
@@ -739,13 +744,13 @@ final class KeyboardViewController: UIInputViewController {
             haloView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
             topBar.topAnchor.constraint(equalTo: view.topAnchor),
-            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 7),
-            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -7),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: NBKeyboardMetrics.sideInset),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -NBKeyboardMetrics.sideInset),
             voiceHeaderHeight,
 
             // 剪贴板胶囊直接锚定在屏幕绝对水平正中，与 26 键 / 九宫格 100% 像素对齐不跳动
             voiceClipboardBanner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            voiceClipboardBanner.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            voiceClipboardCenterY,
             voiceClipboardBanner.heightAnchor.constraint(equalToConstant: NBKeyboardMetrics.clipboardHeight),
 
             voiceStage.topAnchor.constraint(equalTo: view.topAnchor),
@@ -778,6 +783,8 @@ final class KeyboardViewController: UIInputViewController {
     private func layoutVoiceBars() {
         let metrics = NBKeyboardMetrics(height: view.bounds.height)
         voiceHeaderHeight.constant = metrics.headerHeight
+        voiceTopBar.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: -metrics.toolbarOffsetY * 2, right: 0)
+        voiceClipboardCenterY.constant = metrics.toolbarOffsetY
         voiceBottomHeight.constant = metrics.bottomKeyHeight
         voiceBottomInset.constant = -metrics.bottomInset
         // 手势区保留整块画布，默认皮肤的图标和两行听写反馈在上下栏之间居中。
@@ -806,6 +813,8 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func applySkin(_ skin: NBKeyboardSkin) {
+        view.backgroundColor = .clear
+        view.isOpaque = false
         azerothBackdrop.isHidden = isTypingMode || (skin != .azeroth)
         jellyDragonBackdrop.isHidden = isTypingMode || (skin != .jellyDragon)
         jellyDragonBackdrop.setNeedsDisplay()
@@ -1267,7 +1276,7 @@ final class KeyboardViewController: UIInputViewController {
             }
             if config.haptics { notifyHaptic.notificationOccurred(.success) }
             hideMemoryProposal(animated: true)
-            aiToastBubble.show(message: "已沉淀至个人记忆", duration: 3.0)
+            aiToastBubble.show(message: "已保存到个人记忆", duration: 3.0)
 
         case .deleteRule(let ruleName, _):
             let removed = NBSceneRuleStore.delete(named: ruleName)
@@ -2662,7 +2671,8 @@ final class KeyboardViewController: UIInputViewController {
         voiceNoticeButton.setTitleColor(.label, for: .normal)
         // 语音顶栏左边一个 44pt 按钮，右边两个。使用中间空位，不占用两侧操作。
         noticeCenterX.constant = (!isTypingMode && !hideBar) ? -22 : 0
-        noticeCenterY.constant = proposal ? 28 - voiceHeaderHeight.constant / 2 : 0
+        let toolbarOffsetY = NBKeyboardMetrics(height: view.bounds.height).toolbarOffsetY
+        noticeCenterY.constant = proposal ? 28 - voiceHeaderHeight.constant / 2 : toolbarOffsetY
     }
 
     private func transition(to newPhase: CanvasPhase, completed: Bool = false) {
@@ -2787,16 +2797,20 @@ enum DefaultKeys {
     static let aiInk = dynamic(light: UIColor(red: 0.42, green: 0.36, blue: 0.88, alpha: 1),
                                dark: UIColor(red: 0.70, green: 0.65, blue: 0.98, alpha: 1))
     static let ink = dynamic(light: UIColor(white: 0.08, alpha: 1), dark: UIColor(white: 0.97, alpha: 1))
-    static let mutedInk = dynamic(light: UIColor(white: 0.38, alpha: 1), dark: UIColor(white: 0.66, alpha: 1))
+    static let mutedInk = dynamic(light: UIColor(white: 0.33, alpha: 1), dark: UIColor(white: 0.79, alpha: 1))
     static let disabledMutedInk = dynamic(light: UIColor(white: 0.38, alpha: 0.55), dark: UIColor(white: 0.66, alpha: 0.55))
-    static let keyFace = dynamic(light: UIColor(white: 1.0, alpha: 0.96), dark: UIColor(white: 1.0, alpha: 0.25))
-    static let functionFace = dynamic(light: UIColor(white: 1.0, alpha: 0.48), dark: UIColor(white: 1.0, alpha: 0.13))
-    static let pressedFace = dynamic(light: UIColor(white: 0.0, alpha: 0.11), dark: UIColor(white: 1.0, alpha: 0.4))
+    static let keyFace = dynamic(light: UIColor(white: 1.0, alpha: 1), dark: UIColor(white: 0.29, alpha: 1))
+    static let functionFace = dynamic(light: UIColor(red: 0.855, green: 0.867, blue: 0.890, alpha: 1),
+                                      dark: UIColor(red: 0.20, green: 0.20, blue: 0.22, alpha: 1))
+    static let pressedFace = dynamic(light: UIColor(red: 0.76, green: 0.78, blue: 0.81, alpha: 1),
+                                     dark: UIColor(red: 0.43, green: 0.43, blue: 0.46, alpha: 1))
     static let primaryFace = dynamic(light: UIColor(white: 0.13, alpha: 1), dark: UIColor(white: 0.94, alpha: 1))
     static let primaryInk = dynamic(light: .white, dark: UIColor(white: 0.08, alpha: 1))
-    static let chipFace = dynamic(light: UIColor(white: 0.0, alpha: 0.055), dark: UIColor(white: 1.0, alpha: 0.10))
+    static let chipFace = dynamic(light: UIColor(red: 0.855, green: 0.867, blue: 0.890, alpha: 1),
+                                  dark: UIColor(red: 0.24, green: 0.24, blue: 0.26, alpha: 1))
     static let idleTouchTint = dynamic(light: UIColor(white: 0.10, alpha: 0.38), dark: UIColor(white: 1.0, alpha: 0.42))
-    static let selectionFace = dynamic(light: UIColor(white: 1, alpha: 0.62), dark: UIColor(white: 1, alpha: 0.17))
+    static let selectionFace = dynamic(light: UIColor(white: 1, alpha: 1),
+                                       dark: UIColor(red: 0.36, green: 0.36, blue: 0.39, alpha: 1))
     static let popupFace = dynamic(light: .white, dark: UIColor(white: 0.35, alpha: 1))
 
     static func punctuationOffset(_ text: String?) -> CGAffineTransform {
@@ -2957,6 +2971,18 @@ private final class NBKeySurfaceView: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private var lastShadowBounds: CGRect = .zero
+    private var lastShadowRadius: CGFloat = -1
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds != lastShadowBounds || layer.cornerRadius != lastShadowRadius {
+            lastShadowBounds = bounds
+            lastShadowRadius = layer.cornerRadius
+            layer.shadowPath = bounds.isEmpty ? nil : UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+        }
+    }
+
     private func applyAppearance() {
         guard skin == .default else {
             backgroundColor = .clear
@@ -3037,6 +3063,11 @@ private final class NBKeyButton: UIButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         if let iv = imageView { bringSubviewToFront(iv) }
+        if bounds != lastShadowBounds || layer.cornerRadius != lastShadowRadius {
+            lastShadowBounds = bounds
+            lastShadowRadius = layer.cornerRadius
+            layer.shadowPath = bounds.isEmpty ? nil : UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+        }
         if let tl = titleLabel { bringSubviewToFront(tl) }
     }
 
@@ -3049,6 +3080,9 @@ private final class NBKeyButton: UIButton {
             }
         }
     }
+
+    private var lastShadowBounds: CGRect = .zero
+    private var lastShadowRadius: CGFloat = -1
 
     private func applyAppearance() {
         let dark = traitCollection.userInterfaceStyle == .dark
